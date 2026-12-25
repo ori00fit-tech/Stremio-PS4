@@ -1,0 +1,191 @@
+// Host tests for the platform-independent code. With an argument, also writes
+// PPM previews of the screens into that directory.
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <random>
+
+#include "app/m0_screen.h"
+#include "player/media_heap.h"
+#include "player/yuv.h"
+#include "stremio/addons/manifest.h"
+#include "ui/canvas.h"
+
+#define CHECK(condition)                                                        \
+    do {                                                                        \
+        if (!(condition)) {                                                     \
+            std::fprintf(stderr, "%s:%d: CHECK(%s)\n", __FILE__, __LINE__, #condition); \
+            std::exit(1);                                                       \
+        }                                                                       \
+    } while (0)
+
+namespace {
+
+std::vector<uint8_t> read(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(f), {}};
+}
+
+void test_manifest() {
+    const auto file = read(std::string(SOURCE_DIR) + "/assets/m0/manifest.json");
+    stremio::Manifest m;
+    std::string error;
+    CHECK(stremio::parse_manifest({file.begin(), file.end()}, m, error));
+    CHECK(m.id == "org.stremio-ps4.selftest" && m.version == "1.0.0");
+    CHECK((m.resources == std::vector<std::string>{"catalog", "stream"}));
+    CHECK(m.types.size() == 2 && m.catalogs.size() == 1 && m.catalogs[0].id == "top");
+
+    for (const char* bad : {"", "{", "[]", "null", "{\"id\":1}", "<html></html>",
+                            R"({"id":"a","name":"b","version":"1"})"}) {
+        error.clear();
+        CHECK(!stremio::parse_manifest(bad, m, error) && !error.empty());
+    }
+    // Wrong types inside otherwise valid manifests must not throw.
+    CHECK(stremio::parse_manifest(
+        R"({"id":"a","name":"b","version":"1","resources":[1,null,{}],"types":[2],"catalogs":[3,{"id":4}]})",
+        m, error));
+    CHECK(m.resources.empty() && m.types.empty() && m.catalogs.size() == 1);
+}
+
+void test_heap() {
+    constexpr size_t kSize = 1 << 20;
+    void* memory = std::aligned_alloc(4096, kSize);
+    player::MediaHeap heap;
+    heap.init(memory, kSize);
+
+    struct Live { uint8_t* p; size_t size; uint8_t tag; };
+    std::vector<Live> live;
+    std::mt19937 rng(1);
+    for (int i = 0; i < 20000; ++i) {
+        if (live.empty() || rng() % 5 < 3) {
+            const size_t align = size_t{1} << (rng() % 13), size = rng() % 20000;
+            auto* p = static_cast<uint8_t*>(heap.allocate(align, size));
+            if (!p) continue;
+            CHECK(reinterpret_cast<uintptr_t>(p) % align == 0);
+            CHECK(p >= memory && p + size <= static_cast<uint8_t*>(memory) + kSize);
+            std::memset(p, i & 0xFF, size);
+            live.push_back({p, size, static_cast<uint8_t>(i)});
+        } else {
+            const size_t k = rng() % live.size();
+            const Live b = live[k];
+            for (size_t j = 0; j < b.size; ++j) CHECK(b.p[j] == b.tag);  // no overlap
+            CHECK(heap.release(b.p));
+            live[k] = live.back();
+            live.pop_back();
+        }
+    }
+    CHECK(heap.failures() > 0);  // the test did reach a full heap
+    for (const Live& b : live) CHECK(heap.release(b.p));
+    CHECK(heap.used() == 0);
+    // All free blocks merged back into one.
+    void* all = heap.allocate(0, kSize - player::MediaHeap::kUnit);
+    CHECK(all && !heap.allocate(0, 1));
+    CHECK(heap.release(all) && !heap.release(all));
+    CHECK(!heap.allocate(3, 16) && !heap.allocate(0, ~size_t{0}) && !heap.release(&heap));
+    std::free(memory);
+}
+
+void test_yuv() {
+    // The SIMD path must match the scalar one, and that one the BT.709/601 maths.
+    std::mt19937 rng(2);
+    for (int round = 0; round < 200; ++round) {
+        uint8_t y[64], uv[64];
+        uint32_t a[64], b[64];
+        for (int i = 0; i < 64; ++i) y[i] = rng(), uv[i] = rng();
+        const int width = 1 + static_cast<int>(rng() % 64);
+        const bool hd = round & 1;
+        player::nv12_row(y, uv, a, width, hd);
+        player::nv12_row_scalar(y, uv, b, width, hd);
+        CHECK(std::memcmp(a, b, static_cast<size_t>(width) * 4) == 0);
+
+        const double kr = hd ? 0.2126 : 0.299, kb = hd ? 0.0722 : 0.114, kg = 1 - kr - kb;
+        for (int x = 0; x < width; ++x) {
+            const double luma = (y[x] - 16) / 219.0;
+            const double cb = (uv[x & ~1] - 128) / 224.0, cr = (uv[x | 1] - 128) / 224.0;
+            const double rgb[3] = {luma + 2 * (1 - kr) * cr,
+                                   luma - 2 * (1 - kr) * kr / kg * cr - 2 * (1 - kb) * kb / kg * cb,
+                                   luma + 2 * (1 - kb) * cb};
+            for (int c = 0; c < 3; ++c) {
+                const double want = std::fmin(255, std::fmax(0, rgb[c] * 255));
+                CHECK(std::fabs(want - ((a[x] >> (16 - 8 * c)) & 0xFF)) <= 1.0);
+            }
+        }
+    }
+    const player::Rect wide = player::fit(1920, 800, 1920, 1080);
+    CHECK(wide.x == 0 && wide.w == 1920 && wide.h == 800 && wide.y == 140);
+    const player::Rect tall = player::fit(640, 480, 1920, 1080);
+    CHECK(tall.w == 1440 && tall.h == 1080 && tall.x == 240);
+    CHECK(player::fit(0, 10, 5, 5).w == 0);
+}
+
+// Scaling must read only inside the source and write only inside the rectangle
+// (the source buffers are exact size, so the sanitizer catches overruns).
+void test_scaling() {
+    for (const auto& [sw, sh] : {std::pair{1920, 1080}, {1280, 720}, {854, 480}, {17, 9}, {1, 1}}) {
+        const int pitch = (sw + 1) / 2 * 2;
+        std::vector<uint8_t> y(static_cast<size_t>(pitch) * sh, 235);
+        std::vector<uint8_t> uv(static_cast<size_t>(pitch) * ((sh + 1) / 2), 128);
+        std::vector<uint32_t> out(400 * 300, 1);
+        const player::Rect r{11, 7, 333, 222};
+        player::draw_nv12({y.data(), uv.data(), pitch, sw, sh}, out.data(), 400, r);
+        for (int j = 0; j < 300; ++j)
+            for (int i = 0; i < 400; ++i) {
+                const bool in = i >= r.x && i < r.x + r.w && j >= r.y && j < r.y + r.h;
+                CHECK(out[static_cast<size_t>(j) * 400 + i] == (in ? 0xFFFFFFFFu : 1u));
+            }
+    }
+}
+
+void write_ppm(const std::string& path, ui::Canvas& c) {
+    std::ofstream f(path, std::ios::binary);
+    f << "P6 " << c.width() << " " << c.height() << " 255\n";
+    for (int y = 0; y < c.height(); ++y)
+        for (int x = 0; x < c.width(); ++x) {
+            const uint32_t p = c.row(y)[x];
+            const char rgb[3] = {static_cast<char>(p >> 16), static_cast<char>(p >> 8),
+                                 static_cast<char>(p)};
+            f.write(rgb, 3);
+        }
+}
+
+void test_screens(const char* preview_dir) {
+    ui::Font font;
+    CHECK(!font.load({}));
+    const auto data = read(std::string(SOURCE_DIR) + "/assets/fonts/Gontserrat-Regular.ttf");
+    CHECK(font.load(data));
+
+    std::vector<uint32_t> pixels(1920 * 1080);
+    ui::Canvas c(pixels.data(), 1920, 1080, 1920);
+    // Off-screen and malformed text must be clipped, not crash.
+    c.text(font, -40, 5, 60, 0xFFFFFF, "clip");
+    c.text(font, 1900, 1090, 60, 0xFFFFFF, "clip \xC3\xA9 \xFF\xE2\x82");
+    CHECK(c.text(font, 0, 100, 30, 0xFFFFFF, std::string(200, 'w'), 300) <= 300);
+
+    using app::Status;
+    app::draw_home(c, font,
+                   {{"HTTPS: Cinemeta add-on", Status::Pass, {"sample line", "sample line"}},
+                    {"HTTPS: Stremio account API", Status::Fail, {"one", "two", "three"}},
+                    {"JSON: add-on manifest", Status::Running, {"sample line"}},
+                    {"DualShock 4", Status::Idle, {"sample line"}},
+                    {"Video: H.264 1080p + AAC", Status::Idle, {std::string(400, 'x')}}},
+                   1, "Log: /data/stremio-ps4-m0.log");
+    if (preview_dir) write_ppm(std::string(preview_dir) + "/home.ppm", c);
+
+    app::draw_player_bar(c, font, 65000, 130000, true, "1920x1080  frame 42  audio 40");
+    if (preview_dir) write_ppm(std::string(preview_dir) + "/player.ppm", c);
+    app::draw_player_bar(c, font, 5, 0, false, "");  // unknown duration
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    test_manifest();
+    test_heap();
+    test_yuv();
+    test_scaling();
+    test_screens(argc > 1 ? argv[1] : nullptr);
+    std::puts("all tests passed");
+}

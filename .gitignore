@@ -1,0 +1,4 @@
+/.toolchain/
+/build*/
+__pycache__/
+*.pkg

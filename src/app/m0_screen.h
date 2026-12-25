@@ -1,0 +1,30 @@
+// Screens of the M0 feasibility build. Platform independent.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "ui/canvas.h"
+
+namespace app {
+
+enum class Status { Idle, Running, Pass, Fail };
+
+struct TestCard {
+    std::string title;
+    Status status = Status::Idle;
+    std::vector<std::string> lines;  // details, at most three are shown
+};
+
+struct Hint {
+    std::string button, action;
+};
+
+void draw_home(ui::Canvas& canvas, const ui::Font& font, const std::vector<TestCard>& cards,
+               int selected, const std::string& log_path);
+
+constexpr int kPlayerBarHeight = 120;
+void draw_player_bar(ui::Canvas& canvas, const ui::Font& font, uint64_t position_ms,
+                     uint64_t duration_ms, bool paused, const std::string& stats);
+
+}  // namespace app

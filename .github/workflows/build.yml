@@ -1,0 +1,34 @@
+name: Build PKG
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y clang lld llvm cmake ffmpeg golang-go
+      - name: Host tests
+        run: |
+          cmake -S . -B build-host
+          cmake --build build-host -j"$(nproc)"
+          ctest --test-dir build-host --output-on-failure
+      - uses: actions/cache@v4
+        with:
+          path: .toolchain
+          key: toolchain-${{ hashFiles('scripts/setup-toolchain.sh', 'scripts/fetch-pkgtool.py') }}
+      - name: OpenOrbis toolchain
+        run: scripts/setup-toolchain.sh
+      - name: Build PKG
+        run: |
+          cmake -S . -B build-ps4 -DCMAKE_TOOLCHAIN_FILE=toolchain/ps4-openorbis.cmake
+          cmake --build build-ps4 -j"$(nproc)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stremio-PS4
+          path: build-ps4/Stremio-PS4.pkg
+          if-no-files-found: error

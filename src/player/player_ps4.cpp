@@ -1,0 +1,313 @@
+#include "player/player_ps4.h"
+
+#include <orbis/AudioOut.h>
+#include <orbis/Sysmodule.h>
+
+#include <cstdio>
+#include <cstring>
+
+#include "app/log.h"
+
+namespace player {
+namespace {
+constexpr size_t kHeapBytes = 384 * 1024 * 1024;
+constexpr size_t kHeapAlign = 2 * 1024 * 1024;
+// Cached and visible to the GPU: the decoder writes frames, the CPU reads them.
+constexpr int kWriteBackOnion = 0;
+constexpr int kProtCpuGpuReadWrite = 0x33;
+constexpr uint64_t kOpenTimeoutUs = 15 * 1000 * 1000;
+constexpr uint64_t kStartTimeoutUs = 5 * 1000 * 1000;
+constexpr int kBlock = 1024;  // samples per audio output call
+constexpr int kAudioUser = 0xFF;  // system user
+constexpr int kErrorAudioAlreadyInit = static_cast<int>(0x8026000E);
+
+int align_up(int v, int a) { return (v + a - 1) / a * a; }
+}  // namespace
+
+bool Player::fail(const char* step, int code) {
+    char text[160];
+    std::snprintf(text, sizeof text, "%s failed (0x%08X)", step, static_cast<unsigned>(code));
+    error_ = text;
+    state_ = State::Failed;
+    app::logf("player: %s", text);
+    return false;
+}
+
+// --- Callbacks: run on the library's threads, so no malloc, stdio or logging.
+
+void* Player::on_allocate(void* self, uint32_t align, uint32_t size) {
+    auto* p = static_cast<Player*>(self);
+    scePthreadMutexLock(&p->heap_mutex_);
+    void* memory = p->heap_.allocate(align, size);
+    scePthreadMutexUnlock(&p->heap_mutex_);
+    return memory;
+}
+
+void Player::on_free(void* self, void* memory) {
+    auto* p = static_cast<Player*>(self);
+    if (!memory) return;
+    scePthreadMutexLock(&p->heap_mutex_);
+    p->heap_.release(memory);
+    scePthreadMutexUnlock(&p->heap_mutex_);
+}
+
+void Player::on_event(void* self, int32_t event, int32_t, void* data) {
+    auto* p = static_cast<Player*>(self);
+    if (event == abi::kEventReady) p->ready_ = true;
+    if (event == abi::kEventWarning && data) p->warning_ = *static_cast<int32_t*>(data);
+}
+
+// --- Life cycle
+
+bool Player::init_heap() {
+    if (!heap_memory_) {
+        int rc = scePthreadMutexInit(&heap_mutex_, nullptr, "media heap");
+        if (rc < 0) return fail("scePthreadMutexInit", rc);
+        off_t physical = 0;
+        rc = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), kHeapBytes,
+                                           kHeapAlign, kWriteBackOnion, &physical);
+        if (rc < 0) return fail("sceKernelAllocateDirectMemory (media)", rc);
+        void* memory = nullptr;
+        rc = sceKernelMapDirectMemory(&memory, kHeapBytes, kProtCpuGpuReadWrite, 0, physical,
+                                      kHeapAlign);
+        if (rc < 0) {
+            sceKernelReleaseDirectMemory(physical, kHeapBytes);
+            return fail("sceKernelMapDirectMemory (media)", rc);
+        }
+        heap_memory_ = memory;
+    }
+    heap_.init(heap_memory_, kHeapBytes);
+    return true;
+}
+
+bool Player::open(const std::string& path) {
+    close();
+    error_.clear();
+    paused_ = false;
+    position_ = duration_ = 0;
+    stats_ = {};
+    ready_ = false;
+    warning_ = 0;
+    channels_ = sample_rate_ = audio_blocks_ = audio_errors_ = 0;
+    audio_error_ = 0;
+
+    int rc = sceSysmoduleLoadModule(ORBIS_SYSMODULE_AV_PLAYER);
+    if (rc < 0) return fail("load libSceAvPlayer", rc);
+    if (!init_heap()) return false;
+
+    abi::InitData init = {};
+    init.memory = {this, on_allocate, on_free, on_allocate, on_free};
+    init.event = {this, on_event};
+    init.base_priority = 700;
+    init.video_frame_buffers = 4;
+    init.auto_start = false;  // streams are selected explicitly once ready
+    init.default_language = "eng";
+    handle_ = abi::av_init(&init);
+    if (!handle_) return fail("sceAvPlayerInit", 0);
+    app::logf("player: initialised, opening %s", path.c_str());
+
+    rc = abi::av_add_source(handle_, path.c_str());
+    if (rc < 0) return fail("sceAvPlayerAddSource", rc);
+    opened_at_ = sceKernelGetProcessTime();
+    state_ = State::Opening;
+    return true;
+}
+
+void Player::close() {
+    if (audio_running_) {
+        stop_audio_ = true;
+        scePthreadJoin(audio_thread_, nullptr);
+        audio_running_ = false;
+    }
+    if (handle_) {
+        abi::av_stop(handle_);
+        abi::av_close(handle_);
+        handle_ = nullptr;
+    }
+    state_ = State::Closed;
+}
+
+bool Player::start_streams() {
+    const int count = abi::av_stream_count(handle_);
+    app::logf("player: ready, %d stream(s)", count);
+    if (count < 0) return fail("sceAvPlayerStreamCount", count);
+
+    bool video = false, audio = false;
+    for (int i = 0; i < count; ++i) {
+        abi::StreamInfo info = {};
+        int rc = abi::av_stream_info(handle_, static_cast<uint32_t>(i), &info);
+        if (rc < 0) return fail("sceAvPlayerGetStreamInfo", rc);
+        const bool is_video = info.type == abi::kStreamVideo;
+        const bool is_audio = info.type == abi::kStreamAudio;
+        if (is_video)
+            app::logf("player: stream %d video %ux%u, %lu ms", i, info.video.width,
+                      info.video.height, info.duration_ms);
+        else if (is_audio)
+            app::logf("player: stream %d audio %u ch %u Hz, %lu ms", i, info.audio.channels,
+                      info.audio.sample_rate, info.duration_ms);
+        else
+            app::logf("player: stream %d type %u ignored", i, info.type);
+        if ((is_video && !video) || (is_audio && !audio)) {
+            rc = abi::av_enable_stream(handle_, static_cast<uint32_t>(i));
+            if (rc < 0) return fail("sceAvPlayerEnableStream", rc);
+            (is_video ? video : audio) = true;
+            if (info.duration_ms > duration_) duration_ = info.duration_ms;
+        }
+    }
+    if (!video) return fail("no video stream", 0);
+
+    int rc = abi::av_start(handle_);
+    if (rc < 0) return fail("sceAvPlayerStart", rc);
+    if (audio) {
+        stop_audio_ = false;
+        rc = scePthreadCreate(&audio_thread_, nullptr, audio_main, this, "audio out");
+        if (rc < 0) return fail("scePthreadCreate (audio)", rc);
+        audio_running_ = true;
+    }
+    started_at_ = sceKernelGetProcessTime();
+    state_ = State::Playing;
+    return true;
+}
+
+bool Player::update(Nv12Image& image) {
+    if (state_ == State::Opening) {
+        if (ready_) {
+            start_streams();
+        } else if (sceKernelGetProcessTime() - opened_at_ > kOpenTimeoutUs) {
+            fail("waiting for the ready event", warning_);
+        }
+        return false;
+    }
+    if (state_ != State::Playing) return false;
+    if (!abi::av_is_active(handle_)) {
+        // The player may need a moment after Start before it reports activity.
+        if (stats_.video_frames > 0) state_ = State::Finished;
+        else if (sceKernelGetProcessTime() - started_at_ > kStartTimeoutUs)
+            fail("no video frame after start", warning_);
+        return false;
+    }
+    if (!abi::av_get_video(handle_, &frame_) || !frame_.data) return false;
+    position_ = frame_.timestamp_ms;
+
+    if (stats_.video_frames == 0)
+        app::logf("player: first frame %ux%u pitch %u crop l%u r%u t%u b%u, %u/%u bit, %s range",
+                  frame_.width, frame_.height, frame_.pitch, frame_.crop_left, frame_.crop_right,
+                  frame_.crop_top, frame_.crop_bottom, frame_.luma_bits, frame_.chroma_bits,
+                  frame_.full_range ? "full" : "limited");
+
+    // Validate before touching pixels: the layout is reverse engineered.
+    const uint32_t w = frame_.width, h = frame_.height;
+    const uint32_t pitch = frame_.pitch ? frame_.pitch : w;
+    if (w == 0 || h == 0 || w > 4096 || h > 2304 || pitch > 8192 || frame_.luma_bits > 8) {
+        fail("unsupported frame layout", static_cast<int>(frame_.luma_bits));
+        return false;
+    }
+    // Crop offsets are relative to the coded picture; `pitch` may exceed its
+    // width and some versions count that padding in crop_right.
+    const uint32_t left = frame_.crop_left & ~1u, top = frame_.crop_top & ~1u;
+    uint32_t right = frame_.crop_right;
+    if (pitch > w && right >= pitch - w) right -= pitch - w;
+    if (left + right >= w || top + frame_.crop_bottom >= h) {
+        fail("invalid frame crop", 0);
+        return false;
+    }
+    if (left + (w - left - right) > pitch) {
+        fail("invalid frame pitch", static_cast<int>(pitch));
+        return false;
+    }
+    const size_t luma_rows = static_cast<size_t>(align_up(static_cast<int>(h), 16));
+    image.pitch = static_cast<int>(pitch);
+    image.width = static_cast<int>(w - left - right);
+    image.height = static_cast<int>(h - top - frame_.crop_bottom);
+    image.y = frame_.data + size_t{top} * pitch + left;
+    image.uv = frame_.data + luma_rows * pitch + size_t{top / 2} * pitch + left;
+
+    stats_.width = static_cast<uint32_t>(image.width);
+    stats_.height = static_cast<uint32_t>(image.height);
+    stats_.pitch = pitch;
+    ++stats_.video_frames;
+    return true;
+}
+
+void Player::set_paused(bool paused) {
+    if (state_ != State::Playing || paused == paused_) return;
+    const int rc = paused ? abi::av_pause(handle_) : abi::av_resume(handle_);
+    app::logf("player: %s -> 0x%08X", paused ? "pause" : "resume", static_cast<unsigned>(rc));
+    if (rc >= 0) paused_ = paused;
+}
+
+void Player::seek(uint64_t ms) {
+    if (state_ != State::Playing) return;
+    const int rc = abi::av_jump(handle_, ms);
+    app::logf("player: seek to %lu ms -> 0x%08X", ms, static_cast<unsigned>(rc));
+    if (rc >= 0) position_ = ms;
+}
+
+Player::Stats Player::stats() const {
+    Stats s = stats_;
+    s.channels = channels_;
+    s.sample_rate = sample_rate_;
+    s.audio_blocks = audio_blocks_;
+    s.audio_errors = audio_errors_;
+    s.warning = warning_ ? warning_.load() : audio_error_.load();
+    s.heap_peak = heap_.peak();
+    s.heap_failures = heap_.failures();
+    return s;
+}
+
+// --- Audio thread: pulls PCM and feeds the 48 kHz stereo main port.
+
+void* Player::audio_main(void* self) {
+    static_cast<Player*>(self)->audio_loop();
+    return nullptr;
+}
+
+void Player::audio_loop() {
+    int rc = sceAudioOutInit();
+    const auto report = [&](int code) {
+        audio_error_ = code;
+        ++audio_errors_;
+    };
+    if (rc < 0 && rc != kErrorAudioAlreadyInit) report(rc);
+    const int port = sceAudioOutOpen(kAudioUser, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0, kBlock, 48000,
+                                     ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
+    if (port < 0) report(port);
+
+    int buffer = 0, filled = 0;
+    while (!stop_audio_) {
+        abi::AudioFrame frame = {};
+        // Always pull audio, even without a port: the player paces video by it.
+        if (!abi::av_get_audio(handle_, &frame) || !frame.data) {
+            sceKernelUsleep(2000);
+            continue;
+        }
+        const uint32_t channels = frame.audio.channels;
+        channels_ = channels;
+        sample_rate_ = frame.audio.sample_rate;
+        if (port < 0) continue;
+        if (channels == 0 || channels > 8 || frame.audio.sample_rate != 48000) {
+            report(static_cast<int>(frame.audio.sample_rate));  // resampling comes in Phase 4
+            continue;
+        }
+        const auto* in = reinterpret_cast<const int16_t*>(frame.data);
+        const uint32_t samples = frame.audio.size / (channels * 2);
+        for (uint32_t i = 0; i < samples && !stop_audio_; ++i, in += channels) {
+            pcm_[buffer][filled * 2] = in[0];
+            pcm_[buffer][filled * 2 + 1] = in[channels > 1 ? 1 : 0];
+            if (++filled < kBlock) continue;
+            filled = 0;
+            // Blocks until the previous buffer is consumed; the hardware still
+            // reads this one afterwards, hence the rotation.
+            rc = sceAudioOutOutput(port, pcm_[buffer]);
+            buffer = (buffer + 1) % 3;
+            if (rc < 0) report(rc);
+            else ++audio_blocks_;
+        }
+    }
+    if (port >= 0) {
+        sceAudioOutOutput(port, nullptr);  // drain
+        sceAudioOutClose(port);
+    }
+}
+
+}  // namespace player

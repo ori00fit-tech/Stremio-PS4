@@ -1,0 +1,9 @@
+{
+  "id": "org.stremio-ps4.selftest",
+  "version": "1.0.0",
+  "name": "Offline self-test add-on",
+  "description": "Bundled manifest used to test JSON parsing without a network.",
+  "resources": ["catalog", { "name": "stream", "types": ["movie"], "idPrefixes": ["tt"] }],
+  "types": ["movie", "series"],
+  "catalogs": [{ "type": "movie", "id": "top", "name": "Popular" }]
+}

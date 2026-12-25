@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Usage: make-pkg.sh <sdk> <app.elf> <test.mp4> <output.pkg>
+set -euo pipefail
+
+TITLE="Stremio PS4"
+TITLE_ID="STRM00001"
+CONTENT_ID="IV0000-${TITLE_ID}_00-STREMIOPS4000000"
+APP_VER="00.10"   # increase for every release
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SDK="$1" ELF="$2" CLIP="$3" OUT="$4"
+BIN="$SDK/bin/linux"
+STAGE="$(dirname "$OUT")/stage"
+
+export OO_PS4_TOOLCHAIN="$SDK"  # create-fself reads the stub libraries from here
+
+pkgtool() {
+  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 LD_LIBRARY_PATH="$BIN" "$BIN/PkgTool.Core" "$@"
+}
+sfo() { pkgtool sfo_setentry sce_sys/param.sfo "$1" --type "$2" --maxsize "$3" --value "$4"; }
+
+# Only calls (JUMP_SLOT) into system libraries can wait until the library is
+# loaded; any other symbol relocation has to resolve before main() runs.
+if llvm-readelf -rW "$ELF" | grep -E 'R_X86_64_(GLOB_DAT|64|COPY|DTPMOD64|TPOFF64) .*sce'; then
+  echo "ELF needs the address of a system library function at start-up" >&2
+  exit 1
+fi
+
+rm -rf "$STAGE"
+mkdir -p "$STAGE"/{sce_sys/about,sce_module,assets/m0}
+"$BIN/create-fself" -in="$ELF" -out="${ELF%.elf}.oelf" --eboot "$STAGE/eboot.bin" \
+  --paid 0x3800000000000011
+cp "$SDK"/modules/{libc,libSceFios2}.prx "$STAGE/sce_module/"
+cp "$SDK/modules/right.sprx" "$STAGE/sce_sys/about/"
+cp "$ROOT/packaging/icon0.png" "$STAGE/sce_sys/"
+cp -r "$ROOT/assets/fonts" "$STAGE/assets/"
+cp "$ROOT/assets/m0/manifest.json" "$CLIP" "$STAGE/assets/m0/"
+
+cd "$STAGE"
+pkgtool sfo_new sce_sys/param.sfo
+sfo APP_TYPE Integer 4 1
+sfo APP_VER Utf8 8 "$APP_VER"
+sfo ATTRIBUTE Integer 4 0
+sfo CATEGORY Utf8 4 gd
+sfo CONTENT_ID Utf8 48 "$CONTENT_ID"
+sfo DOWNLOAD_DATA_SIZE Integer 4 0
+sfo SYSTEM_VER Integer 4 0
+sfo TITLE Utf8 128 "$TITLE"
+sfo TITLE_ID Utf8 12 "$TITLE_ID"
+sfo VERSION Utf8 8 "01.00"
+
+FILES="$(find . -type f -printf '%P ' | sed 's/ $//')"
+"$BIN/create-gp4" -out pkg.gp4 --content-id="$CONTENT_ID" --files "$FILES"
+pkgtool pkg_build pkg.gp4 . >/dev/null
+REPORT="$(pkgtool pkg_validate --verbose "$CONTENT_ID.pkg")"
+if ! grep -q '^\[OK\]' <<<"$REPORT" || grep '^\[' <<<"$REPORT" | grep -qv '^\[OK\]'; then
+  echo "$REPORT" >&2
+  echo "PKG validation failed" >&2
+  exit 1
+fi
+mv "$CONTENT_ID.pkg" "$OUT"
+echo "Built $OUT ($(grep -c '^\[OK\]' <<<"$REPORT") hashes and signatures verified)"
