@@ -14,7 +14,9 @@ constexpr int kRate = 48000, kBlock = 1024;
 constexpr size_t kSoundRoom = 10 * kRate;            // samples
 constexpr int64_t kBufferUs = 8 * 1000 * 1000;       // read ahead of playback
 constexpr size_t kMaxPacketBytes = 48 * 1024 * 1024;
-constexpr int64_t kStartUs = 500 * 1000;             // needed to start or go on
+// Needed to start or go on. A request can take a second on the console, and right
+// after opening there is nothing else to play meanwhile.
+constexpr int64_t kStartUs = 2 * 1000 * 1000;
 constexpr size_t kReady = 4;                         // decoded pictures kept ahead
 constexpr int64_t kDecodeSliceUs = 8 * 1000;         // per update()
 constexpr int64_t kLeadUs = 12 * 1000;               // conversion and waiting for the TV
@@ -63,11 +65,12 @@ bool Engine::open(const Source& source) {
     position_us_ = 0;
     decoder_open_ = flushed_ = paused_ = false;
     show_next_ = true;
+    stalled_at_us_ = 0;
     bad_pictures_ = 0;
     opened_ = end_ = read_failed_ = sound_started_ = full_ = false;
     stalled_ = true;
     clock_start_us_ = seek_target_us_ = 0;
-    stalls_ = 0;
+    stalls_ = logged_stalls_ = 0;
     serial_ = 0;
     audio_blocks_ = audio_errors_ = 0;
     audio_error_ = 0;
@@ -386,6 +389,30 @@ bool Engine::decode_some() {
     return true;
 }
 
+// The sound thread finds stalls too but must not wait for the log file.
+void Engine::log_stall(int64_t now) {
+    uint32_t stalls;
+    bool stalled;
+    int64_t video_us, sound_us;
+    {
+        Lock lock(*this);
+        stalls = stalls_;
+        stalled = stalled_;
+        video_us = packets_.empty() ? 0 : packets_.back().time_us - packets_.front().time_us;
+        sound_us = samples_us(sound_count_);
+    }
+    if (stalls != logged_stalls_) {
+        logged_stalls_ = stalls;
+        stalled_at_us_ = now;
+        app::logf("engine: out of data at %lu ms, left: %ld ms of pictures, %ld ms of sound", position_ms(),
+                  video_us / 1000, sound_us / 1000);
+    }
+    if (!stalled && stalled_at_us_ != 0) {
+        app::logf("engine: goes on after %ld ms", (now - stalled_at_us_) / 1000);
+        stalled_at_us_ = 0;
+    }
+}
+
 // Stops the clock when data runs out and starts it once there is enough again.
 void Engine::manage_stall(int64_t now) {
     Lock lock(*this);
@@ -448,10 +475,14 @@ bool Engine::update(Nv12Image& image) {
 
     const int64_t now = now_us();
     manage_stall(now);
+    log_stall(now);
     int64_t clock;
-    bool drained;
+    bool drained, waiting;
     {
         Lock lock(*this);
+        // After a seek the new picture shows at once; the first one of all comes
+        // with the sound, not as a frozen picture before it.
+        waiting = stalled_ && serial_ == 0;
         clock = clock_start_us_ == 0 ? INT64_MIN : now - clock_start_us_ + kLeadUs;
         drained = end_ && packets_.empty() && sound_count_ == 0;
     }
@@ -462,7 +493,7 @@ bool Engine::update(Nv12Image& image) {
             ready_.pop_front();
             ++stats_.dropped_frames;
         }
-    if (!ready_.empty() && (show_next_ || time_of(ready_.front()) <= clock)) return show(image);
+    if (!ready_.empty() && (show_next_ ? !waiting : time_of(ready_.front()) <= clock)) return show(image);
     if (drained && flushed_ && ready_.empty() && clock > position_us_ + kLeadUs + 40 * 1000) {
         if (read_failed_) return fail(read_error_);
         state_ = State::Finished;
@@ -494,6 +525,7 @@ void Engine::seek(uint64_t ms) {
     sound_at_ = sound_count_ = 0;
     sound_started_ = end_ = full_ = false;
     stalled_ = true;
+    stalled_at_us_ = 0;
     clock_start_us_ = 0;
 }
 

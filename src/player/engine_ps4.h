@@ -50,6 +50,7 @@ private:
     bool decode_some();
     void take(const Frame& frame);
     void manage_stall(int64_t now);
+    void log_stall(int64_t now);
     bool show(Nv12Image& image);
     void drop_pictures();
 
@@ -68,6 +69,8 @@ private:
     Videodec2 decoder_;
     bool decoder_open_ = false, flushed_ = false, show_next_ = true;
     int bad_pictures_ = 0;
+    uint32_t logged_stalls_ = 0;
+    int64_t stalled_at_us_ = 0;  // a stall that is in the log, 0: none
     uint64_t opened_at_ = 0, open_timeout_us_ = 0;
     int64_t position_us_ = 0;
     FrameOrder order_;
