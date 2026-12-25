@@ -67,7 +67,7 @@ if [ ! -f "$SDK/.musl/lib/libc.a" ]; then
 (cd "$SRC/musl" &&
   ./configure --target=x86_64-scei-ps4 --disable-shared CC=clang \
     CFLAGS="$FLAGS" --prefix="$SDK/.musl" >/dev/null &&
-  make -j"$JOBS" >/dev/null && make install >/dev/null)
+  make -j"$JOBS" >"$SRC/musl.log" 2>&1 && make install >/dev/null)
 fi
 cp -r "$SDK/.musl/include/." "$SDK/include/"
 cp -r "$SDK/.musl/lib/." "$SDK/lib/"
@@ -126,7 +126,7 @@ merge() { # <output> <inputs...>
 merge "$SDK/lib/libc++.a" "$SRC/build-libunwind/lib/libunwind.a" \
   "$SRC/build-libcxxabi/lib/libc++abi.a" "$SRC/build-libcxx/lib/libc++.a"
 merge "$SDK/lib/libc.a" "$SDK/.musl/lib/libc.a" \
-  "$(find "$SRC/build-compiler-rt" -name 'libclang_rt.builtins*.a' | head -1)"
+  "$(find "$SRC/build-compiler-rt" -name 'libclang_rt.builtins-x86_64.a')"
 rm -rf "$SDK/include/c++" && mkdir -p "$SDK/include/c++"
 cp -r "$LLVM/libcxx/include" "$SDK/include/c++/v1"
 # The generated __config records that libc is musl; the stock one assumes FreeBSD.
