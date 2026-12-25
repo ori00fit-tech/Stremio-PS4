@@ -155,6 +155,11 @@ void test_http_errors() {
     CHECK(cause(0x80431075, 0, 0x20) == Cause::Certificate);
     // A handshake failure alone must not count as a refused certificate.
     CHECK(cause(0x80435061) == Cause::Tls && cause(0x80431075, 0, 0x01) == Cause::Tls);
+    // Recorded on a PS4 with self-signed, wrong host and expired certificates.
+    CHECK(cause(0x8095F00C, 0x8095F00A, 0x20) == Cause::Certificate);
+    CHECK(cause(0x8095F00B, 0x8095F00A, 0x04) == Cause::Certificate);
+    CHECK(cause(0x8095F00D, 0x8095F00A, 0x08) == Cause::Certificate);
+    CHECK(cause(0x8095F00A) == Cause::Tls);
     CHECK(cause(0x80431022) == Cause::Other);
     CHECK(network::certificate_detail(0x28) == "expired, unknown CA");
 }
@@ -164,7 +169,7 @@ void test_run_check() {
     std::vector<std::string> problems;
     const auto good = [](int64_t offset_us = 10000, int64_t drift_us = 0) {
         player::Run r;
-        r.finished = r.stopped_itself = true;
+        r.finished = true;
         r.length_ms = 20000;
         r.last_frame_ms = 19967;
         r.frames = r.expected_frames = 600;
@@ -199,10 +204,7 @@ void test_run_check() {
     // Inactive too early, although enough frames were counted.
     CHECK(fails([](auto& x) { x.last_frame_ms = 19500; }));
     CHECK(fails([](auto& x) { x.unfreed_bytes = 1; }));
-    CHECK(fails([](auto& x) { x.stop_result = -1; x.stopped_itself = false; }));
-    r = good();
-    r.stop_result = -1;  // it had already stopped by itself
-    CHECK(player::judge(r, problems) == Verdict::Pass);
+    CHECK(fails([](auto& x) { x.stop_result = -1; }));
     CHECK(fails([](auto& x) { x.longest_gap_us = 300000; }));
     CHECK(fails([](auto& x) { x.sync = {}; }));
     CHECK(fails([&](auto& x) { x.sync = good(150000).sync; }));

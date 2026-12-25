@@ -37,9 +37,6 @@ struct Run {
     SyncMeter sync;
     size_t failed_allocations = 0, bad_frees = 0;
     size_t unfreed_bytes = 0;  // after closing
-    // The library announced a stop before we asked for one, as it does at the
-    // end of a file. Stopping it again may then return an error.
-    bool stopped_itself = false;
     int32_t stop_result = 0, close_result = 0;
 };
 

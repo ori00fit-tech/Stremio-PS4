@@ -5,7 +5,7 @@ set -euo pipefail
 TITLE="Stremio PS4"
 TITLE_ID="STRM00001"
 CONTENT_ID="IV0000-${TITLE_ID}_00-STREMIOPS4000000"
-APP_VER="00.13"   # increase for every release
+APP_VER="00.14"   # increase for every release
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="$1" ELF="$2" CLIP="$3" OUT="$4"

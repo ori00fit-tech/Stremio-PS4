@@ -37,6 +37,10 @@ constexpr struct { const char* url; const char* fault; } kBadHosts[] = {
 };
 // What scripts/make-test-clip.sh produces: 20 s, 30 fps, 48 kHz.
 constexpr uint64_t kClipMs = 20 * 1000;
+// The clip's timestamps start at 66.7 ms for video (B-frames) and 21.3 ms for
+// sound (encoder delay). Its edit list corrects that, but AvPlayer ignores it, so
+// equal timestamps mean a picture this much too late.
+constexpr int64_t kClipPictureDelayUs = 66667 - 21333;
 constexpr uint32_t kClipFrames = 20 * 30, kClipAudioBlocks = 20 * 48000 / 1024;
 constexpr char kVideoPath[] = "/app0/assets/m0/test.mp4";
 constexpr char kManifestPath[] = "/app0/assets/m0/manifest.json";
@@ -291,7 +295,7 @@ void App::run_video() {
         if (shown_at && now - shown_at > run.longest_gap_us) run.longest_gap_us = now - shown_at;
         shown_at = now;
         int64_t offset = 0;
-        if (player_.sync_offset(offset)) run.sync.add(offset);
+        if (player_.sync_offset(offset)) run.sync.add(offset + kClipPictureDelayUs);
     }
 
     run.finished = player_.state() == State::Finished;
@@ -305,7 +309,6 @@ void App::run_video() {
     run.bad_frees = s.heap_bad_frees;
     run.last_frame_ms = player_.position_ms();
     run.unfreed_bytes = s.heap_live;
-    run.stopped_itself = s.stopped_itself;
     run.stop_result = s.stop_result;
     run.close_result = s.close_result;
 

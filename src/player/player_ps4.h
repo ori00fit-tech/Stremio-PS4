@@ -29,7 +29,6 @@ public:
                heap_bad_frees = 0;
         size_t heap_largest = 0;
         int32_t stop_result = 0, close_result = 0;
-        bool stopped_itself = false;  // a stop event came before our own stop call
     };
 
     ~Player() { close(); }
@@ -50,8 +49,9 @@ public:
     uint64_t duration_ms() const { return duration_; }
     Stats stats() const;
     // Difference between the frame on screen now and the sound playing now.
-    // Positive: the picture is late. False until sound is playing. Excludes
-    // delays added by the TV.
+    // Positive: the picture is late. False until sound is playing. Compares
+    // timestamps: excludes delays added by the TV and the MP4 edit lists, which
+    // the library ignores.
     bool sync_offset(int64_t& us) const;
 
 private:

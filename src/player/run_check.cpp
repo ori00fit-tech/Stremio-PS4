@@ -37,7 +37,7 @@ Verdict judge(const Run& run, std::vector<std::string>& problems) {
     if (run.bad_frees) add(format("%lu bad frees", static_cast<unsigned long>(run.bad_frees)));
     if (run.unfreed_bytes)
         add(format("%lu KB never freed", static_cast<unsigned long>((run.unfreed_bytes + 1023) / 1024)));
-    if (run.stop_result < 0 && !run.stopped_itself)
+    if (run.stop_result < 0)
         add(format("sceAvPlayerStop 0x%08X", static_cast<unsigned>(run.stop_result)));
     if (run.close_result < 0)
         add(format("sceAvPlayerClose 0x%08X", static_cast<unsigned>(run.close_result)));

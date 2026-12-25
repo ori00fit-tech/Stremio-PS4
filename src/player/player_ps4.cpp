@@ -135,9 +135,8 @@ void Player::close() {
     }
     if (handle_) {
         // Logged one by one: these calls may block, and the log shows where.
-        stats_.stopped_itself = stop_event_;
         app::logf("player: stopping at %lu ms, library %s", position_,
-                  stats_.stopped_itself ? "already announced a stop" : "announced no stop");
+                  stop_event_ ? "already announced a stop" : "announced no stop");
         stats_.stop_result = abi::av_stop(handle_);
         app::logf("player: stop -> 0x%08X", static_cast<unsigned>(stats_.stop_result));
         stats_.close_result = abi::av_close(handle_);
