@@ -48,4 +48,6 @@ jobs:
           path: |
             build-ps4/Stremio-PS4.pkg
             build-ps4/stremio-ps4.elf
+            build-ps4/Stremio-Core-Test.pkg
+            build-ps4/core-test.elf
           if-no-files-found: error

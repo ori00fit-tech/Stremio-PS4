@@ -5,6 +5,10 @@
 
 #include "app/log.h"
 
+#ifndef LOG_NAME
+#define LOG_NAME "stremio-ps4-m0.log"
+#endif
+
 namespace app {
 namespace {
 FILE* g_file = nullptr;
@@ -16,7 +20,7 @@ void log_open() {
     scePthreadMutexInit(&g_mutex, nullptr, "log");
     g_path = new std::string("Log: kernel log only (no writable folder)");
     // /data needs the homebrew enabler to lift the sandbox; /download0 may not.
-    for (const char* path : {"/data/stremio-ps4-m0.log", "/download0/stremio-ps4-m0.log"}) {
+    for (const char* path : {"/data/" LOG_NAME, "/download0/" LOG_NAME}) {
         // Keep the previous run: after a crash it is the one that matters.
         std::rename(path, (std::string(path) + ".old").c_str());
         g_file = std::fopen(path, "w");

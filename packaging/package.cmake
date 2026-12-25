@@ -4,17 +4,6 @@ if(NOT EXISTS "${FFMPEG}/.complete")
   message(FATAL_ERROR "FFmpeg not found. Run scripts/build-ffmpeg.sh ps4 .toolchain/ffmpeg .toolchain")
 endif()
 
-# Stremio's library, see core/Cargo.toml. OpenOrbis comes with musl, so Rust's musl
-# target fits; what needs Linux itself fails cleanly there.
-find_program(CARGO cargo REQUIRED)
-set(CORE_LIB "${CMAKE_BINARY_DIR}/core/x86_64-unknown-linux-musl/release/libstremio_ps4_core.a")
-add_custom_command(OUTPUT "${CORE_LIB}"
-  COMMAND "${CMAKE_COMMAND}" -E env "RUSTFLAGS=-C relocation-model=pic -C target-cpu=btver2"
-    "CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/core" "${CARGO}" build --quiet --release --locked
-    --target x86_64-unknown-linux-musl --manifest-path "${CMAKE_SOURCE_DIR}/core/Cargo.toml"
-  DEPENDS core/Cargo.toml core/Cargo.lock core/src/lib.rs VERBATIM)
-add_custom_target(core_lib DEPENDS "${CORE_LIB}")
-
 add_executable(app
   ${CORE_SOURCES}
   src/app/crash_ps4.cpp
@@ -33,14 +22,13 @@ add_executable(app
   src/player/local_io_ps4.cpp
   src/player/videodec2_ps4.cpp
   src/ui/display_ps4.cpp)
-set_target_properties(app PROPERTIES OUTPUT_NAME stremio-ps4 SUFFIX .elf)
+set_target_properties(app PROPERTIES OUTPUT_NAME stremio-ps4 SUFFIX .elf
+  LINK_FLAGS "--script ${PS4_SDK}/link.x")
 target_include_directories(app PRIVATE src)
 target_include_directories(app SYSTEM PRIVATE third_party)
 target_compile_definitions(app PRIVATE APP_VERSION="${PROJECT_VERSION}")
 target_include_directories(app SYSTEM PRIVATE "${FFMPEG}/include")
-add_dependencies(app core_lib)
-set_target_properties(app PROPERTIES LINK_DEPENDS "${CORE_LIB}")
-target_link_libraries(app PRIVATE "${CORE_LIB}" "${FFMPEG}/lib/libavformat.a" "${FFMPEG}/lib/libavcodec.a"
+target_link_libraries(app PRIVATE "${FFMPEG}/lib/libavformat.a" "${FFMPEG}/lib/libavcodec.a"
   "${FFMPEG}/lib/libswresample.a" "${FFMPEG}/lib/libavutil.a" c++ c kernel SceVideoOut ScePad SceUserService SceSystemService
   SceSysmodule SceNet SceSsl SceHttp SceAudioOut SceImeDialog)
 
@@ -72,6 +60,8 @@ set(TEST_FILES "${STREAM}" "${INDEX}" ${HEVC} ${HEVC10} ${TRACKS})
 set(PKG "${CMAKE_BINARY_DIR}/Stremio-PS4.pkg")
 file(GLOB PACKAGED_ASSETS CONFIGURE_DEPENDS assets/fonts/* assets/m0/*)
 add_custom_command(OUTPUT "${PKG}"
-  COMMAND "${CMAKE_SOURCE_DIR}/packaging/make-pkg.sh" "${PS4_SDK}" "$<TARGET_FILE:app>" "${PKG}" ${TEST_FILES}
-  DEPENDS app ${TEST_FILES} packaging/make-pkg.sh packaging/icon0.png ${PACKAGED_ASSETS} VERBATIM)
+  COMMAND "${CMAKE_SOURCE_DIR}/packaging/make-pkg.sh" app "${PS4_SDK}" "$<TARGET_FILE:app>" "${PKG}" ${TEST_FILES}
+  DEPENDS app ${TEST_FILES} packaging/make-pkg.sh packaging/check-oelf.py packaging/icon0.png ${PACKAGED_ASSETS} VERBATIM)
 add_custom_target(pkg ALL DEPENDS "${PKG}")
+
+include(packaging/core-test.cmake)

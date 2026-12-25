@@ -33,7 +33,6 @@
 #include "player/subtitles.h"
 #include "player/videodec2_ps4.h"
 #include "stremio/addons/manifest.h"
-#include "stremio/stremio_core.h"
 #include "ui/display_ps4.h"
 
 namespace {
@@ -127,8 +126,8 @@ public:
 
 private:
     // The new tests come first; Triangle runs them in this order.
-    enum Card { kDeep, kTracks, kHevc10, kCore, kKeyboard, kFull, kHls, kSeek, kHevc, kDecode, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
-    static constexpr int kNewTests = 5;
+    enum Card { kDeep, kTracks, kHevc10, kKeyboard, kFull, kHls, kSeek, kHevc, kDecode, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
+    static constexpr int kNewTests = 4;
     struct Seek { uint64_t at_ms, to_ms; };
     struct Choice { uint64_t at_ms; int audio, subtitles; };
     struct Playback {
@@ -171,7 +170,6 @@ private:
     void run_seek();
     void run_deep();
     void run_tracks();
-    void run_core();
     void run_keyboard();
     void run_speed();
     void run_timing();
@@ -194,7 +192,6 @@ private:
         {"HEVC 10-bit 1080p with sound, from the PKG", Status::Idle, {"No network: one beep and one flash every second"}},
         {"Sound tracks and subtitles, from the PKG", Status::Idle, {"Changes both by itself: high beeps first, low beeps after 9 s"}},
         {"Videodec2: HEVC 10-bit 1080p", Status::Idle, {"Decodes 90 pictures and compares each with FFmpeg's. No sound"}},
-        {"stremio-core (Rust)", Status::Idle, {"Reads a manifest with Stremio's own library, on two threads"}},
         {"Keyboard of the console", Status::Idle, {"Type something and confirm"}},
         {"HEVC 1080p over HTTPS, our player", Status::Idle, {"5 Mbit/s MKV: one beep and one flash every second"}},
         {"HLS over HTTPS, our player", Status::Idle, {"Five parts, H.264 + AAC: one beep and one flash every second"}},
@@ -632,46 +629,6 @@ void App::run_tracks() {
     finish(kTracks, run.interrupted ? Status::Incomplete : problem.empty() ? Status::Pass : Status::Fail);
 }
 
-// Whether Rust code works at all is open, so every step is in the log before it runs.
-void App::run_core() {
-    struct Work {
-        std::vector<uint8_t> manifest;
-        std::string wrong;
-    } work;
-    if (!read_file(kManifestPath, work.manifest)) work.wrong = "cannot read the manifest";
-    const auto steps = [](void* argument) -> void* {
-        Work& w = *static_cast<Work*>(argument);
-        const auto expect = [&](const char* step, int64_t want, int64_t got) {
-            app::logf("core: %s: %ld", step, got);
-            if (got != want && w.wrong.empty()) w.wrong = format("%s: %ld instead of %ld", step, got, want);
-        };
-        app::logf("core: thread-local data");
-        const uint32_t first = core_thread_calls();
-        expect("thread-local data", first + 1, core_thread_calls());
-        app::logf("core: hash map");
-        expect("hash map", 499500, core_hash_map());
-        app::logf("core: manifest");
-        expect("catalogs", 1, core_manifest_catalogs(w.manifest.data(), w.manifest.size()));
-        expect("streams", 1, core_manifest_has_streams(w.manifest.data(), w.manifest.size()));
-        expect("broken manifest", -1, core_manifest_catalogs(w.manifest.data(), 20));
-        return nullptr;
-    };
-    if (work.wrong.empty()) steps(&work);
-    if (work.wrong.empty()) {
-        app::logf("core: the same on a second thread");
-        OrbisPthreadAttr attributes;
-        scePthreadAttrInit(&attributes);
-        scePthreadAttrSetstacksize(&attributes, 1024 * 1024);
-        OrbisPthread thread = {};
-        const int rc = scePthreadCreate(&thread, &attributes, steps, &work, "core");
-        scePthreadAttrDestroy(&attributes);
-        if (rc < 0) work.wrong = format("thread failed 0x%08X", static_cast<unsigned>(rc));
-        else scePthreadJoin(thread, nullptr);
-    }
-    cards_[kCore].lines = {work.wrong.empty() ? "Rust and stremio-core work on two threads" : work.wrong};
-    finish(kCore, work.wrong.empty() ? Status::Pass : Status::Fail);
-}
-
 void App::run_keyboard() {
     std::string text = "caf\u00e9", error;
     const auto result = input::edit_text("Stremio PS4: type something", false, text, error, [this] { draw(); });
@@ -883,7 +840,6 @@ void App::run_selected() {
         case kHevc10:
             run_decode(card, {"/app0/assets/m0/hevc10.h265", "/app0/assets/m0/hevc10.index", player::VideoCodec::Hevc, true, 90});
             break;
-        case kCore: run_core(); break;
         case kKeyboard: run_keyboard(); break;
         case kFull: run_stream(card, "hevc.mkv"); break;
         case kHls: run_stream(card, "hls/clip.m3u8"); break;

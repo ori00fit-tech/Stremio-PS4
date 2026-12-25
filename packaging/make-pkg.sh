@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# Usage: make-pkg.sh <sdk> <app.elf> <output.pkg> <test files...>
+# Usage: make-pkg.sh <app|core> <sdk> <app.elf> <output.pkg> [test files...]
 set -euo pipefail
 
-TITLE="Stremio PS4"
-TITLE_ID="STRM00001"
+case "$1" in
+  app) TITLE="Stremio PS4" TITLE_ID="STRM00001" ;;
+  core) TITLE="Stremio Core Test" TITLE_ID="STRM00002" ;;
+  *) echo "unknown package $1" >&2; exit 1 ;;
+esac
+KIND="$1"
+shift
 CONTENT_ID="IV0000-${TITLE_ID}_00-STREMIOPS4000000"
-APP_VER="00.40"   # increase for every release
+APP_VER="00.41"   # increase for every release
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="$1" ELF="$2" OUT="$3"
 shift 3
 BIN="$SDK/bin/linux"
-STAGE="$(dirname "$OUT")/stage"
+STAGE="$(dirname "$OUT")/stage-$KIND"
 
 export OO_PS4_TOOLCHAIN="$SDK"  # create-fself reads the stub libraries from here
 
@@ -22,7 +27,7 @@ sfo() { pkgtool sfo_setentry sce_sys/param.sfo "$1" --type "$2" --maxsize "$3" -
 
 # Only calls (JUMP_SLOT) into system libraries can wait until the library is
 # loaded; any other symbol relocation has to resolve before main() runs.
-if llvm-readelf -rW "$ELF" | grep -E 'R_X86_64_(GLOB_DAT|64|COPY|DTPMOD64|TPOFF64) .*sce'; then
+if llvm-readelf -rW "$ELF" | grep R_X86_64_ | grep -vE 'R_X86_64_(JUMP_SLOT|RELATIVE) '; then
   echo "ELF needs the address of a system library function at start-up" >&2
   exit 1
 fi
@@ -37,10 +42,11 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"/{sce_sys/about,sce_module,assets/m0}
 "$BIN/create-fself" -in="$ELF" -out="${ELF%.elf}.oelf" --eboot "$STAGE/eboot.bin" \
   --paid 0x3800000000000011
+python3 "$ROOT/packaging/check-oelf.py" "${ELF%.elf}.oelf"
 cp "$SDK"/modules/{libc,libSceFios2}.prx "$STAGE/sce_module/"
 cp "$SDK/modules/right.sprx" "$STAGE/sce_sys/about/"
 cp "$ROOT/packaging/icon0.png" "$STAGE/sce_sys/"
-cp -r "$ROOT/assets/fonts" "$STAGE/assets/"
+[ "$KIND" = core ] || cp -r "$ROOT/assets/fonts" "$STAGE/assets/"
 cp -r "$ROOT/third_party/licenses" "$STAGE/assets/"
 cp "$ROOT/assets/m0/manifest.json" "$@" "$STAGE/assets/m0/"
 

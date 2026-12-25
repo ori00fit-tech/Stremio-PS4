@@ -82,7 +82,7 @@ void draw_home(ui::Canvas& c, const ui::Font& font, const std::vector<TestCard>&
     }
     const int y = c.height() - 62;
     const int end = draw_hints(c, font, kMargin, y,
-                               {{"Up/Down", "Select"}, {"Cross", "Run"}, {"Triangle", "Run the 5 new tests, no network"}, {"Options", "Exit"}});
+                               {{"Up/Down", "Select"}, {"Cross", "Run"}, {"Triangle", "Run the 4 new tests, no network"}, {"Options", "Exit"}});
     const int log_x = right - ui::Canvas::measure(font, 24, log_path);
     c.text(font, std::max(end, log_x), y, 24, kMuted, log_path, right);
 }
