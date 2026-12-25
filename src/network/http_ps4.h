@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <string>
 
+#include "network/http_error.h"
+
 namespace network {
 
 struct HttpResult {
@@ -14,7 +16,9 @@ struct HttpResult {
     int error = 0;             // its return code
     int ssl_error = 0;         // from sceHttpsGetSslError
     uint32_t ssl_detail = 0;
+    int net_error = 0;         // from sceHttpGetLastErrno
     uint32_t milliseconds = 0;
+    Cause cause() const { return ok ? Cause::None : classify(error, ssl_error, ssl_detail); }
 };
 
 class HttpClient {

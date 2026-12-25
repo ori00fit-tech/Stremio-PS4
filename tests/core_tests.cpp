@@ -9,7 +9,9 @@
 #include <random>
 
 #include "app/m0_screen.h"
+#include "network/http_error.h"
 #include "player/media_heap.h"
+#include "player/run_check.h"
 #include "player/yuv.h"
 #include "stremio/addons/manifest.h"
 #include "ui/canvas.h"
@@ -139,6 +141,69 @@ void test_scaling() {
     }
 }
 
+void test_http_errors() {
+    using network::Cause;
+    const auto cause = [](uint32_t error, uint32_t ssl = 0, uint32_t detail = 0) {
+        return network::classify(static_cast<int>(error), static_cast<int>(ssl), detail);
+    };
+    CHECK(cause(0) == Cause::None);
+    CHECK(cause(0x80436007) == Cause::Dns && cause(0x80436003) == Cause::Dns);
+    CHECK(cause(0x80431063) == Cause::Connection && cause(0x80410124) == Cause::Connection);
+    CHECK(cause(0x80431068) == Cause::Timeout);
+    CHECK(cause(0x80435060) == Cause::Certificate);
+    CHECK(cause(0x80431075, 0x80435060) == Cause::Certificate);
+    CHECK(cause(0x80431075, 0, 0x20) == Cause::Certificate);
+    // A handshake failure alone must not count as a refused certificate.
+    CHECK(cause(0x80435061) == Cause::Tls && cause(0x80431075, 0, 0x01) == Cause::Tls);
+    CHECK(cause(0x80431022) == Cause::Other);
+    CHECK(network::certificate_detail(0x28) == "expired, unknown CA");
+}
+
+void test_run_check() {
+    using player::Verdict;
+    std::vector<std::string> problems;
+    const auto good = [](int64_t offset_us = 10000, int64_t drift_us = 0) {
+        player::Run r;
+        r.finished = true;
+        r.frames = r.expected_frames = 600;
+        r.audio_blocks = r.expected_audio_blocks = 937;
+        r.longest_gap_us = 40000;
+        for (int i = 0; i < 600; ++i) r.sync.add(offset_us + drift_us * i);
+        return r;
+    };
+    CHECK(player::judge(good(), problems) == Verdict::Pass && problems.empty());
+
+    // The old rule accepted this: 60 frames, then stopped by hand.
+    player::Run r = good();
+    r.finished = false;
+    r.interrupted = true;
+    r.frames = 60;
+    CHECK(player::judge(r, problems) == Verdict::Incomplete && problems.empty());
+    r.audio_errors = 1;  // an error counts even in an interrupted run
+    CHECK(player::judge(r, problems) == Verdict::Fail);
+
+    const auto fails = [&](auto change) {
+        player::Run bad = good();
+        change(bad);
+        return player::judge(bad, problems) == Verdict::Fail && problems.size() == 1;
+    };
+    CHECK(fails([](auto& x) { x.finished = false; }));
+    CHECK(fails([](auto& x) { x.finished = false; x.error = "sceAvPlayerInit"; }));
+    CHECK(fails([](auto& x) { x.frames = 560; }));
+    CHECK(fails([](auto& x) { x.audio_blocks = 0; }));
+    CHECK(fails([](auto& x) { x.failed_allocations = 1; }));
+    CHECK(fails([](auto& x) { x.bad_frees = 1; }));
+    CHECK(fails([](auto& x) { x.close_result = -1; }));
+    CHECK(fails([](auto& x) { x.longest_gap_us = 300000; }));
+    CHECK(fails([](auto& x) { x.sync = {}; }));
+    CHECK(fails([&](auto& x) { x.sync = good(150000).sync; }));
+    CHECK(fails([&](auto& x) { x.sync = good(-150000).sync; }));
+    CHECK(fails([&](auto& x) { x.sync = good(0, 300).sync; }));  // drifts to 180 ms
+    r = good();
+    r.sync.add(400000);  // one late frame is not a sync problem
+    CHECK(player::judge(r, problems) == Verdict::Pass);
+}
+
 void write_ppm(const std::string& path, ui::Canvas& c) {
     std::ofstream f(path, std::ios::binary);
     f << "P6 " << c.width() << " " << c.height() << " 255\n";
@@ -168,10 +233,12 @@ void test_screens(const char* preview_dir) {
     app::draw_home(c, font,
                    {{"HTTPS: Cinemeta add-on", Status::Pass, {"sample line", "sample line"}},
                     {"HTTPS: Stremio account API", Status::Fail, {"one", "two", "three"}},
+                    {"TLS: refuses bad certificates", Status::Incomplete, {"one", "two", "gypq"}},
                     {"JSON: add-on manifest", Status::Running, {"sample line"}},
                     {"DualShock 4", Status::Idle, {"sample line"}},
                     {"Video: H.264 1080p + AAC", Status::Idle, {std::string(400, 'x')}}},
-                   1, "Log: /data/stremio-ps4-m0.log");
+                   1, "Log: /data/stremio-ps4-m0.log",
+                   "Videodec2: NOT AVAILABLE (sysmodule 0x80020002, file 0x80020002)");
     if (preview_dir) write_ppm(std::string(preview_dir) + "/home.ppm", c);
 
     app::draw_player_bar(c, font, 65000, 130000, true, "1920x1080  frame 42  audio 40");
@@ -186,6 +253,8 @@ int main(int argc, char** argv) {
     test_heap();
     test_yuv();
     test_scaling();
+    test_http_errors();
+    test_run_check();
     test_screens(argc > 1 ? argv[1] : nullptr);
     std::puts("all tests passed");
 }

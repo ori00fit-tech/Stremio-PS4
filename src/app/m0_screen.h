@@ -8,7 +8,8 @@
 
 namespace app {
 
-enum class Status { Idle, Running, Pass, Fail };
+// Incomplete: nothing failed, but the run does not prove the whole test.
+enum class Status { Idle, Running, Pass, Fail, Incomplete };
 
 struct TestCard {
     std::string title;
@@ -20,8 +21,9 @@ struct Hint {
     std::string button, action;
 };
 
+// `note` appears at the top right.
 void draw_home(ui::Canvas& canvas, const ui::Font& font, const std::vector<TestCard>& cards,
-               int selected, const std::string& log_path);
+               int selected, const std::string& log_path, const std::string& note);
 
 constexpr int kPlayerBarHeight = 120;
 void draw_player_bar(ui::Canvas& canvas, const ui::Font& font, uint64_t position_ms,

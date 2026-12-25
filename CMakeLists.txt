@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stremio-ps4 VERSION 0.1.0 LANGUAGES CXX)
+project(stremio-ps4 VERSION 0.1.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,7 +12,9 @@ add_compile_options(-Wall -Wextra)
 # Everything that does not touch the console; also built and tested on the host.
 set(CORE_SOURCES
   src/app/m0_screen.cpp
+  src/network/http_error.cpp
   src/player/media_heap.cpp
+  src/player/run_check.cpp
   src/player/yuv.cpp
   src/stremio/addons/manifest.cpp
   src/ui/canvas.cpp)

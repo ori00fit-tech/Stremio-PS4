@@ -13,10 +13,17 @@ extern "C" int32_t http_set_recv_timeout(int32_t id, uint32_t usec)
     __asm__("sceHttpSetRecvTimeOut");
 extern "C" int32_t https_get_ssl_error(int32_t id, int32_t* error, uint32_t* detail)
     __asm__("sceHttpsGetSslError");
+extern "C" int32_t https_enable_option(int32_t id, uint32_t flags)
+    __asm__("sceHttpsEnableOption");
 
 namespace network {
 namespace {
 constexpr uint32_t kSecond = 1000 * 1000;
+
+// Certificate checks: verify the server, host name, end date, start date, known
+// CA. The library's own default is believed to leave out the two dates, so all
+// are requested explicitly. Values from shadPS4's http.h.
+constexpr uint32_t kCertificateChecks = 0x01 | 0x04 | 0x08 | 0x10 | 0x20;
 
 // Deletes a libSceHttp object at end of scope. Pass a lambda, not the library
 // function itself: libSceHttp is loaded at run time, so taking its address would
@@ -80,6 +87,9 @@ HttpResult HttpClient::get(const std::string& url, size_t max_bytes) {
                                                 ORBIS_HTTP_VERSION_1_1, 1),
                           [](int32_t id) { return sceHttpDeleteTemplate(id); });
     if (settings.id() < 0) return fail("sceHttpCreateTemplate", settings.id());
+    // Never connect with weaker checks than requested.
+    rc = https_enable_option(settings.id(), kCertificateChecks);
+    if (rc < 0) return fail("sceHttpsEnableOption", rc);
     sceHttpSetResolveTimeOut(settings.id(), 10 * kSecond);
     sceHttpSetConnectTimeOut(settings.id(), 10 * kSecond);
     sceHttpSetSendTimeOut(settings.id(), 10 * kSecond);
@@ -96,6 +106,7 @@ HttpResult HttpClient::get(const std::string& url, size_t max_bytes) {
     rc = sceHttpSendRequest(request.id(), nullptr, 0);
     if (rc < 0) {
         https_get_ssl_error(request.id(), &result.ssl_error, &result.ssl_detail);
+        sceHttpGetLastErrno(request.id(), &result.net_error);
         return fail("sceHttpSendRequest", rc);
     }
     rc = sceHttpGetStatusCode(request.id(), &result.status);

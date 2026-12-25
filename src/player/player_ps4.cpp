@@ -39,6 +39,8 @@ void* Player::on_allocate(void* self, uint32_t align, uint32_t size) {
     auto* p = static_cast<Player*>(self);
     scePthreadMutexLock(&p->heap_mutex_);
     void* memory = p->heap_.allocate(align, size);
+    ++p->allocations_;
+    if (size > p->largest_) p->largest_ = size;
     scePthreadMutexUnlock(&p->heap_mutex_);
     return memory;
 }
@@ -47,12 +49,14 @@ void Player::on_free(void* self, void* memory) {
     auto* p = static_cast<Player*>(self);
     if (!memory) return;
     scePthreadMutexLock(&p->heap_mutex_);
-    p->heap_.release(memory);
+    if (!p->heap_.release(memory)) ++p->bad_frees_;
     scePthreadMutexUnlock(&p->heap_mutex_);
 }
 
 void Player::on_event(void* self, int32_t event, int32_t, void* data) {
     auto* p = static_cast<Player*>(self);
+    const uint32_t n = p->event_count_++;
+    if (n < kEventLog) p->events_[n] = event;
     if (event == abi::kEventReady) p->ready_ = true;
     if (event == abi::kEventWarning && data) p->warning_ = *static_cast<int32_t*>(data);
 }
@@ -76,7 +80,10 @@ bool Player::init_heap() {
         }
         heap_memory_ = memory;
     }
+    scePthreadMutexLock(&heap_mutex_);
     heap_.init(heap_memory_, kHeapBytes);
+    allocations_ = largest_ = bad_frees_ = 0;
+    scePthreadMutexUnlock(&heap_mutex_);
     return true;
 }
 
@@ -90,6 +97,9 @@ bool Player::open(const std::string& path) {
     warning_ = 0;
     channels_ = sample_rate_ = audio_blocks_ = audio_errors_ = 0;
     audio_error_ = 0;
+    audio_overrun_ = 0;
+    audio_start_ = 0;
+    event_count_ = 0;
 
     int rc = sceSysmoduleLoadModule(ORBIS_SYSMODULE_AV_PLAYER);
     if (rc < 0) return fail("load libSceAvPlayer", rc);
@@ -107,6 +117,7 @@ bool Player::open(const std::string& path) {
     app::logf("player: initialised, opening %s", path.c_str());
 
     rc = abi::av_add_source(handle_, path.c_str());
+    app::logf("player: add source -> 0x%08X", static_cast<unsigned>(rc));
     if (rc < 0) return fail("sceAvPlayerAddSource", rc);
     opened_at_ = sceKernelGetProcessTime();
     state_ = State::Opening;
@@ -120,9 +131,28 @@ void Player::close() {
         audio_running_ = false;
     }
     if (handle_) {
-        abi::av_stop(handle_);
-        abi::av_close(handle_);
+        // Logged one by one: these calls may block, and the log shows where.
+        app::logf("player: stopping");
+        stats_.stop_result = abi::av_stop(handle_);
+        app::logf("player: stop -> 0x%08X", static_cast<unsigned>(stats_.stop_result));
+        stats_.close_result = abi::av_close(handle_);
+        app::logf("player: close -> 0x%08X", static_cast<unsigned>(stats_.close_result));
         handle_ = nullptr;
+
+        const uint32_t count = event_count_;
+        std::string events;
+        for (uint32_t i = 0; i < count && i < kEventLog; ++i) {
+            char text[16];
+            std::snprintf(text, sizeof text, " 0x%02X", static_cast<unsigned>(events_[i].load()));
+            events += text;
+        }
+        app::logf("player: %u event(s):%s", count, events.c_str());
+        const Stats s = stats();
+        app::logf("player: heap peak %lu KB, still allocated %lu KB, %lu allocations, largest %lu KB,"
+                  " %lu failed, %lu bad frees",
+                  s.heap_peak >> 10, s.heap_live >> 10, s.heap_allocations, s.heap_largest >> 10,
+                  s.heap_failures, s.heap_bad_frees);
+        app::logf("abi: audio frame overrun %u byte(s)", audio_overrun_.load());
     }
     state_ = State::Closed;
 }
@@ -134,9 +164,12 @@ bool Player::start_streams() {
 
     bool video = false, audio = false;
     for (int i = 0; i < count; ++i) {
-        abi::StreamInfo info = {};
+        abi::StreamInfo info;
+        abi::prepare(info);
         int rc = abi::av_stream_info(handle_, static_cast<uint32_t>(i), &info);
         if (rc < 0) return fail("sceAvPlayerGetStreamInfo", rc);
+        app::log_hex("abi: stream info", &info, offsetof(abi::StreamInfo, guard));
+        app::logf("abi: stream info overrun %u byte(s)", abi::overrun(info));
         const bool is_video = info.type == abi::kStreamVideo;
         const bool is_audio = info.type == abi::kStreamAudio;
         if (is_video)
@@ -157,6 +190,7 @@ bool Player::start_streams() {
     if (!video) return fail("no video stream", 0);
 
     int rc = abi::av_start(handle_);
+    app::logf("player: start -> 0x%08X", static_cast<unsigned>(rc));
     if (rc < 0) return fail("sceAvPlayerStart", rc);
     if (audio) {
         stop_audio_ = false;
@@ -186,14 +220,18 @@ bool Player::update(Nv12Image& image) {
             fail("no video frame after start", warning_);
         return false;
     }
+    abi::prepare(frame_);
     if (!abi::av_get_video(handle_, &frame_) || !frame_.data) return false;
     position_ = frame_.timestamp_ms;
 
-    if (stats_.video_frames == 0)
+    if (stats_.video_frames == 0) {
+        app::log_hex("abi: video frame", &frame_, offsetof(abi::VideoFrame, guard));
+        app::logf("abi: video frame overrun %u byte(s)", abi::overrun(frame_));
         app::logf("player: first frame %ux%u pitch %u crop l%u r%u t%u b%u, %u/%u bit, %s range",
                   frame_.width, frame_.height, frame_.pitch, frame_.crop_left, frame_.crop_right,
                   frame_.crop_top, frame_.crop_bottom, frame_.luma_bits, frame_.chroma_bits,
                   frame_.full_range ? "full" : "limited");
+    }
 
     // Validate before touching pixels: the layout is reverse engineered.
     const uint32_t w = frame_.width, h = frame_.height;
@@ -250,9 +288,26 @@ Player::Stats Player::stats() const {
     s.audio_blocks = audio_blocks_;
     s.audio_errors = audio_errors_;
     s.warning = warning_ ? warning_.load() : audio_error_.load();
-    s.heap_peak = heap_.peak();
-    s.heap_failures = heap_.failures();
+    if (heap_memory_) {  // the mutex exists from then on
+        scePthreadMutexLock(&heap_mutex_);
+        s.heap_peak = heap_.peak();
+        s.heap_live = heap_.used();
+        s.heap_failures = heap_.failures();
+        s.heap_allocations = allocations_;
+        s.heap_largest = largest_;
+        s.heap_bad_frees = bad_frees_;
+        scePthreadMutexUnlock(&heap_mutex_);
+    }
     return s;
+}
+
+bool Player::sync_offset(int64_t& us) const {
+    const int64_t audio_start = audio_start_;
+    if (audio_start == 0) return false;
+    const int64_t video_start = static_cast<int64_t>(sceKernelGetProcessTime()) -
+                                static_cast<int64_t>(position_) * 1000;
+    us = video_start - audio_start;
+    return true;
 }
 
 // --- Audio thread: pulls PCM and feeds the 48 kHz stereo main port.
@@ -274,13 +329,16 @@ void Player::audio_loop() {
     if (port < 0) report(port);
 
     int buffer = 0, filled = 0;
+    int64_t block_time = 0;  // media time of the first sample in the block, us
     while (!stop_audio_) {
-        abi::AudioFrame frame = {};
+        abi::AudioFrame frame;
+        abi::prepare(frame);
         // Always pull audio, even without a port: the player paces video by it.
         if (!abi::av_get_audio(handle_, &frame) || !frame.data) {
             sceKernelUsleep(2000);
             continue;
         }
+        if (const uint32_t n = abi::overrun(frame); n > audio_overrun_) audio_overrun_ = n;
         const uint32_t channels = frame.audio.channels;
         channels_ = channels;
         sample_rate_ = frame.audio.sample_rate;
@@ -292,6 +350,9 @@ void Player::audio_loop() {
         const auto* in = reinterpret_cast<const int16_t*>(frame.data);
         const uint32_t samples = frame.audio.size / (channels * 2);
         for (uint32_t i = 0; i < samples && !stop_audio_; ++i, in += channels) {
+            if (filled == 0)
+                block_time = static_cast<int64_t>(frame.timestamp_ms) * 1000 +
+                             int64_t{i} * 1000000 / 48000;
             pcm_[buffer][filled * 2] = in[0];
             pcm_[buffer][filled * 2 + 1] = in[channels > 1 ? 1 : 0];
             if (++filled < kBlock) continue;
@@ -300,8 +361,13 @@ void Player::audio_loop() {
             // reads this one afterwards, hence the rotation.
             rc = sceAudioOutOutput(port, pcm_[buffer]);
             buffer = (buffer + 1) % 3;
-            if (rc < 0) report(rc);
-            else ++audio_blocks_;
+            if (rc < 0) {
+                report(rc);
+                continue;
+            }
+            ++audio_blocks_;
+            // The call returned because the previous block ended: ours starts now.
+            audio_start_ = static_cast<int64_t>(sceKernelGetProcessTime()) - block_time;
         }
     }
     if (port >= 0) {
