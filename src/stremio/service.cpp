@@ -11,6 +11,7 @@ namespace {
 using Json = nlohmann::json;
 constexpr size_t kMaxAnswer = 16 * 1024 * 1024;  // long series have several MB
 constexpr uint32_t kCachePlaces = 512;
+constexpr size_t kLongQueue = 8;
 constexpr int64_t kFreshSeconds = 3 * 60 * 60;  // what Cinemeta itself asks for
 
 void send(const Json& command) {
@@ -108,13 +109,16 @@ void Service::work() {
     const auto web = options_.web();
     for (;;) {
         Request request;
+        size_t waiting = 0;
         {
             const platform::Lock lock(mutex_);
             while (!stop_ && requests_.empty()) arrived_.wait(mutex_);
             if (stop_) return;
             request = std::move(requests_.front());
             requests_.pop_front();
+            waiting = requests_.size();
         }
+        if (waiting >= kLongQueue) options_.log("web: " + std::to_string(waiting) + " requests are waiting");
         answer(*web, request);
     }
 }

@@ -32,7 +32,7 @@ public:
 
     Stats stats() const;
     // The last failure. Read it once the player is closed.
-    const HttpResult& last_error() const { return error_; }
+    HttpResult last_error() const;
 
 private:
     std::unique_ptr<player::ByteSource> open_whole(const std::string& address);
@@ -41,9 +41,8 @@ private:
 
     HttpClient& client_;
     ConnectionPool pool_;
-    bool playlist_ = false, no_ranges_ = false;  // only the player's thread
-    std::atomic<bool> cancelled_{false};
-    std::atomic<int> request_{-1};
+    bool playlist_ = false, no_ranges_ = false, worked_ = false;  // only the player's thread
+    Canceller canceller_;
     mutable OrbisPthreadMutex mutex_ = {};  // guards what follows
     std::vector<std::shared_ptr<RemoteFile>> files_;  // in use by the player
     Stats stats_;

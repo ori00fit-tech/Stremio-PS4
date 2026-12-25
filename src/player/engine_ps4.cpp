@@ -103,10 +103,10 @@ void Engine::close() {
     if (audio_running_) scePthreadJoin(audio_thread_, nullptr);
     if (reader_running_)
         app::logf("engine: closed at %lu ms, %u pictures, %u dropped, %u stalls, %u sound blocks, "
-                  "%u sound errors (0x%08X), %u damaged sound packets",
+                  "%u sound errors (0x%08X), %u damaged sound packets, %u damaged pictures",
                   position_ms(), stats_.video_frames, stats_.dropped_frames, stalls_, audio_blocks_.load(),
                   audio_errors_.load(), static_cast<unsigned>(audio_error_.load()),
-                  demuxer_.damaged_audio_packets());
+                  demuxer_.damaged_audio_packets(), demuxer_.damaged_pictures());
     reader_running_ = audio_running_ = false;
     drop_pictures();
     decoder_.close();

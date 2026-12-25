@@ -33,16 +33,31 @@ struct HttpResult {
 constexpr uint32_t kResolveTimeoutUs = 1500 * 1000;
 constexpr int kResolveRetries = 6;
 
+// Lets another thread end the requests of one owner, now and until reset().
+class Canceller {
+public:
+    void cancel();
+    void reset() { cancelled_ = false; }
+    bool cancelled() const { return cancelled_; }
+    // Around a request. False: it must not be sent.
+    bool begin(int request) {
+        request_ = request;
+        return !cancelled_;
+    }
+    void end() { request_ = -1; }
+
+private:
+    std::atomic<int> request_{-1};
+    std::atomic<bool> cancelled_{false};
+};
+
 class HttpClient {
 public:
     int init();  // 0 or the error code; from any thread
     const char* failed_step() const { return step_; }
     // Request settings with certificate checks on, or an error with `step` set.
     int create_template(const char*& step);
-    // `active`, when given, holds the running request for abort().
-    HttpResult get(const std::string& url, size_t max_bytes = 4 * 1024 * 1024,
-                   std::atomic<int>* active = nullptr);
-    static void abort(const std::atomic<int>& active);  // from any thread
+    HttpResult get(const std::string& url, size_t max_bytes = 4 * 1024 * 1024, Canceller* canceller = nullptr);
 
 private:
     platform::Mutex mutex_{"http"};
@@ -69,13 +84,15 @@ public:
     // Reads bytes first..last into `out`. `total` is the size of the whole file.
     HttpResult get(uint64_t first, uint64_t last, uint8_t* out, uint32_t& received,
                    uint64_t& total);
-    void abort();  // from any thread: ends a running get() early
+    // From any thread: ends a running get() early and refuses later ones until reset().
+    void abort() { canceller_.cancel(); }
+    void reset() { canceller_.reset(); }
 
 private:
     HttpClient& client_;
     std::string url_;
     int template_ = -1, connection_ = -1;
-    std::atomic<int> request_{-1};
+    Canceller canceller_;
 };
 
 // Connections waiting to be used again, so that the parts of a stream do not each

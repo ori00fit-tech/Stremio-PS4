@@ -33,16 +33,40 @@ std::string server_of(const std::string& url) {
 }
 
 namespace {
-// `to` as seen from the page `from`.
+// Takes "." and ".." out of a path that starts with '/'.
+std::string without_dots(const std::string& path) {
+    std::string out;
+    for (size_t at = 0; at < path.size();) {
+        const size_t end = std::min(path.find('/', at + 1), path.size());
+        const std::string part = path.substr(at, end - at);
+        const bool up = part == "/..";
+        if (up) out.erase(std::min(out.rfind('/'), out.size()));
+        if (up || part == "/.") {
+            if (end == path.size()) out += '/';
+        } else {
+            out += part;
+        }
+        at = end;
+    }
+    return out;
+}
+
+// `to` as seen from the page `from`: RFC 3986, section 5.2. Complete addresses stay
+// as they are.
 std::string resolve(const std::string& from, const std::string& to) {
     const size_t colon = to.find(':');
     if (colon != std::string::npos && to.find_first_of("/?#") > colon) return to;
     if (to.compare(0, 2, "//") == 0) return from.substr(0, from.find(':') + 1) + to;
-    const std::string server = server_of(from);
-    if (to.compare(0, 1, "/") == 0) return server + to;
-    const std::string path = from.substr(0, from.find_first_of("?#"));
-    const size_t slash = path.rfind('/');
-    return (slash == std::string::npos || slash < server.size() ? server + '/' : path.substr(0, slash + 1)) + to;
+    if (to.empty() || to[0] == '#') return from.substr(0, from.find('#')) + to;
+    const std::string server = server_of(from), page = from.substr(0, from.find_first_of("?#"));
+    if (to[0] == '?') return page + to;
+    const size_t end = std::min(to.find_first_of("?#"), to.size());
+    std::string path = to.substr(0, end);
+    if (path[0] != '/') {
+        const size_t slash = page.rfind('/');
+        path = (slash == std::string::npos || slash < server.size() ? "/" : page.substr(server.size(), slash + 1 - server.size())) + path;
+    }
+    return server + without_dots(path) + to.substr(end);
 }
 }  // namespace
 
@@ -59,7 +83,9 @@ std::string absolute_playlist(const std::string& playlist, const std::string& ur
         const size_t end = std::min(playlist.find('\n', at), playlist.size());
         std::string line = playlist.substr(at, end - at);
         if (!line.empty() && line[0] != '#' && line[0] != '\r') {
-            line = resolve(url, line);
+            const bool cr = line.back() == '\r';
+            if (cr) line.pop_back();
+            line = resolve(url, line) + (cr ? "\r" : "");
         } else if (const size_t key = line.find("URI=\""); key != std::string::npos) {
             const size_t first = key + 5, last = line.find('"', first);
             if (last != std::string::npos) line.replace(first, last - first, resolve(url, line.substr(first, last - first)));

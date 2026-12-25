@@ -2,7 +2,7 @@
 # src/stremio/stremio_core.h.
 [package]
 name = "stremio-ps4-core"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 publish = false
 

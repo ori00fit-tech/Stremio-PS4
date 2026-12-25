@@ -75,21 +75,33 @@ void BlockCache::finish(uint64_t block, bool ok) {
         slot->state = ok ? State::Ready : State::Empty;
 }
 
-bool parse_content_range(const char* headers, size_t size, uint64_t& total) {
+bool parse_content_range(const char* headers, size_t size, ContentRange& range) {
     std::string text(headers, size);
     for (char& c : text)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    size_t at = text.compare(0, 14, "content-range:") == 0 ? 0 : text.find("\ncontent-range:");
+    static const std::string name = "content-range:";
+    size_t at = text.compare(0, name.size(), name) == 0 ? 0 : text.find("\n" + name);
     if (at == std::string::npos) return false;
-    const size_t end = text.find('\n', at + 1);
-    at = text.find('/', at);
-    if (at == std::string::npos || at > end) return false;
-    uint64_t value = 0;
-    size_t digits = 0;
-    for (++at; at < text.size() && text[at] >= '0' && text[at] <= '9' && digits < 19; ++at, ++digits)
-        value = value * 10 + static_cast<uint64_t>(text[at] - '0');
-    if (digits == 0) return false;
-    total = value;
+    at = text.find(':', at) + 1;
+    const auto skip = [&](const char* what) {
+        while (at < text.size() && text[at] == ' ') ++at;
+        const size_t n = std::strlen(what);
+        if (text.compare(at, n, what) != 0) return false;
+        at += n;
+        return true;
+    };
+    const auto number = [&](uint64_t& value) {
+        value = 0;
+        size_t digits = 0;
+        for (; at < text.size() && text[at] >= '0' && text[at] <= '9'; ++at, ++digits)
+            if (digits < 19) value = value * 10 + static_cast<uint64_t>(text[at] - '0');
+        return digits > 0 && digits <= 19;  // more may not fit
+    };
+    ContentRange r;
+    if (!skip("bytes") || !skip("") || !number(r.first) || !skip("-") || !number(r.last) || !skip("/") ||
+        !number(r.total) || r.first > r.last || r.last >= r.total)
+        return false;
+    range = r;
     return true;
 }
 

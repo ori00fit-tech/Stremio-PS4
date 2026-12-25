@@ -1,13 +1,15 @@
 // Plays one stream on the whole screen.
 #pragma once
 
+#include <atomic>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "app/player_view.h"
 #include "input/pad_ps4.h"
 #include "network/http_ps4.h"
-#include "network/web.h"
+#include "network/web_ps4.h"
 #include "platform/threads.h"
 #include "player/converter_ps4.h"
 #include "player/engine_ps4.h"
@@ -27,11 +29,16 @@ public:
 private:
     // A subtitle file of the add-on, fetched on a thread of its own.
     struct Download {
-        platform::Thread thread;
-        platform::Mutex mutex{"subtitles"};
-        bool done = false;
+        explicit Download(network::HttpClient& http) : web(http) {}
+        void run(const std::string& url, const std::string& language);
+        void cancel();
+
+        network::ConsoleWeb web;
+        std::atomic<bool> cancelled{false};
+        std::atomic<bool> done{false};  // then the thread touches nothing here any more
         std::vector<player::Cue> cues;
         std::string error;
+        platform::Thread thread;  // last: it ends before the others go
     };
 
     void loop(const stremio::Stream& stream, const std::string& title);
@@ -40,8 +47,8 @@ private:
     void jump(int64_t ms);
     void next_sound();
     void next_subtitles(const stremio::Stream& stream);
-    void start_download(const stremio::Subtitles& subtitles);
-    void take_download();
+    void drop_download();
+    void manage_download(const stremio::Stream& stream);
     std::string sound_name() const;
     std::string subtitles_name(const stremio::Stream& stream) const;
 
@@ -51,14 +58,17 @@ private:
     network::HttpClient& http_;
     player::Engine player_;
     player::Converter converter_;
-    Download download_;
+    // Nobody waits for one that is not wanted any more: the console may take half a
+    // minute to end a request. It is put aside until it is done.
+    std::unique_ptr<Download> download_;
+    std::vector<std::unique_ptr<Download>> dropped_;
 
     bool stop_ = false;
     uint64_t bar_until_us_ = 0;
     int64_t target_ms_ = -1;       // where Left and Right lead to, -1: nowhere
     uint64_t target_set_us_ = 0;   // carried out a moment after the last press
     int file_subtitles_ = -1;      // number in Stream::subtitles, -1: none
-    bool downloading_ = false;
+    uint64_t download_at_us_ = 0;  // when the chosen file is to be fetched, 0: no more
     std::string note_;             // about the subtitles
 };
 

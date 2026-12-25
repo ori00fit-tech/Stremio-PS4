@@ -351,7 +351,7 @@ mod tests {
         console.states.push((part.to_owned(), json));
         if done {
             match console.step {
-                0 => command(r#"{"command":"board_rows","from":0,"to":3}"#),
+                0 => command(r#"{"command":"board_rows","from":0,"to":2}"#),
                 1 => command(r#"{"command":"details","type":"movie","id":"tt2285752"}"#),
                 _ => core_stop(),
             }
@@ -376,6 +376,9 @@ mod tests {
         assert_eq!(row["items"][0]["poster"], "https://pictures/1");
         assert_eq!(row["items"][0]["year"], "1999");
         assert!(board["rows"].as_array().unwrap().iter().all(|r| r["addon"] != "Local Files (without catalog support)"));
+        // The last row asked for is loaded too, and none after it: the screen counts on it.
+        assert_ne!(board["rows"][2]["progress"], "waiting");
+        assert_eq!(board["rows"][3]["progress"], "waiting");
         assert_eq!(board["rows"][0]["progress"], "failed"); // its server says 404
 
         let details = &console.states.last().unwrap().1;

@@ -43,8 +43,11 @@ private:
     std::vector<uint8_t> data_;
 };
 
-// Reads the total size from "Content-Range: bytes 0-9/1234" in raw response
-// headers. False when absent or when the total is unknown ("*").
-bool parse_content_range(const char* headers, size_t size, uint64_t& total);
+struct ContentRange {
+    uint64_t first = 0, last = 0, total = 0;
+};
+// Reads "Content-Range: bytes 0-9/1234" in raw response headers. False when it is
+// absent or makes no sense, or when the total is unknown ("*").
+bool parse_content_range(const char* headers, size_t size, ContentRange& range);
 
 }  // namespace network

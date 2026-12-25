@@ -109,7 +109,8 @@ struct Demuxer::Impl {
     int64_t start_us = 0;
     int64_t next_video_us = 0, next_audio_us = 0;  // for packets without a time
     int64_t frame_us = 40000;
-    uint32_t damaged = 0;
+    uint32_t damaged = 0, damaged_pictures = 0;
+    uint32_t damaged_in_a_row = 0;  // pictures
     bool draining = false;
     MediaInfo info;
     std::string error;
@@ -156,6 +157,7 @@ struct Demuxer::Impl {
     void read_subtitle(Cue& cue);
     Read read(VideoPacket& out, AudioChunk& pcm, Cue& cue);
     Read read_video(VideoPacket& out);
+    Read bad_picture(int code);
     bool decode_audio(AudioChunk& pcm);
     bool resample(AudioChunk& pcm);
     int64_t to_us(int64_t time, const AVStream* stream) const {
@@ -352,9 +354,19 @@ bool Demuxer::Impl::open_audio() {
     return true;
 }
 
+// A film goes on without a damaged picture, but not without all of them.
+Demuxer::Read Demuxer::Impl::bad_picture(int code) {
+    ++damaged_pictures;
+    if (code != AVERROR(ENOMEM) && ++damaged_in_a_row < 500) return Read::Nothing;
+    fail("pictures", code);
+    return Read::Error;
+}
+
 Demuxer::Read Demuxer::Impl::read_video(VideoPacket& out) {
     const int rc = av_bsf_receive_packet(filter, packet);
-    if (rc < 0) return Read::Nothing;
+    if (rc == AVERROR(EAGAIN) || rc == AVERROR_EOF) return Read::Nothing;
+    if (rc < 0) return bad_picture(rc);
+    damaged_in_a_row = 0;
     const AVStream* stream = format->streams[video];
     const int64_t time = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
     out.time_us = time != AV_NOPTS_VALUE ? to_us(time, stream) : next_video_us;
@@ -436,7 +448,7 @@ void Demuxer::Impl::read_subtitle(Cue& cue) {
 }
 
 Demuxer::Read Demuxer::Impl::read(VideoPacket& out, AudioChunk& pcm, Cue& cue) {
-    if (read_video(out) == Read::Video) return Read::Video;
+    if (const Read r = read_video(out); r != Read::Nothing) return r;
     if (draining) return Read::End;
     int rc = 0;
     if (kept.empty()) {
@@ -460,7 +472,10 @@ Demuxer::Read Demuxer::Impl::read(VideoPacket& out, AudioChunk& pcm, Cue& cue) {
         return Read::Error;
     }
     if (packet->stream_index == video) {
-        if (av_bsf_send_packet(filter, packet) < 0) av_packet_unref(packet);
+        if (rc = av_bsf_send_packet(filter, packet); rc < 0) {
+            av_packet_unref(packet);
+            return bad_picture(rc);
+        }
         return read_video(out);
     }
     if (packet->stream_index == audio && decoder) {
@@ -488,6 +503,7 @@ bool Demuxer::open(MediaIo& io, const std::string& address) {
 const MediaInfo& Demuxer::info() const { return impl_->info; }
 const std::string& Demuxer::error() const { return impl_->error; }
 uint32_t Demuxer::damaged_audio_packets() const { return impl_->damaged; }
+uint32_t Demuxer::damaged_pictures() const { return impl_->damaged_pictures; }
 Demuxer::Read Demuxer::read(VideoPacket& video, AudioChunk& audio, Cue& cue) {
     return impl_->read(video, audio, cue);
 }
