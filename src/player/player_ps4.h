@@ -8,10 +8,18 @@
 #include <string>
 
 #include "player/av_player_abi.h"
+#include "player/byte_source.h"
 #include "player/media_heap.h"
 #include "player/yuv.h"
 
 namespace player {
+
+struct Source {
+    std::string path;             // local path or URL; its extension selects the format
+    ByteSource* bytes = nullptr;  // when set, the library reads through it; must outlive close()
+    int http_context = -1, ssl_context = -1;  // when set, the library may use them for URLs
+    uint32_t open_timeout_ms = 15000;
+};
 
 class Player {
 public:
@@ -21,6 +29,8 @@ public:
         uint32_t width = 0, height = 0, pitch = 0;
         uint32_t channels = 0, sample_rate = 0;
         uint32_t video_frames = 0;
+        uint64_t first_frame_ms = 0;
+        uint32_t reads = 0, largest_read = 0;  // through Source::bytes
         uint32_t audio_blocks = 0;  // 1024-sample blocks accepted by the audio port
         uint32_t audio_errors = 0;
         int32_t warning = 0;        // last warning code reported by the library
@@ -33,8 +43,8 @@ public:
 
     ~Player() { close(); }
 
-    // Starts opening `path`. On failure the state is Failed and error() explains.
-    bool open(const std::string& path);
+    // Starts opening `source`. On failure the state is Failed and error() explains.
+    bool open(const Source& source);
     void close();
     // Advances the state machine. Returns true when `image` holds a new frame,
     // valid until the next call.
@@ -61,12 +71,18 @@ private:
     static void* on_allocate(void* self, uint32_t align, uint32_t size);
     static void on_free(void* self, void* p);
     static void on_event(void* self, int32_t event, int32_t source, void* data);
+    static int32_t on_file_open(void* self, const char* name);
+    static int32_t on_file_close(void* self);
+    static int32_t on_file_read(void* self, uint8_t* out, uint64_t position, uint32_t size);
+    static uint64_t on_file_size(void* self);
     static void* audio_main(void* self);
     void audio_loop();
 
     abi::Handle* handle_ = nullptr;
     State state_ = State::Closed;
     std::string error_;
+    ByteSource* bytes_ = nullptr;
+    uint64_t open_timeout_us_ = 0;
     bool paused_ = false;
     uint64_t opened_at_ = 0, started_at_ = 0, inactive_since_ = 0, position_ = 0, duration_ = 0;
     abi::VideoFrame frame_ = {};
@@ -75,6 +91,7 @@ private:
     // Shared with the library's threads and the audio thread.
     std::atomic<bool> ready_{false}, stop_audio_{false}, stop_event_{false};
     std::atomic<int32_t> warning_{0};
+    std::atomic<uint32_t> reads_{0}, largest_read_{0}, failed_reads_{0};
     std::atomic<uint32_t> channels_{0}, sample_rate_{0}, audio_blocks_{0}, audio_errors_{0};
     std::atomic<int32_t> audio_error_{0};
     std::atomic<uint32_t> audio_overrun_{0};

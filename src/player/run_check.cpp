@@ -45,8 +45,9 @@ Verdict judge(const Run& run, std::vector<std::string>& problems) {
     if (run.interrupted) return problems.empty() ? Verdict::Incomplete : Verdict::Fail;
 
     if (run.error.empty() &&
-        (!run.finished || run.last_frame_ms + kEndToleranceMs < run.length_ms))
-        add(format("ended at %.1f of %.1f s", static_cast<double>(run.last_frame_ms) / 1000,
+        (!run.finished || run.last_frame_ms - run.first_frame_ms + kEndToleranceMs < run.length_ms))
+        add(format("ended after %.1f of %.1f s",
+                   static_cast<double>(run.last_frame_ms - run.first_frame_ms) / 1000,
                    static_cast<double>(run.length_ms) / 1000));
     if (run.frames < run.expected_frames * kMinCoverage)
         add(format("only %u of %u frames shown", run.frames, run.expected_frames));

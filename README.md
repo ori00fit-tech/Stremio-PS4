@@ -7,6 +7,8 @@
 التطبيق الحالي شاشة اختبارات، وليس مشغّل Stremio بعد.
 طريقة التجربة على الجهاز: [docs/M0.md](docs/M0.md).
 
+التالي: M0.2 (الشبكة وVideodec2)، بانتظار التجربة على الجهاز: [docs/M0.2.md](docs/M0.2.md).
+
 ## البناء (Linux)
 
 المتطلبات: `git clang lld llvm cmake make go python3 ffmpeg`

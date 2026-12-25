@@ -26,8 +26,9 @@ private:
 
 struct Run {
     bool finished = false;     // the library became inactive; also happens on its own errors
-    // Time of the last frame shown and length of the file: proof of the end.
-    uint64_t last_frame_ms = 0, length_ms = 0;
+    // Times of the first and last frame shown and length of the clip: proof of the
+    // end. HLS timestamps do not start at zero.
+    uint64_t first_frame_ms = 0, last_frame_ms = 0, length_ms = 0;
     bool interrupted = false;  // the user stopped, paused or seeked
     std::string error;         // the player's own failure
     uint32_t frames = 0, expected_frames = 0;

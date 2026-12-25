@@ -62,6 +62,16 @@ struct InitData {
 static_assert(sizeof(InitData) == 120);
 static_assert(offsetof(InitData, default_language) == 112);
 
+// Optional second step after Init. Zero means default everywhere; we only hand
+// over HTTP contexts, so that the library can open https:// addresses.
+struct PostInitData {
+    uint32_t demux_buffer_size;
+    uint8_t video_decoder[32], audio_decoder[32];
+    uint32_t http_context, ssl_context;
+    uint8_t reserved[56];
+};
+static_assert(sizeof(PostInitData) == 132 && offsetof(PostInitData, http_context) == 68);
+
 enum StreamType : uint32_t { kStreamVideo = 0, kStreamAudio = 1, kStreamText = 2 };
 
 struct AudioDetails {
@@ -135,6 +145,7 @@ uint32_t overrun(const T& t) {
 
 extern "C" {
 Handle* av_init(InitData*) __asm__("sceAvPlayerInit");
+int32_t av_post_init(Handle*, PostInitData*) __asm__("sceAvPlayerPostInit");
 int32_t av_add_source(Handle*, const char*) __asm__("sceAvPlayerAddSource");
 int32_t av_stream_count(Handle*) __asm__("sceAvPlayerStreamCount");
 int32_t av_stream_info(Handle*, uint32_t, StreamInfo*) __asm__("sceAvPlayerGetStreamInfo");
