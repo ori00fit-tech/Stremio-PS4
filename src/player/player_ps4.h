@@ -8,61 +8,29 @@
 #include <string>
 
 #include "player/av_player_abi.h"
-#include "player/byte_source.h"
 #include "player/media_heap.h"
-#include "player/yuv.h"
+#include "player/video_player.h"
 
 namespace player {
 
-struct Source {
-    std::string path;             // local path or URL; its extension selects the format
-    ByteSource* bytes = nullptr;  // when set, the library reads through it; must outlive close()
-    int http_context = -1, ssl_context = -1;  // when set, the library may use them for URLs
-    uint32_t open_timeout_ms = 15000;
-};
-
-class Player {
+class Player : public VideoPlayer {
 public:
-    enum class State { Closed, Opening, Playing, Finished, Failed };
+    ~Player() override { close(); }
 
-    struct Stats {
-        uint32_t width = 0, height = 0, pitch = 0;
-        uint32_t channels = 0, sample_rate = 0;
-        uint32_t video_frames = 0;
-        uint64_t first_frame_ms = 0;
-        uint32_t reads = 0, largest_read = 0;  // through Source::bytes
-        uint32_t audio_blocks = 0;  // 1024-sample blocks accepted by the audio port
-        uint32_t audio_errors = 0;
-        int32_t warning = 0;        // last warning code reported by the library
-        // Media heap. `heap_live` after close() is memory the library never freed.
-        size_t heap_peak = 0, heap_live = 0, heap_failures = 0, heap_allocations = 0,
-               heap_bad_frees = 0;
-        size_t heap_largest = 0;
-        int32_t stop_result = 0, close_result = 0;
-    };
+    bool open(const Source& source) override;
+    void close() override;
+    bool update(Nv12Image& image) override;
 
-    ~Player() { close(); }
-
-    // Starts opening `source`. On failure the state is Failed and error() explains.
-    bool open(const Source& source);
-    void close();
-    // Advances the state machine. Returns true when `image` holds a new frame,
-    // valid until the next call.
-    bool update(Nv12Image& image);
-
-    State state() const { return state_; }
-    const std::string& error() const { return error_; }
-    bool paused() const { return paused_; }
-    void set_paused(bool paused);
-    void seek(uint64_t ms);
-    uint64_t position_ms() const { return position_; }
-    uint64_t duration_ms() const { return duration_; }
-    Stats stats() const;
-    // Difference between the frame on screen now and the sound playing now.
-    // Positive: the picture is late. False until sound is playing. Compares
-    // timestamps: excludes delays added by the TV and the MP4 edit lists, which
-    // the library ignores.
-    bool sync_offset(int64_t& us) const;
+    State state() const override { return state_; }
+    std::string error() const override { return error_; }
+    bool paused() const override { return paused_; }
+    void set_paused(bool paused) override;
+    void seek(uint64_t ms) override;
+    uint64_t position_ms() const override { return position_; }
+    uint64_t duration_ms() const override { return duration_; }
+    Stats stats() const override;
+    // The library ignores MP4 edit lists; the difference does not include that.
+    bool sync_offset(int64_t& us) const override;
 
 private:
     bool fail(const char* step, int code);

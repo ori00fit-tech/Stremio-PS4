@@ -22,7 +22,8 @@ public:
     // A decoded picture; `id` is the caller's.
     void add(uint64_t pts, int id);
     // The next picture to show, or false when an earlier one is still missing.
-    bool next(int& id);
+    // With `end` set nothing more will come, so nothing is waited for.
+    bool next(int& id, bool end = false);
     size_t held() const { return ready_.size(); }
 
 private:

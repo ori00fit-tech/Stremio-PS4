@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <string>
 
+#include "network/http_ps4.h"
+
 namespace network {
 
 struct HostTiming {
@@ -14,5 +16,14 @@ struct HostTiming {
 };
 
 HostTiming measure_host(const char* host);
+
+struct Speed {
+    uint64_t bytes = 0;
+    uint32_t milliseconds = 0;
+    int failures = 0;
+};
+
+// Fetches the first 4 MB of `url` over each of up to 4 connections at once.
+Speed measure_speed(HttpClient& client, const std::string& url, int connections);
 
 }  // namespace network

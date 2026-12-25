@@ -1,0 +1,514 @@
+#include "player/engine_ps4.h"
+
+#include <orbis/AudioOut.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include "app/log.h"
+
+namespace player {
+namespace {
+constexpr int kRate = 48000, kBlock = 1024;
+constexpr size_t kSoundRoom = 10 * kRate;            // samples
+constexpr int64_t kBufferUs = 8 * 1000 * 1000;       // read ahead of playback
+constexpr size_t kMaxPacketBytes = 48 * 1024 * 1024;
+constexpr int64_t kStartUs = 500 * 1000;             // needed to start or go on
+constexpr size_t kReady = 4;                         // decoded pictures kept ahead
+constexpr int64_t kDecodeSliceUs = 8 * 1000;         // per update()
+constexpr int64_t kLeadUs = 12 * 1000;               // conversion and waiting for the TV
+constexpr int64_t kTimeSlackUs = 20 * 1000;          // rounding in container timestamps
+constexpr int64_t kTimeJumpUs = 10 * 1000 * 1000;    // the file's clock was reset
+// The decoder takes unsigned times, and sound may begin before the pictures.
+constexpr int64_t kPtsOffset = 1000 * 1000;
+constexpr int kMaxBadPictures = 30;                  // in a row
+constexpr size_t kReaderStack = 1024 * 1024;
+constexpr int kAudioUser = 0xFF;  // system user
+constexpr int kErrorAudioAlreadyInit = static_cast<int>(0x8026000E);
+
+int64_t now_us() { return static_cast<int64_t>(sceKernelGetProcessTime()); }
+int64_t samples_us(size_t n) { return static_cast<int64_t>(n) * 1000000 / kRate; }
+}  // namespace
+
+struct Engine::Lock {
+    explicit Lock(const Engine& e) : mutex(&e.mutex_) { scePthreadMutexLock(mutex); }
+    ~Lock() { scePthreadMutexUnlock(mutex); }
+    Lock(const Lock&) = delete;
+    Lock& operator=(const Lock&) = delete;
+    OrbisPthreadMutex* mutex;
+};
+
+Engine::Engine() { scePthreadMutexInit(&mutex_, nullptr, "engine"); }
+
+Engine::~Engine() {
+    close();
+    scePthreadMutexDestroy(&mutex_);
+}
+
+bool Engine::fail(const std::string& what) {
+    error_ = what;
+    state_ = State::Failed;
+    app::logf("engine: %s", what.c_str());
+    return false;
+}
+
+bool Engine::open(const Source& source) {
+    close();
+    error_.clear();
+    address_ = source.path;
+    io_ = source.io;
+    info_ = {};
+    stats_ = {};
+    position_us_ = 0;
+    decoder_open_ = flushed_ = paused_ = false;
+    show_next_ = true;
+    bad_pictures_ = 0;
+    opened_ = end_ = read_failed_ = sound_started_ = full_ = false;
+    stalled_ = true;
+    clock_start_us_ = seek_target_us_ = 0;
+    stalls_ = 0;
+    serial_ = 0;
+    audio_blocks_ = audio_errors_ = 0;
+    audio_error_ = 0;
+    stop_ = false;
+    sound_.resize(kSoundRoom * 2);
+    if (!io_) return fail("no input");
+
+    app::logf("engine: opening %s", address_.c_str());
+    opened_at_ = sceKernelGetProcessTime();
+    open_timeout_us_ = uint64_t{source.open_timeout_ms} * 1000;
+    OrbisPthreadAttr attributes;
+    scePthreadAttrInit(&attributes);
+    scePthreadAttrSetstacksize(&attributes, kReaderStack);
+    const int rc = scePthreadCreate(&reader_, &attributes, reader_main, this, "reader");
+    scePthreadAttrDestroy(&attributes);
+    if (rc < 0) return fail("cannot start the reader thread");
+    reader_running_ = true;
+    state_ = State::Opening;
+    return true;
+}
+
+void Engine::close() {
+    stop_ = true;
+    if (io_ && reader_running_) io_->cancel();
+    if (reader_running_) scePthreadJoin(reader_, nullptr);
+    if (audio_running_) scePthreadJoin(audio_thread_, nullptr);
+    if (reader_running_)
+        app::logf("engine: closed at %lu ms, %u pictures, %u dropped, %u stalls, %u sound blocks, "
+                  "%u sound errors (0x%08X), %u damaged sound packets",
+                  position_ms(), stats_.video_frames, stats_.dropped_frames, stalls_, audio_blocks_.load(),
+                  audio_errors_.load(), static_cast<unsigned>(audio_error_.load()),
+                  demuxer_.damaged_audio_packets());
+    reader_running_ = audio_running_ = false;
+    drop_pictures();
+    decoder_.close();
+    decoder_open_ = false;
+    packets_.clear();
+    packet_bytes_ = 0;
+    sound_at_ = sound_count_ = 0;
+    demuxer_.close();
+    io_ = nullptr;
+    state_ = State::Closed;
+}
+
+// Forgets everything decoded or announced; the queue itself is left alone.
+void Engine::drop_pictures() {
+    ready_.clear();
+    shown_ = {};
+    order_ = FrameOrder();
+    announced_ = 0;
+    frames_.assign(Videodec2::kBuffers, {});
+}
+
+// --- Reader thread
+
+void* Engine::reader_main(void* self) {
+    static_cast<Engine*>(self)->reader_loop();
+    return nullptr;
+}
+
+void Engine::reader_loop() {
+    const auto give_up = [&](const std::string& why) {
+        Lock lock(*this);
+        read_error_ = why;
+        read_failed_ = end_ = true;
+    };
+    if (!demuxer_.open(*io_, address_)) return give_up(demuxer_.error());
+    const bool has_audio = demuxer_.info().has_audio;
+    {
+        Lock lock(*this);
+        opened_ = true;
+    }
+    uint32_t serial = 0;
+    VideoPacket packet;
+    AudioChunk chunk;
+    while (!stop_) {
+        bool seek = false, wait;
+        int64_t target = 0;
+        {
+            Lock lock(*this);
+            if (serial != serial_) {
+                serial = serial_;
+                target = seek_target_us_;
+                seek = true;
+            }
+            const int64_t video_us = packets_.empty() ? 0 : packets_.back().time_us - packets_.front().time_us;
+            full_ = packet_bytes_ > kMaxPacketBytes ||
+                    (video_us > kBufferUs && (!has_audio || samples_us(sound_count_) > kBufferUs));
+            wait = !seek && (end_ || full_);
+        }
+        if (seek && !demuxer_.seek(target)) return give_up(demuxer_.error());
+        if (wait) {
+            sceKernelUsleep(5000);
+            continue;
+        }
+        switch (demuxer_.read(packet, chunk)) {
+            case Demuxer::Read::Video: {
+                Lock lock(*this);
+                if (serial != serial_) break;
+                packet_bytes_ += packet.data.size();
+                packets_.push_back(std::move(packet));
+                break;
+            }
+            case Demuxer::Read::Audio: queue_audio(chunk, serial); break;
+            case Demuxer::Read::Nothing: break;
+            case Demuxer::Read::End: {
+                Lock lock(*this);
+                if (serial == serial_) end_ = true;
+                break;
+            }
+            case Demuxer::Read::Error: return give_up(demuxer_.error());
+        }
+    }
+}
+
+// Appends the sound without gaps or overlaps, so that the time of every sample
+// follows from its place in the ring.
+void Engine::queue_audio(AudioChunk& chunk, uint32_t serial) {
+    size_t count = chunk.samples.size() / 2, skip = 0, silence = 0;
+    {
+        Lock lock(*this);
+        if (serial != serial_) return;
+        if (!sound_started_) {
+            if (chunk.time_us + samples_us(count) <= seek_target_us_) return;  // before the target
+            if (chunk.time_us < seek_target_us_)
+                skip = static_cast<size_t>((seek_target_us_ - chunk.time_us) * kRate / 1000000);
+            sound_time_us_ = chunk.time_us + samples_us(skip);
+            sound_started_ = true;
+        } else {
+            const int64_t gap = chunk.time_us - (sound_time_us_ + samples_us(sound_count_));
+            if (gap > kTimeSlackUs && gap < kTimeJumpUs) silence = static_cast<size_t>(gap * kRate / 1000000);
+            if (gap < -kTimeSlackUs && gap > -kTimeJumpUs) skip = static_cast<size_t>(-gap * kRate / 1000000);
+        }
+    }
+    if (skip >= count) return;
+    const int16_t* from = &chunk.samples[skip * 2];
+    count -= skip;
+    while (count > 0 && !stop_) {
+        {
+            Lock lock(*this);
+            if (serial != serial_) return;
+            for (size_t n = std::min(silence + count, kSoundRoom - sound_count_); n > 0; --n) {
+                int16_t* to = &sound_[(sound_at_ + sound_count_) % kSoundRoom * 2];
+                if (silence > 0) {
+                    to[0] = to[1] = 0;
+                    --silence;
+                } else {
+                    to[0] = from[0];
+                    to[1] = from[1];
+                    from += 2;
+                    --count;
+                }
+                ++sound_count_;
+            }
+            full_ = count > 0;
+        }
+        if (count > 0) sceKernelUsleep(5000);
+    }
+}
+
+// --- Sound thread. No allocations: it must never wait for another thread's.
+
+void* Engine::audio_main(void* self) {
+    static_cast<Engine*>(self)->audio_loop();
+    return nullptr;
+}
+
+void Engine::audio_loop() {
+    const auto report = [&](int code) {
+        audio_error_ = code;
+        ++audio_errors_;
+    };
+    // Threads of one priority get no time slices, so go just ahead of the busy ones.
+    int32_t priority = 0;
+    if (scePthreadGetprio(scePthreadSelf(), &priority) >= 0) scePthreadSetprio(scePthreadSelf(), priority - 10);
+    int rc = sceAudioOutInit();
+    if (rc < 0 && rc != kErrorAudioAlreadyInit) report(rc);
+    const int port = sceAudioOutOpen(kAudioUser, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0, kBlock, kRate,
+                                     ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
+    if (port < 0) report(port);
+
+    int buffer = 0;
+    while (!stop_) {
+        int64_t time = 0;
+        uint32_t serial = 0;
+        bool play = false;
+        {
+            Lock lock(*this);
+            if (!paused_ && !stalled_) {
+                if (sound_count_ >= kBlock || (end_ && sound_count_ > 0)) {
+                    int16_t* out = block_[buffer];
+                    const size_t n = std::min<size_t>(sound_count_, kBlock);
+                    for (size_t i = 0; i < n; ++i)
+                        std::memcpy(out + i * 2, &sound_[(sound_at_ + i) % kSoundRoom * 2], 2 * sizeof *out);
+                    std::memset(out + n * 2, 0, (kBlock - n) * 2 * sizeof *out);
+                    time = sound_time_us_;
+                    sound_at_ = (sound_at_ + n) % kSoundRoom;
+                    sound_count_ -= n;
+                    sound_time_us_ += samples_us(n);
+                    serial = serial_;
+                    play = true;
+                } else if (!end_) {
+                    stalled_ = true;
+                    clock_start_us_ = 0;
+                    ++stalls_;
+                }
+            }
+        }
+        if (!play) {
+            sceKernelUsleep(2000);
+            continue;
+        }
+        if (port >= 0) {
+            // Blocks until the previous buffer is consumed; the hardware still
+            // reads this one afterwards, hence the rotation.
+            rc = sceAudioOutOutput(port, block_[buffer]);
+            if (rc < 0) report(rc);
+            else ++audio_blocks_;
+            buffer = (buffer + 1) % 3;
+        } else {
+            sceKernelUsleep(static_cast<uint32_t>(samples_us(kBlock)));  // keep the pace silently
+        }
+        // The call returned because the previous block ended: ours starts now.
+        const int64_t start = now_us() - time;
+        Lock lock(*this);
+        if (serial == serial_ && !paused_ && !stalled_) clock_start_us_ = start;
+    }
+    if (port >= 0) {
+        sceAudioOutOutput(port, nullptr);  // drain
+        sceAudioOutClose(port);
+    }
+}
+
+// --- The caller's thread
+
+bool Engine::start_playing() {
+    info_ = demuxer_.info();
+    app::logf("engine: %s, %.1f s, %s %ux%u profile %u level %u, sound %s %u ch %u Hz, open after %lu ms",
+              info_.format.c_str(), static_cast<double>(info_.duration_us) / 1e6,
+              info_.codec == VideoCodec::H264 ? "H.264" : "HEVC", info_.width, info_.height, info_.profile,
+              info_.level, info_.has_audio ? info_.audio_codec.c_str() : "none", info_.channels,
+              info_.sample_rate, (sceKernelGetProcessTime() - opened_at_) / 1000);
+    if (info_.width > Videodec2::kMaxWidth || info_.height > Videodec2::kMaxHeight)
+        return fail("pictures larger than 1920x1088 are not supported");
+    if (info_.has_audio) {
+        if (scePthreadCreate(&audio_thread_, nullptr, audio_main, this, "sound") < 0)
+            return fail("cannot start the sound thread");
+        audio_running_ = true;
+    }
+    stats_.width = info_.width;
+    stats_.height = info_.height;
+    stats_.channels = info_.channels;
+    stats_.sample_rate = info_.sample_rate;
+    state_ = State::Playing;
+    return true;
+}
+
+// Sorts a decoded picture in and moves those whose turn has come to ready_.
+void Engine::take(const Frame& frame) {
+    if (frame.data) {
+        frames_[static_cast<size_t>(frame.buffer)] = frame;
+        order_.add(frame.pts, frame.buffer);
+    }
+    for (int id = 0; order_.next(id, flushed_);) {
+        const Frame& next = frames_[static_cast<size_t>(id)];
+        // After a seek decoding starts earlier than what was asked for.
+        if (static_cast<int64_t>(next.pts) - kPtsOffset < seek_target_us_ - kTimeSlackUs) decoder_.release(next);
+        else ready_.push_back(next);
+    }
+}
+
+bool Engine::decode_some() {
+    const int64_t until = now_us() + kDecodeSliceUs;
+    while (ready_.size() < kReady && !flushed_ && now_us() < until) {
+        VideoPacket packet;
+        bool have = false, end;
+        {
+            Lock lock(*this);
+            for (; announced_ < packets_.size(); ++announced_)
+                order_.announce(static_cast<uint64_t>(packets_[announced_].time_us + kPtsOffset));
+            end = end_;
+            if (packets_.size() > FrameOrder::kLookAhead || (end && !packets_.empty())) {
+                packet = std::move(packets_.front());
+                packets_.pop_front();
+                packet_bytes_ -= packet.data.size();
+                --announced_;
+                have = true;
+            }
+        }
+        if (!have && !end) return true;  // wait for the reader
+        if (!decoder_open_) {
+            if (!have) {
+                flushed_ = true;
+                return true;
+            }
+            const int rc = decoder_.open(info_.codec, info_.profile, info_.level);
+            if (rc < 0) return fail(std::string("Videodec2: ") + decoder_.failed_step());
+            decoder_open_ = true;
+        }
+        Frame frame;
+        const int rc = have ? decoder_.decode(packet.data.data(), packet.data.size(),
+                                              static_cast<uint64_t>(packet.time_us + kPtsOffset), frame)
+                            : decoder_.flush(frame);
+        if (rc < 0) {
+            if (++bad_pictures_ > kMaxBadPictures || !have)
+                return fail(std::string("Videodec2: ") + decoder_.failed_step());
+            continue;
+        }
+        if (frame.data) bad_pictures_ = 0;
+        if (!have && !frame.data) flushed_ = true;
+        take(frame);
+    }
+    return true;
+}
+
+// Stops the clock when data runs out and starts it once there is enough again.
+void Engine::manage_stall(int64_t now) {
+    Lock lock(*this);
+    if (paused_) return;
+    const bool pictures = !ready_.empty() || flushed_;
+    if (stalled_) {
+        const int64_t video_us = packets_.empty() ? 0 : packets_.back().time_us - packets_.front().time_us;
+        const bool enough = end_ || full_ ||
+                            (video_us >= kStartUs && (!info_.has_audio || samples_us(sound_count_) >= kStartUs));
+        if (!enough || !(pictures || full_)) return;
+        stalled_ = false;
+    } else if (!pictures && !end_ && !full_ && clock_start_us_ != 0 &&
+               now - clock_start_us_ > position_us_ + 100 * 1000) {
+        stalled_ = true;
+        clock_start_us_ = 0;
+        ++stalls_;
+        return;
+    }
+    // Without sound, or once it has ended, time simply passes.
+    if (clock_start_us_ == 0 && (!info_.has_audio || (end_ && sound_count_ == 0)))
+        clock_start_us_ = now - position_us_;
+}
+
+bool Engine::show(Nv12Image& image) {
+    const Frame frame = ready_.front();
+    ready_.pop_front();
+    if (shown_.data) decoder_.release(shown_);
+    shown_ = frame;
+    show_next_ = false;
+    position_us_ = static_cast<int64_t>(frame.pts) - kPtsOffset;
+    if (frame.width < info_.width || frame.height < info_.height) return fail("unexpected picture size");
+    if (stats_.video_frames++ == 0) {
+        stats_.first_frame_ms = position_ms();
+        app::logf("engine: first picture %lu ms after opening, coded %ux%u pitch %u",
+                  (sceKernelGetProcessTime() - opened_at_) / 1000, frame.width, frame.height, frame.pitch);
+    }
+    stats_.pitch = frame.pitch;
+    image.pitch = static_cast<int>(frame.pitch);
+    image.width = static_cast<int>(info_.width & ~1u);
+    image.height = static_cast<int>(info_.height & ~1u);
+    image.y = frame.data;
+    image.uv = frame.data + size_t{frame.pitch} * frame.height;
+    return true;
+}
+
+bool Engine::update(Nv12Image& image) {
+    if (state_ == State::Opening) {
+        bool opened, failed;
+        {
+            Lock lock(*this);
+            opened = opened_;
+            failed = read_failed_;
+        }
+        if (failed) return fail(read_error_);
+        if (opened) start_playing();
+        else if (sceKernelGetProcessTime() - opened_at_ > open_timeout_us_) fail("opening takes too long");
+        return false;
+    }
+    if (state_ != State::Playing || !decode_some()) return false;
+
+    const int64_t now = now_us();
+    manage_stall(now);
+    int64_t clock;
+    bool drained;
+    {
+        Lock lock(*this);
+        clock = clock_start_us_ == 0 ? INT64_MIN : now - clock_start_us_ + kLeadUs;
+        drained = end_ && packets_.empty() && sound_count_ == 0;
+    }
+    const auto time_of = [](const Frame& f) { return static_cast<int64_t>(f.pts) - kPtsOffset; };
+    if (!show_next_)
+        while (ready_.size() > 1 && time_of(ready_[1]) <= clock) {  // the next one is due as well
+            decoder_.release(ready_.front());
+            ready_.pop_front();
+            ++stats_.dropped_frames;
+        }
+    if (!ready_.empty() && (show_next_ || time_of(ready_.front()) <= clock)) return show(image);
+    if (drained && flushed_ && ready_.empty() && clock > position_us_ + kLeadUs + 40 * 1000) {
+        if (read_failed_) return fail(read_error_);
+        state_ = State::Finished;
+    }
+    return false;
+}
+
+void Engine::set_paused(bool paused) {
+    if (state_ != State::Playing) return;
+    Lock lock(*this);
+    paused_ = paused;
+    clock_start_us_ = 0;  // the sound thread or manage_stall() starts it again
+}
+
+void Engine::seek(uint64_t ms) {
+    if (state_ != State::Playing) return;
+    app::logf("engine: seek to %lu ms", ms);
+    drop_pictures();
+    decoder_.close();  // it still holds pictures from before
+    decoder_open_ = flushed_ = false;
+    show_next_ = true;
+    position_us_ = static_cast<int64_t>(ms) * 1000;
+    Lock lock(*this);
+    if (read_failed_) return;  // the reader is gone
+    ++serial_;
+    seek_target_us_ = position_us_;
+    packets_.clear();
+    packet_bytes_ = 0;
+    sound_at_ = sound_count_ = 0;
+    sound_started_ = end_ = full_ = false;
+    stalled_ = true;
+    clock_start_us_ = 0;
+}
+
+VideoPlayer::Stats Engine::stats() const {
+    Stats s = stats_;
+    s.audio_blocks = audio_blocks_;
+    s.audio_errors = audio_errors_;
+    s.warning = audio_error_;
+    Lock lock(*this);
+    s.stalls = stalls_;
+    return s;
+}
+
+bool Engine::sync_offset(int64_t& us) const {
+    Lock lock(*this);
+    if (clock_start_us_ == 0 || !info_.has_audio) return false;
+    us = now_us() - position_us_ - clock_start_us_;
+    return true;
+}
+
+}  // namespace player

@@ -8,10 +8,10 @@ void FrameOrder::add(uint64_t pts, int id) {
     ready_.insert({pts, id});
 }
 
-bool FrameOrder::next(int& id) {
+bool FrameOrder::next(int& id, bool end) {
     if (ready_.empty()) return false;
     const auto first = ready_.begin();
-    if (ready_.size() > kLookAhead) {
+    if (end || ready_.size() > kLookAhead) {
         // Whatever is still awaited before this one was lost.
         waiting_.erase(waiting_.begin(), waiting_.lower_bound(first->first));
     } else if (!waiting_.empty() && *waiting_.begin() < first->first) {

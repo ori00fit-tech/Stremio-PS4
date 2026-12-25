@@ -136,13 +136,6 @@ bool Player::open(const Source& source) {
     if (!handle_) return fail("sceAvPlayerInit", 0);
     app::logf("player: initialised, opening %s%s", source.path.c_str(),
               bytes_ ? " through our own reader" : "");
-    if (source.http_context >= 0) {
-        abi::PostInitData post = {};
-        post.http_context = static_cast<uint32_t>(source.http_context);
-        post.ssl_context = static_cast<uint32_t>(source.ssl_context);
-        const int result = abi::av_post_init(handle_, &post);
-        app::logf("player: post init with HTTP contexts -> 0x%08X", static_cast<unsigned>(result));
-    }
 
     rc = abi::av_add_source(handle_, source.path.c_str());
     app::logf("player: add source -> 0x%08X", static_cast<unsigned>(rc));

@@ -9,12 +9,15 @@
 
 M0.2 (الشبكة وVideodec2): أُجيب عن أسئلتها على الجهاز. HLS عبر AvPlayer غير ممكن: [docs/M0.2.md](docs/M0.2.md).
 
+M0.3 (محركنا الخاص: MP4 وHLS وMKV): تنتظر الجهاز. [docs/M0.3.md](docs/M0.3.md).
+
 ## البناء (Linux)
 
-المتطلبات: `git clang lld llvm cmake make go python3 ffmpeg`
+المتطلبات: `git clang lld llvm cmake make go python3 ffmpeg nasm curl patch`
 
 ```bash
 scripts/setup-toolchain.sh        # مرة واحدة، يثبّت الأدوات في .toolchain/
+scripts/build-ffmpeg.sh ps4 .toolchain/ffmpeg .toolchain   # مرة واحدة، نحو دقيقة
 cmake -S . -B build-ps4 -DCMAKE_TOOLCHAIN_FILE=toolchain/ps4-openorbis.cmake
 cmake --build build-ps4           # الناتج: build-ps4/Stremio-PS4.pkg
 ```
@@ -24,6 +27,9 @@ cmake --build build-ps4           # الناتج: build-ps4/Stremio-PS4.pkg
 ```bash
 cmake -S . -B build-host && cmake --build build-host && ctest --test-dir build-host
 ```
+
+لتشمل الاختبارات قراءة MP4 وHLS وMKV، شغّل قبلها
+`scripts/build-ffmpeg.sh host .toolchain/ffmpeg-host`.
 
 ## تنظيم الملفات
 
@@ -42,5 +48,8 @@ cmake -S . -B build-host && cmake --build build-host && ctest --test-dir build-h
 
 ## مكونات خارجية
 
-nlohmann/json (MIT)، stb_truetype (public domain)، خط Gontserrat (OFL)،
+FFmpeg 7.1.1 (LGPL 2.1+، بلا أجزاء GPL، يُنزَّل عند البناء؛ تعديلنا الوحيد في `third_party/ffmpeg`
+والرخصة داخل الحزمة)، nlohmann/json (MIT)، stb_truetype (public domain)، خط Gontserrat (OFL)،
 وOpenOrbis PS4 Toolchain (GPL-3.0، يُنزَّل عند البناء ولا يُحفظ في المستودع).
+
+ملاحظات الجدولة والخيوط على PS4 استفدناها من [ps4-kit](https://github.com/iHaiDeeZ/ps4-kit) (MIT)، دون نسخ كود منه.

@@ -14,10 +14,11 @@ size_t start_code(const uint8_t* d, size_t size, size_t at) {
 
 }  // namespace
 
-std::vector<Range> split_access_units(const uint8_t* d, size_t size) {
+std::vector<Range> split_access_units(const uint8_t* d, size_t size, bool hevc) {
     std::vector<Range> units;
     for (size_t at = start_code(d, size, 0); at < size; at = start_code(d, size, at + 3)) {
-        if (at + 3 >= size || (d[at + 3] & 0x1F) != 9) continue;
+        if (at + 3 >= size) continue;
+        if (hevc ? (d[at + 3] >> 1 & 0x3F) != 35 : (d[at + 3] & 0x1F) != 9) continue;
         const size_t begin = at > 0 && d[at - 1] == 0 ? at - 1 : at;  // four-byte start code
         if (!units.empty()) units.back().size = begin - units.back().offset;
         units.push_back({begin, size - begin});

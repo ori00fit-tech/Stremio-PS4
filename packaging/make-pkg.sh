@@ -5,7 +5,7 @@ set -euo pipefail
 TITLE="Stremio PS4"
 TITLE_ID="STRM00001"
 CONTENT_ID="IV0000-${TITLE_ID}_00-STREMIOPS4000000"
-APP_VER="00.21"   # increase for every release
+APP_VER="00.30"   # increase for every release
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="$1" ELF="$2" OUT="$3"
@@ -27,6 +27,12 @@ if llvm-readelf -rW "$ELF" | grep -E 'R_X86_64_(GLOB_DAT|64|COPY|DTPMOD64|TPOFF6
   exit 1
 fi
 
+# These read musl's per-thread data, which the console's threads do not have.
+if llvm-nm "$ELF" | grep -E ' [Tt] (strftime|strerror_r)$'; then
+  echo "ELF contains libc functions that crash on the console" >&2
+  exit 1
+fi
+
 rm -rf "$STAGE"
 mkdir -p "$STAGE"/{sce_sys/about,sce_module,assets/m0}
 "$BIN/create-fself" -in="$ELF" -out="${ELF%.elf}.oelf" --eboot "$STAGE/eboot.bin" \
@@ -35,6 +41,7 @@ cp "$SDK"/modules/{libc,libSceFios2}.prx "$STAGE/sce_module/"
 cp "$SDK/modules/right.sprx" "$STAGE/sce_sys/about/"
 cp "$ROOT/packaging/icon0.png" "$STAGE/sce_sys/"
 cp -r "$ROOT/assets/fonts" "$STAGE/assets/"
+cp -r "$ROOT/third_party/licenses" "$STAGE/assets/"
 cp "$ROOT/assets/m0/manifest.json" "$@" "$STAGE/assets/m0/"
 
 cd "$STAGE"

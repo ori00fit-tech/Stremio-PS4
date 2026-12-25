@@ -9,9 +9,11 @@ namespace app {
 namespace {
 FILE* g_file = nullptr;
 std::string* g_path = nullptr;
+OrbisPthreadMutex g_mutex;  // musl never locks its files here
 }  // namespace
 
 void log_open() {
+    scePthreadMutexInit(&g_mutex, nullptr, "log");
     g_path = new std::string("Log: kernel log only (no writable folder)");
     // /data needs the homebrew enabler to lift the sandbox; /download0 may not.
     for (const char* path : {"/data/stremio-ps4-m0.log", "/download0/stremio-ps4-m0.log"}) {
@@ -36,8 +38,10 @@ void logf(const char* format, ...) {
     const unsigned long ms = sceKernelGetProcessTime() / 1000;
     sceKernelDebugOutText(0, "[stremio-ps4] %s\n", line);
     if (g_file) {
+        scePthreadMutexLock(&g_mutex);
         std::fprintf(g_file, "%8lu ms  %s\n", ms, line);
         std::fflush(g_file);  // keep the last lines if the app crashes
+        scePthreadMutexUnlock(&g_mutex);
     }
 }
 

@@ -11,18 +11,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y clang lld llvm cmake ffmpeg golang-go
+        run: sudo apt-get update && sudo apt-get install -y clang lld llvm cmake ffmpeg golang-go nasm
+      - uses: actions/cache@v4
+        with:
+          path: .toolchain
+          key: toolchain-${{ hashFiles('scripts/setup-toolchain.sh', 'scripts/fetch-pkgtool.py', 'scripts/build-ffmpeg.sh', 'third_party/ffmpeg/*') }}
+      - name: OpenOrbis toolchain
+        run: scripts/setup-toolchain.sh
+      - name: FFmpeg
+        run: |
+          scripts/build-ffmpeg.sh host .toolchain/ffmpeg-host & host=$!
+          scripts/build-ffmpeg.sh ps4 .toolchain/ffmpeg .toolchain
+          wait $host
       - name: Host tests
         run: |
           cmake -S . -B build-host
           cmake --build build-host -j"$(nproc)"
           ctest --test-dir build-host --output-on-failure
-      - uses: actions/cache@v4
-        with:
-          path: .toolchain
-          key: toolchain-${{ hashFiles('scripts/setup-toolchain.sh', 'scripts/fetch-pkgtool.py') }}
-      - name: OpenOrbis toolchain
-        run: scripts/setup-toolchain.sh
       - name: Build PKG
         run: |
           cmake -S . -B build-ps4 -DCMAKE_TOOLCHAIN_FILE=toolchain/ps4-openorbis.cmake

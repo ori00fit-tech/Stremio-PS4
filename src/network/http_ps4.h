@@ -26,15 +26,15 @@ class HttpClient {
 public:
     int init();  // 0 or the error code
     const char* failed_step() const { return step_; }
-    // Contexts for a system library that does its own HTTP; valid after init().
-    int http_context() const { return context_; }
-    int ssl_context() const { return ssl_; }
     // Request settings with certificate checks on, or an error with `step` set.
     int create_template(const char*& step);
-    HttpResult get(const std::string& url, size_t max_bytes = 4 * 1024 * 1024);
+    // `active`, when given, holds the running request for abort().
+    HttpResult get(const std::string& url, size_t max_bytes = 4 * 1024 * 1024,
+                   std::atomic<int>* active = nullptr);
+    static void abort(const std::atomic<int>& active);  // from any thread
 
 private:
-    int context_ = -1, ssl_ = -1;
+    int context_ = -1;
     const char* step_ = "";
 };
 

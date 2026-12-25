@@ -12,7 +12,6 @@
 #include "app/m0_screen.h"
 #include "network/block_cache.h"
 #include "network/http_error.h"
-#include "network/relay_http.h"
 #include "player/frame_order.h"
 #include "player/h264.h"
 #include "player/media_heap.h"
@@ -342,39 +341,6 @@ void test_frame_order() {
     }
 }
 
-void test_relay_http() {
-    using network::RelayRequest;
-    RelayRequest r;
-    int status = 0;
-    CHECK(parse_relay_request("GET /hls/a.m3u8?x=1 HTTP/1.1\r\nHost: a\r\n\r\n", r));
-    CHECK(r.path == "hls/a.m3u8?x=1" && !r.ranged && !r.head && !r.close);
-    std::string head = relay_response_head(r, 248, status);
-    CHECK(status == 200 && r.first == 0 && r.last == 247);
-    CHECK(head.find("Content-Length: 248\r\n") != std::string::npos &&
-          head.find("mpegurl\r\n") != std::string::npos && head.find("Content-Range") == std::string::npos);
-    CHECK(head.compare(head.size() - 4, 4, "\r\n\r\n") == 0);
-
-    CHECK(parse_relay_request("GET /a.ts HTTP/1.1\r\nRANGE: bytes=100-\r\nConnection: Close\r\n\r\n", r));
-    CHECK(r.ranged && r.first == 100 && r.close);
-    head = relay_response_head(r, 300, status);
-    CHECK(status == 206 && head.find("Content-Range: bytes 100-299/300\r\n") != std::string::npos &&
-          head.find("Content-Length: 200\r\n") != std::string::npos);
-    CHECK(parse_relay_request("HEAD /a HTTP/1.0\r\nRange: bytes=5-9\r\n\r\n", r) && r.head && r.close &&
-          r.last == 9);
-    CHECK(parse_relay_request("GET /a HTTP/1.1\r\nRange: bytes=300-\r\n\r\n", r));
-    head = relay_response_head(r, 300, status);
-    CHECK(status == 416 && head.find("bytes */300") != std::string::npos);
-    // Unsupported ranges are ignored, which HTTP allows.
-    for (const char* range : {"bytes=-5", "bytes=9-5", "bytes=x-", "bytes=1-2,4-5", "items=1-2"}) {
-        CHECK(parse_relay_request(std::string("GET /a HTTP/1.1\r\nRange: ") + range + "\r\n\r\n", r));
-        CHECK(!r.ranged && r.first == 0);
-    }
-    for (const char* line : {"POST /a HTTP/1.1", "GET /../a HTTP/1.1", "GET //evil/a HTTP/1.1", "GET / HTTP/1.1",
-                             "GET http://a/b HTTP/1.1", "GET /a", "GET /a\tb HTTP/1.1", ""})
-        CHECK(!parse_relay_request(std::string(line) + "\r\n\r\n", r));
-    CHECK(!parse_relay_request("", r));
-}
-
 void write_ppm(const std::string& path, ui::Canvas& c) {
     std::ofstream f(path, std::ios::binary);
     f << "P6 " << c.width() << " " << c.height() << " 255\n";
@@ -412,8 +378,8 @@ void test_screens(const char* preview_dir) {
           "jsDelivr, first picture after 12000 ms, 16 requests (2 failed), 2.9 MB in 12000 ms, slowest "
           "4000 ms, longest wait 4000 ms"}},
         {"Videodec2: H.264 1080p", Status::Incomplete, {"one", "two", "gypq"}},
-        {"HLS through our local relay", Status::Running, {"sample line"}},
-        {"MP4 through our local relay", Status::Idle, {"sample line"}}};
+        {"HLS over HTTPS", Status::Running, {"sample line"}},
+        {"MKV over HTTPS", Status::Idle, {"sample line"}}};
     for (int i = 0; i < 6; ++i) cards.push_back({"Another card", Status::Idle, {std::string(400, 'x')}});
     const auto home = [&](int selected, const char* file) {
         app::draw_home(c, font, cards, selected, "Log: /data/stremio-ps4-m0.log",
@@ -441,7 +407,6 @@ int main(int argc, char** argv) {
     test_block_cache();
     test_h264();
     test_frame_order();
-    test_relay_http();
     test_screens(argc > 1 ? argv[1] : nullptr);
     std::puts("all tests passed");
 }

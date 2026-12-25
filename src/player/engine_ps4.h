@@ -1,0 +1,104 @@
+// Our own player: FFmpeg reads the container and decodes the sound, Videodec2
+// decodes the pictures. The sound sets the pace.
+//
+// Threads: the reader fills the queues, the sound thread plays, and the caller of
+// update() decodes and picks the pictures. Neither thread logs or fails loudly;
+// update() reports for them.
+#pragma once
+
+#include <orbis/libkernel.h>
+
+#include <atomic>
+#include <deque>
+#include <string>
+#include <vector>
+
+#include "player/demuxer.h"
+#include "player/frame_order.h"
+#include "player/video_player.h"
+#include "player/videodec2_ps4.h"
+
+namespace player {
+
+class Engine : public VideoPlayer {
+public:
+    Engine();
+    ~Engine() override;
+
+    bool open(const Source& source) override;  // needs Source::io
+    void close() override;
+    bool update(Nv12Image& image) override;
+
+    State state() const override { return state_; }
+    std::string error() const override { return error_; }
+    bool paused() const override { return paused_; }
+    void set_paused(bool paused) override;
+    void seek(uint64_t ms) override;
+    uint64_t position_ms() const override { return static_cast<uint64_t>(position_us_ / 1000); }
+    uint64_t duration_ms() const override { return info_.duration_us / 1000; }
+    Stats stats() const override;
+    bool sync_offset(int64_t& us) const override;
+
+    const MediaInfo& info() const { return info_; }
+
+private:
+    struct Lock;
+    using Frame = Videodec2::Frame;
+
+    bool fail(const std::string& what);
+    bool start_playing();
+    bool decode_some();
+    void take(const Frame& frame);
+    void manage_stall(int64_t now);
+    bool show(Nv12Image& image);
+    void drop_pictures();
+
+    static void* reader_main(void* self);
+    void reader_loop();
+    void queue_audio(AudioChunk& chunk, uint32_t serial);
+    static void* audio_main(void* self);
+    void audio_loop();
+
+    // --- Only the caller's thread.
+    State state_ = State::Closed;
+    std::string error_, address_;
+    MediaIo* io_ = nullptr;
+    MediaInfo info_;
+    Stats stats_;
+    Videodec2 decoder_;
+    bool decoder_open_ = false, flushed_ = false, show_next_ = true;
+    int bad_pictures_ = 0;
+    uint64_t opened_at_ = 0, open_timeout_us_ = 0;
+    int64_t position_us_ = 0;
+    FrameOrder order_;
+    size_t announced_ = 0;       // packets of the queue known to order_
+    std::vector<Frame> frames_;  // by decoder buffer
+    std::deque<Frame> ready_;    // in display order
+    Frame shown_;
+    OrbisPthread reader_ = {}, audio_thread_ = {};
+    bool reader_running_ = false, audio_running_ = false;
+
+    // --- Shared, guarded by mutex_.
+    mutable OrbisPthreadMutex mutex_ = {};
+    Demuxer demuxer_;  // the reader's; info() may be read once opened_ is set
+    bool opened_ = false, end_ = false, read_failed_ = false;
+    std::string read_error_;
+    std::deque<VideoPacket> packets_;
+    size_t packet_bytes_ = 0;
+    std::vector<int16_t> sound_;  // ring of stereo samples
+    size_t sound_at_ = 0, sound_count_ = 0;
+    int64_t sound_time_us_ = 0;   // of the first sample in the ring
+    bool sound_started_ = false;  // the time above is valid
+    uint32_t serial_ = 0;         // grows with every seek; older data is dropped
+    int64_t seek_target_us_ = 0;
+    bool paused_ = false, stalled_ = true, full_ = false;
+    int64_t clock_start_us_ = 0;  // process time of media time 0; 0 while stopped
+    uint32_t stalls_ = 0;
+
+    std::atomic<bool> stop_{false};
+    std::atomic<uint32_t> audio_blocks_{0}, audio_errors_{0};
+    std::atomic<int32_t> audio_error_{0};
+    int16_t block_[3][1024 * 2] = {};
+};
+
+}  // namespace player

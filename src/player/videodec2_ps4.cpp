@@ -75,7 +75,8 @@ static_assert(sizeof(ComputeMemory) == 0x18 && sizeof(ComputeConfig) == 0x10);
 static_assert(sizeof(DecoderConfig) == 0x48 && sizeof(DecoderMemory) == 0x48);
 static_assert(sizeof(Input) == 0x30 && sizeof(Buffer) == 0x20 && sizeof(Output) == 0x38);
 
-constexpr uint32_t kCodecAvc = 1;
+constexpr uint32_t kCodecAvc = 1, kCodecHevc = 974921;
+constexpr size_t kInputBytes = 32 * 1024 * 1024;
 constexpr int kWriteBackOnion = 0, kWriteCombineGarlic = 3;
 constexpr int kProtCpuGpuReadWrite = 0x33;
 constexpr size_t kPage = 2 * 1024 * 1024;
@@ -163,7 +164,7 @@ void Videodec2::unmap(Memory& memory) {
     memory = {};
 }
 
-int Videodec2::open(uint32_t profile, uint32_t level, const std::vector<uint8_t>& stream) {
+int Videodec2::open(VideoCodec codec, uint32_t profile, uint32_t level) {
     close();
     memory_bytes_ = 0;
     own_timestamps_ = 0;
@@ -171,9 +172,10 @@ int Videodec2::open(uint32_t profile, uint32_t level, const std::vector<uint8_t>
     int rc = load();
     if (rc < 0) return rc;
 
-    rc = allocate(stream.size(), kWriteBackOnion, stream_);
-    if (rc < 0) return fail("memory for the stream", rc);
-    std::memcpy(stream_.address, stream.data(), stream.size());
+    codec_ = codec;
+    input_at_ = 0;
+    rc = allocate(kInputBytes, kWriteBackOnion, input_);
+    if (rc < 0) return fail("memory for the input", rc);
 
     ComputeMemory compute = {};
     compute.size = sizeof compute;
@@ -194,11 +196,11 @@ int Videodec2::open(uint32_t profile, uint32_t level, const std::vector<uint8_t>
     DecoderConfig config = {};
     config.size = sizeof config;
     config.resource_type = 1;
-    config.codec = kCodecAvc;
+    config.codec = codec == VideoCodec::H264 ? kCodecAvc : kCodecHevc;
     config.profile = profile;
     config.level = level;
-    config.max_width = 1920;
-    config.max_height = 1088;
+    config.max_width = kMaxWidth;
+    config.max_height = kMaxHeight;
     config.max_dpb_frames = 16;
     config.pipeline_depth = 4;
     config.queue = queue_;
@@ -229,7 +231,8 @@ int Videodec2::open(uint32_t profile, uint32_t level, const std::vector<uint8_t>
         decoder_ = nullptr;
         return fail("CreateDecoder", rc);
     }
-    app::logf("videodec2: decoder created, profile %u level %u, %lu MB in total", profile, level,
+    app::logf("videodec2: %s decoder created, profile %u level %u, %lu MB in total",
+              codec == VideoCodec::H264 ? "H.264" : "HEVC", profile, level,
               memory_bytes_ >> 20);
     return 0;
 }
@@ -279,7 +282,8 @@ int Videodec2::run(const void* input, Frame& frame) {
     }
     PictureInfo info = {};
     info.size = sizeof info;
-    const int info_rc = g_api.picture_info(&output, &info, nullptr);
+    // HEVC has a structure of its own.
+    const int info_rc = codec_ == VideoCodec::H264 ? g_api.picture_info(&output, &info, nullptr) : -1;
     if (info_rc >= 0 && info.valid) {
         if (info.pts != frame.pts && !info_logged_)
             app::logf("videodec2: timestamp %lu from the decoder, %lu expected", info.pts, frame.pts);
@@ -300,10 +304,17 @@ void Videodec2::release(const Frame& frame) {
     returned_[frame.buffer] = calls_;
 }
 
-int Videodec2::decode(size_t offset, size_t size, uint64_t pts, Frame& frame) {
+int Videodec2::decode(const uint8_t* data, size_t size, uint64_t pts, Frame& frame) {
+    frame = {};
+    // Up to pipeline_depth inputs are in use, so none may fill the ring.
+    if (size > kInputBytes / 8) return fail("compressed picture too large", 0);
+    if (input_at_ + size > kInputBytes) input_at_ = 0;
+    auto* to = static_cast<uint8_t*>(input_.address) + input_at_;
+    std::memcpy(to, data, size);
+    input_at_ += (size + 255) / 256 * 256;
     Input input = {};
     input.size = sizeof input;
-    input.data = static_cast<const uint8_t*>(stream_.address) + offset;
+    input.data = to;
     input.bytes = size;
     input.pts = input.dts = pts;
     inputs_.push_back(pts);
@@ -323,7 +334,7 @@ void Videodec2::close() {
         app::logf("videodec2: release queue -> 0x%08X", static_cast<unsigned>(rc));
         queue_ = nullptr;
     }
-    for (Memory* m : {&stream_, &compute_, &cpu_, &gpu_, &shared_, &frames_}) unmap(*m);
+    for (Memory* m : {&input_, &compute_, &cpu_, &gpu_, &shared_, &frames_}) unmap(*m);
     std::fill(std::begin(busy_), std::end(busy_), false);
     inputs_.clear();
 }

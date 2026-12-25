@@ -63,7 +63,6 @@ int HttpClient::init() {
     }
     sceNetInit();  // fails harmlessly when already initialised
 
-    // Shared with libSceAvPlayer, which opens connections of its own.
     step_ = "sceNetPoolCreate";
     const uint64_t start = sceKernelGetProcessTime();
     const int pool = sceNetPoolCreate("stremio-http", 512 * 1024, 0);
@@ -71,7 +70,6 @@ int HttpClient::init() {
     step_ = "sceSslInit";
     const int ssl = sceSslInit(1024 * 1024);
     if (ssl < 0) return ssl;
-    ssl_ = ssl;
     step_ = "sceHttpInit";
     const int http = sceHttpInit(pool, ssl, 1024 * 1024);
     if (http < 0) return http;
@@ -99,10 +97,16 @@ int HttpClient::create_template(const char*& step) {
     return id;
 }
 
-HttpResult HttpClient::get(const std::string& url, size_t max_bytes) {
+void HttpClient::abort(const std::atomic<int>& active) {
+    const int id = active;
+    if (id >= 0) sceHttpAbortRequest(id);
+}
+
+HttpResult HttpClient::get(const std::string& url, size_t max_bytes, std::atomic<int>* active) {
     HttpResult result;
     const uint64_t start = sceKernelGetProcessTime();
     const auto fail = [&](const char* step, int error) {
+        if (active) *active = -1;
         result.step = step;
         result.error = error;
         result.milliseconds = static_cast<uint32_t>((sceKernelGetProcessTime() - start) / 1000);
@@ -124,6 +128,7 @@ HttpResult HttpClient::get(const std::string& url, size_t max_bytes) {
         sceHttpCreateRequestWithURL(connection.id(), ORBIS_METHOD_GET, url.c_str(), 0),
         [](int32_t id) { return sceHttpDeleteRequest(id); });
     if (request.id() < 0) return fail("sceHttpCreateRequestWithURL", request.id());
+    if (active) *active = request.id();
 
     rc = sceHttpSendRequest(request.id(), nullptr, 0);
     if (rc < 0) {
@@ -143,6 +148,7 @@ HttpResult HttpClient::get(const std::string& url, size_t max_bytes) {
             return fail("response too large", 0);
         result.body.append(chunk.data(), static_cast<size_t>(rc));
     }
+    if (active) *active = -1;
     result.ok = true;
     result.milliseconds = static_cast<uint32_t>((sceKernelGetProcessTime() - start) / 1000);
     return result;

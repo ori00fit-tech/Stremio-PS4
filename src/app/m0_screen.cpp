@@ -60,7 +60,7 @@ void draw_home(ui::Canvas& c, const ui::Font& font, const std::vector<TestCard>&
     const int width = c.width(), right = width - kMargin;
     c.rect(0, 0, width, c.height(), kBackground);
     c.text(font, kMargin, 122, 60, kText, "Stremio PS4");
-    c.text(font, kMargin, 172, 32, kMuted, "M0.2 media engine tests");
+    c.text(font, kMargin, 172, 32, kMuted, "M0.3 our own player");
     c.text(font, right - ui::Canvas::measure(font, 24, note), 172, 24, kMuted, note, right);
 
     constexpr int kTop = 200, kHeight = 122, kGap = 8, kVisible = 6;
@@ -82,7 +82,7 @@ void draw_home(ui::Canvas& c, const ui::Font& font, const std::vector<TestCard>&
     }
     const int y = c.height() - 62;
     const int end = draw_hints(c, font, kMargin, y,
-                               {{"Up/Down", "Select"}, {"Cross", "Run"}, {"Triangle", "Run the 5 new tests"}, {"Options", "Exit"}});
+                               {{"Up/Down", "Select"}, {"Cross", "Run"}, {"Triangle", "Run the 6 new tests"}, {"Options", "Exit"}});
     const int log_x = right - ui::Canvas::measure(font, 24, log_path);
     c.text(font, std::max(end, log_x), y, 24, kMuted, log_path, right);
 }

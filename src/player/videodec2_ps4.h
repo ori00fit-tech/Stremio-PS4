@@ -1,4 +1,4 @@
-// H.264 decoding through libSceVideodec2: compressed pictures in, NV12 out.
+// H.264 and HEVC decoding through libSceVideodec2: compressed pictures in, NV12 out.
 // Unlike AvPlayer it knows nothing about files, sound or time.
 #pragma once
 
@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <deque>
 #include <vector>
+
+#include "player/demuxer.h"
 
 namespace player {
 
@@ -23,16 +25,18 @@ public:
 
     ~Videodec2() { close(); }
 
-    // Loads the library and creates a decoder for up to 1920x1088. `stream` is
-    // copied to memory the decoder can read. Returns 0 or the error code;
+    static constexpr int kBuffers = 28;
+    static constexpr uint32_t kMaxWidth = 1920, kMaxHeight = 1088;
+
+    // Loads the library and creates a decoder. Returns 0 or the error code;
     // failed_step() names the call.
-    int open(uint32_t profile, uint32_t level, const std::vector<uint8_t>& stream);
+    int open(VideoCodec codec, uint32_t profile, uint32_t level);
     void close();
 
-    // Decodes the picture stored at `offset`. `frame.data` stays null while the
+    // Decodes one compressed picture (Annex B). `frame.data` stays null while the
     // decoder has no picture ready. Pictures arrive in decoding order, not in
     // display order: see FrameOrder. Up to 17 may be held before release().
-    int decode(size_t offset, size_t size, uint64_t pts, Frame& frame);
+    int decode(const uint8_t* data, size_t size, uint64_t pts, Frame& frame);
     // Returns the remaining pictures one by one, then a frame without data.
     int flush(Frame& frame);
     void release(const Frame& frame);
@@ -57,12 +61,13 @@ private:
 
     const char* step_ = "";
     size_t memory_bytes_ = 0;
+    VideoCodec codec_ = VideoCodec::H264;
     void* queue_ = nullptr;
     void* decoder_ = nullptr;
-    Memory stream_, compute_, cpu_, gpu_, shared_, frames_;
+    Memory input_, compute_, cpu_, gpu_, shared_, frames_;
 
     // Output buffers. The decoder keeps an accepted one until it returns it.
-    static constexpr int kBuffers = 24;
+    size_t input_at_ = 0;  // the input memory is a ring: decoding overlaps the calls
     size_t buffer_size_ = 0, buffer_stride_ = 0;
     bool busy_[kBuffers] = {};
     uint64_t returned_[kBuffers] = {};  // reuse the one returned longest ago
