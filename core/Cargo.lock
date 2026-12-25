@@ -1260,7 +1260,7 @@ checksum = "f3aea8b91737b34bf40f8d1ac3d977d98d38b5121415d5dfdf297da48d66401b"
 
 [[package]]
 name = "stremio-ps4-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "futures",

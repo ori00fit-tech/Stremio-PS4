@@ -478,7 +478,6 @@ bool Engine::show(Nv12Image& image) {
     shown_ = frame;
     show_next_ = false;
     position_us_ = static_cast<int64_t>(frame.pts) - kPtsOffset;
-    if (frame.width < info_.width || frame.height < info_.height) return fail("unexpected picture size");
     if (stats_.video_frames++ == 0) {
         stats_.first_frame_ms = position_ms();
         app::logf("engine: first picture %lu ms after opening, coded %ux%u pitch %u",
@@ -486,8 +485,8 @@ bool Engine::show(Nv12Image& image) {
     }
     stats_.pitch = frame.pitch;
     image.pitch = static_cast<int>(frame.pitch);
-    image.width = static_cast<int>(info_.width & ~1u);
-    image.height = static_cast<int>(info_.height & ~1u);
+    image.width = static_cast<int>(std::min(info_.width, frame.width) & ~1u);
+    image.height = static_cast<int>(std::min(info_.height, frame.height) & ~1u);  // files may round it up
     image.deep = frame.deep;
     image.y = frame.data;
     image.uv = frame.data + size_t{frame.pitch} * frame.height;
