@@ -5,6 +5,7 @@ add_executable(app
   src/app/main_ps4.cpp
   src/input/pad_ps4.cpp
   src/network/http_ps4.cpp
+  src/network/relay_ps4.cpp
   src/network/remote_file_ps4.cpp
   src/network/timing_ps4.cpp
   src/player/player_ps4.cpp
@@ -23,14 +24,14 @@ add_custom_command(OUTPUT "${CLIP}"
   DEPENDS "${CMAKE_SOURCE_DIR}/scripts/make-test-clip.sh" VERBATIM)
 
 set(STREAM "${CMAKE_BINARY_DIR}/test.h264")
-set(SUMS "${CMAKE_BINARY_DIR}/test.sums")
-add_custom_command(OUTPUT "${STREAM}" "${SUMS}"
-  COMMAND "${CMAKE_SOURCE_DIR}/scripts/make-h264-test.sh" "${CLIP}" "${STREAM}" "${SUMS}"
+set(INDEX "${CMAKE_BINARY_DIR}/test.index")
+add_custom_command(OUTPUT "${STREAM}" "${INDEX}"
+  COMMAND "${CMAKE_SOURCE_DIR}/scripts/make-h264-test.sh" "${CLIP}" "${STREAM}" "${INDEX}"
   DEPENDS "${CLIP}" "${CMAKE_SOURCE_DIR}/scripts/make-h264-test.sh" VERBATIM)
 
 set(PKG "${CMAKE_BINARY_DIR}/Stremio-PS4.pkg")
 file(GLOB PACKAGED_ASSETS CONFIGURE_DEPENDS assets/fonts/* assets/m0/*)
 add_custom_command(OUTPUT "${PKG}"
-  COMMAND "${CMAKE_SOURCE_DIR}/packaging/make-pkg.sh" "${PS4_SDK}" "$<TARGET_FILE:app>" "${PKG}" "${CLIP}" "${STREAM}" "${SUMS}"
-  DEPENDS app "${CLIP}" "${STREAM}" "${SUMS}" packaging/make-pkg.sh packaging/icon0.png ${PACKAGED_ASSETS} VERBATIM)
+  COMMAND "${CMAKE_SOURCE_DIR}/packaging/make-pkg.sh" "${PS4_SDK}" "$<TARGET_FILE:app>" "${PKG}" "${CLIP}" "${STREAM}" "${INDEX}"
+  DEPENDS app "${CLIP}" "${STREAM}" "${INDEX}" packaging/make-pkg.sh packaging/icon0.png ${PACKAGED_ASSETS} VERBATIM)
 add_custom_target(pkg ALL DEPENDS "${PKG}")

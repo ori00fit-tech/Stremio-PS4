@@ -6,11 +6,14 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <algorithm>
 #include <random>
 
 #include "app/m0_screen.h"
 #include "network/block_cache.h"
 #include "network/http_error.h"
+#include "network/relay_http.h"
+#include "player/frame_order.h"
 #include "player/h264.h"
 #include "player/media_heap.h"
 #include "player/run_check.h"
@@ -296,6 +299,82 @@ void test_h264() {
     CHECK(player::adler32(5, bytes, 0) == 5);
 }
 
+// Decodes `times` (in decoding order) with a decoder that is `delay` pictures late
+// and loses picture `lost`. Returns what is shown.
+std::vector<uint64_t> play_order(const std::vector<uint64_t>& times, size_t delay, size_t lost) {
+    player::FrameOrder order;
+    std::vector<uint64_t> shown;
+    size_t announced = 0;
+    for (size_t unit = 0; unit < times.size() + delay; ++unit) {
+        for (; announced < times.size() && announced <= unit + player::FrameOrder::kLookAhead; ++announced)
+            order.announce(times[announced]);
+        if (unit >= delay && unit - delay != lost)
+            order.add(times[unit - delay], static_cast<int>(unit - delay));
+        CHECK(order.held() <= player::FrameOrder::kLookAhead + 1);
+        for (int id = 0; order.next(id);) shown.push_back(times[static_cast<size_t>(id)]);
+    }
+    return shown;
+}
+
+void test_frame_order() {
+    std::mt19937 rng(5);
+    for (int round = 0; round < 200; ++round) {
+        // Groups of B-frames, each preceded by the picture they refer to.
+        std::vector<uint64_t> times;
+        uint64_t start = 1000;
+        while (times.size() < 200) {
+            const uint64_t b = rng() % 16;
+            times.push_back(start + b);
+            std::vector<uint64_t> group;
+            for (uint64_t i = 0; i < b; ++i) group.push_back(start + i);
+            std::shuffle(group.begin(), group.end(), rng);
+            times.insert(times.end(), group.begin(), group.end());
+            start += b + 1;
+        }
+        auto want = times;
+        std::sort(want.begin(), want.end());
+        CHECK(play_order(times, rng() % 5, SIZE_MAX) == want);
+        // A lost picture delays the others but does not stop them for good.
+        const size_t lost = rng() % 100;
+        want.erase(std::find(want.begin(), want.end(), times[lost]));
+        const auto shown = play_order(times, 3, lost);
+        CHECK(shown.size() == want.size() && shown == want);
+    }
+}
+
+void test_relay_http() {
+    using network::RelayRequest;
+    RelayRequest r;
+    int status = 0;
+    CHECK(parse_relay_request("GET /hls/a.m3u8?x=1 HTTP/1.1\r\nHost: a\r\n\r\n", r));
+    CHECK(r.path == "hls/a.m3u8?x=1" && !r.ranged && !r.head && !r.close);
+    std::string head = relay_response_head(r, 248, status);
+    CHECK(status == 200 && r.first == 0 && r.last == 247);
+    CHECK(head.find("Content-Length: 248\r\n") != std::string::npos &&
+          head.find("mpegurl\r\n") != std::string::npos && head.find("Content-Range") == std::string::npos);
+    CHECK(head.compare(head.size() - 4, 4, "\r\n\r\n") == 0);
+
+    CHECK(parse_relay_request("GET /a.ts HTTP/1.1\r\nRANGE: bytes=100-\r\nConnection: Close\r\n\r\n", r));
+    CHECK(r.ranged && r.first == 100 && r.close);
+    head = relay_response_head(r, 300, status);
+    CHECK(status == 206 && head.find("Content-Range: bytes 100-299/300\r\n") != std::string::npos &&
+          head.find("Content-Length: 200\r\n") != std::string::npos);
+    CHECK(parse_relay_request("HEAD /a HTTP/1.0\r\nRange: bytes=5-9\r\n\r\n", r) && r.head && r.close &&
+          r.last == 9);
+    CHECK(parse_relay_request("GET /a HTTP/1.1\r\nRange: bytes=300-\r\n\r\n", r));
+    head = relay_response_head(r, 300, status);
+    CHECK(status == 416 && head.find("bytes */300") != std::string::npos);
+    // Unsupported ranges are ignored, which HTTP allows.
+    for (const char* range : {"bytes=-5", "bytes=9-5", "bytes=x-", "bytes=1-2,4-5", "items=1-2"}) {
+        CHECK(parse_relay_request(std::string("GET /a HTTP/1.1\r\nRange: ") + range + "\r\n\r\n", r));
+        CHECK(!r.ranged && r.first == 0);
+    }
+    for (const char* line : {"POST /a HTTP/1.1", "GET /../a HTTP/1.1", "GET //evil/a HTTP/1.1", "GET / HTTP/1.1",
+                             "GET http://a/b HTTP/1.1", "GET /a", "GET /a\tb HTTP/1.1", ""})
+        CHECK(!parse_relay_request(std::string(line) + "\r\n\r\n", r));
+    CHECK(!parse_relay_request("", r));
+}
+
 void write_ppm(const std::string& path, ui::Canvas& c) {
     std::ofstream f(path, std::ios::binary);
     f << "P6 " << c.width() << " " << c.height() << " 255\n";
@@ -333,8 +412,8 @@ void test_screens(const char* preview_dir) {
           "jsDelivr, first picture after 12000 ms, 16 requests (2 failed), 2.9 MB in 12000 ms, slowest "
           "4000 ms, longest wait 4000 ms"}},
         {"Videodec2: H.264 1080p", Status::Incomplete, {"one", "two", "gypq"}},
-        {"MP4 over HTTPS, AvPlayer alone", Status::Running, {"sample line"}},
-        {"HLS over HTTPS, AvPlayer alone", Status::Idle, {"sample line"}}};
+        {"HLS through our local relay", Status::Running, {"sample line"}},
+        {"MP4 through our local relay", Status::Idle, {"sample line"}}};
     for (int i = 0; i < 6; ++i) cards.push_back({"Another card", Status::Idle, {std::string(400, 'x')}});
     const auto home = [&](int selected, const char* file) {
         app::draw_home(c, font, cards, selected, "Log: /data/stremio-ps4-m0.log",
@@ -361,6 +440,8 @@ int main(int argc, char** argv) {
     test_run_check();
     test_block_cache();
     test_h264();
+    test_frame_order();
+    test_relay_http();
     test_screens(argc > 1 ? argv[1] : nullptr);
     std::puts("all tests passed");
 }

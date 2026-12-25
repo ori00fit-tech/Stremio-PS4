@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <vector>
 
 namespace player {
@@ -13,7 +14,9 @@ namespace player {
 class Videodec2 {
 public:
     struct Frame {
-        const uint8_t* data = nullptr;  // NV12, valid until the next decode() or flush()
+        const uint8_t* data = nullptr;  // NV12, valid until release()
+        int buffer = -1;
+        uint64_t pts = 0;
         uint32_t width = 0, height = 0, pitch = 0;  // coded size; the second plane follows `height` rows
         bool damaged = false;
     };
@@ -27,13 +30,18 @@ public:
     void close();
 
     // Decodes the picture stored at `offset`. `frame.data` stays null while the
-    // decoder has no picture to show yet.
+    // decoder has no picture ready. Pictures arrive in decoding order, not in
+    // display order: see FrameOrder. Up to 17 may be held before release().
     int decode(size_t offset, size_t size, uint64_t pts, Frame& frame);
     // Returns the remaining pictures one by one, then a frame without data.
     int flush(Frame& frame);
+    void release(const Frame& frame);
 
     const char* failed_step() const { return step_; }
     size_t memory_bytes() const { return memory_bytes_; }
+    // Pictures whose timestamp came from the decoder itself. For the others the
+    // n-th picture is taken to be the n-th input.
+    uint32_t own_timestamps() const { return own_timestamps_; }
 
 private:
     struct Memory {
@@ -44,7 +52,7 @@ private:
     int fail(const char* step, int code);
     int load();
     int allocate(size_t size, int type, Memory& memory);
-    void release(Memory& memory);
+    void unmap(Memory& memory);
     int run(const void* input, Frame& frame);
 
     const char* step_ = "";
@@ -59,7 +67,9 @@ private:
     bool busy_[kBuffers] = {};
     uint64_t returned_[kBuffers] = {};  // reuse the one returned longest ago
     uint64_t calls_ = 0;
-    int shown_ = -1;
+    std::deque<uint64_t> inputs_;  // timestamps of the pictures inside the decoder
+    uint32_t own_timestamps_ = 0;
+    bool info_logged_ = false;
 };
 
 }  // namespace player

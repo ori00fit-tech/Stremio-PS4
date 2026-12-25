@@ -3,18 +3,10 @@
 #include <orbis/Net.h>
 #include <orbis/libkernel.h>
 
+#include "network/net_address.h"
+
 namespace network {
 namespace {
-
-// The SDK has no IPv4 address structure. FreeBSD layout plus a virtual port.
-struct Address {
-    uint8_t length, family;
-    uint16_t port;
-    uint32_t address;
-    uint16_t virtual_port;
-    uint8_t zero[6];
-};
-static_assert(sizeof(Address) == 16);
 
 constexpr int kTimeoutUs = 15 * 1000 * 1000, kRetries = 1;
 
@@ -62,7 +54,7 @@ HostTiming measure_host(const char* host) {
         fail("sceNetSocket", s);
         return t;
     }
-    Address to = {};
+    Ipv4Address to = {};
     to.length = sizeof to;
     to.family = ORBIS_NET_AF_INET;
     to.port = sceNetHtons(443);

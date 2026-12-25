@@ -64,6 +64,13 @@ struct Output {
     uint64_t bytes;
     uint32_t format, pitch_bytes;
 };
+struct PictureInfo {  // of an H.264 picture; only the start is of interest
+    uint64_t size;
+    bool valid;
+    uint64_t pts, dts, attached;
+    uint8_t rest[0x50];
+};
+static_assert(sizeof(PictureInfo) == 0x78);
 static_assert(sizeof(ComputeMemory) == 0x18 && sizeof(ComputeConfig) == 0x10);
 static_assert(sizeof(DecoderConfig) == 0x48 && sizeof(DecoderMemory) == 0x48);
 static_assert(sizeof(Input) == 0x30 && sizeof(Buffer) == 0x20 && sizeof(Output) == 0x38);
@@ -85,6 +92,7 @@ struct Api {
     int32_t (*destroy)(void*);
     int32_t (*decode)(void*, const Input*, Buffer*, Output*);
     int32_t (*flush)(void*, Buffer*, Output*);
+    int32_t (*picture_info)(const Output*, PictureInfo*, PictureInfo*);
 } g_api;
 bool g_loaded = false;
 
@@ -122,7 +130,8 @@ int Videodec2::load() {
         (rc = find(module, "sceVideodec2CreateDecoder", g_api.create)) < 0 ||
         (rc = find(module, "sceVideodec2DeleteDecoder", g_api.destroy)) < 0 ||
         (rc = find(module, "sceVideodec2Decode", g_api.decode)) < 0 ||
-        (rc = find(module, "sceVideodec2Flush", g_api.flush)) < 0)
+        (rc = find(module, "sceVideodec2Flush", g_api.flush)) < 0 ||
+        (rc = find(module, "sceVideodec2GetAvcPictureInfo", g_api.picture_info)) < 0)
         return fail("Videodec2 functions", rc);
     g_loaded = true;
     return 0;
@@ -147,7 +156,7 @@ int Videodec2::allocate(size_t size, int type, Memory& memory) {
     return 0;
 }
 
-void Videodec2::release(Memory& memory) {
+void Videodec2::unmap(Memory& memory) {
     if (!memory.address) return;
     sceKernelMunmap(memory.address, memory.size);
     sceKernelReleaseDirectMemory(memory.physical, memory.size);
@@ -157,6 +166,8 @@ void Videodec2::release(Memory& memory) {
 int Videodec2::open(uint32_t profile, uint32_t level, const std::vector<uint8_t>& stream) {
     close();
     memory_bytes_ = 0;
+    own_timestamps_ = 0;
+    info_logged_ = false;
     int rc = load();
     if (rc < 0) return rc;
 
@@ -226,11 +237,6 @@ int Videodec2::open(uint32_t profile, uint32_t level, const std::vector<uint8_t>
 int Videodec2::run(const void* input, Frame& frame) {
     frame = {};
     ++calls_;
-    if (shown_ >= 0) {  // the caller is done with it
-        busy_[shown_] = false;
-        returned_[shown_] = calls_;
-        shown_ = -1;
-    }
     int index = -1;
     for (int i = 0; i < kBuffers; ++i)
         if (!busy_[i] && (index < 0 || returned_[i] < returned_[index])) index = i;
@@ -252,20 +258,46 @@ int Videodec2::run(const void* input, Frame& frame) {
     const auto* data = static_cast<const uint8_t*>(output.data);
     if (data < base || data >= base + buffer_stride_ * kBuffers)
         return fail("frame outside our buffers", 0);
-    shown_ = static_cast<int>(static_cast<size_t>(data - base) / buffer_stride_);
-    busy_[shown_] = true;
+    const int shown = static_cast<int>(static_cast<size_t>(data - base) / buffer_stride_);
+    busy_[shown] = true;
     frame.data = data;
+    frame.buffer = shown;
     frame.width = output.width;
     frame.height = output.height;
     frame.pitch = output.pitch_bytes ? output.pitch_bytes : output.pitch;
     frame.damaged = output.error;
-    const size_t end = static_cast<size_t>(data - base) - static_cast<size_t>(shown_) * buffer_stride_ +
+    const size_t end = static_cast<size_t>(data - base) - static_cast<size_t>(shown) * buffer_stride_ +
                        size_t{frame.pitch} * frame.height * 3 / 2;
     if (frame.width == 0 || frame.height == 0 || frame.pitch < frame.width || end > buffer_stride_) {
         app::log_hex("videodec2: output", &output, sizeof output);
         return fail("unexpected frame layout", 0);
     }
+
+    if (!inputs_.empty()) {
+        frame.pts = inputs_.front();
+        inputs_.pop_front();
+    }
+    PictureInfo info = {};
+    info.size = sizeof info;
+    const int info_rc = g_api.picture_info(&output, &info, nullptr);
+    if (info_rc >= 0 && info.valid) {
+        if (info.pts != frame.pts && !info_logged_)
+            app::logf("videodec2: timestamp %lu from the decoder, %lu expected", info.pts, frame.pts);
+        info_logged_ |= info.pts != frame.pts;
+        frame.pts = info.pts;
+        ++own_timestamps_;
+    } else if (!info_logged_) {
+        info_logged_ = true;
+        app::logf("videodec2: no picture info, 0x%08X valid %d", static_cast<unsigned>(info_rc),
+                  info.valid);
+    }
     return 0;
+}
+
+void Videodec2::release(const Frame& frame) {
+    if (frame.buffer < 0) return;
+    busy_[frame.buffer] = false;
+    returned_[frame.buffer] = calls_;
 }
 
 int Videodec2::decode(size_t offset, size_t size, uint64_t pts, Frame& frame) {
@@ -274,6 +306,7 @@ int Videodec2::decode(size_t offset, size_t size, uint64_t pts, Frame& frame) {
     input.data = static_cast<const uint8_t*>(stream_.address) + offset;
     input.bytes = size;
     input.pts = input.dts = pts;
+    inputs_.push_back(pts);
     return run(&input, frame);
 }
 
@@ -290,9 +323,9 @@ void Videodec2::close() {
         app::logf("videodec2: release queue -> 0x%08X", static_cast<unsigned>(rc));
         queue_ = nullptr;
     }
-    for (Memory* m : {&stream_, &compute_, &cpu_, &gpu_, &shared_, &frames_}) release(*m);
+    for (Memory* m : {&stream_, &compute_, &cpu_, &gpu_, &shared_, &frames_}) unmap(*m);
     std::fill(std::begin(busy_), std::end(busy_), false);
-    shown_ = -1;
+    inputs_.clear();
 }
 
 }  // namespace player

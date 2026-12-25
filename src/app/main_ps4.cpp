@@ -18,8 +18,10 @@
 #include "app/m0_screen.h"
 #include "input/pad_ps4.h"
 #include "network/http_ps4.h"
+#include "network/relay_ps4.h"
 #include "network/remote_file_ps4.h"
 #include "network/timing_ps4.h"
+#include "player/frame_order.h"
 #include "player/h264.h"
 #include "player/player_ps4.h"
 #include "player/run_check.h"
@@ -62,7 +64,7 @@ constexpr int64_t kMp4PictureDelayUs = 66667 - 21333, kHlsPictureDelayUs = 0;
 constexpr uint32_t kClipFrames = 20 * 30, kClipAudioBlocks = 20 * 48000 / 1024;
 constexpr char kVideoPath[] = "/app0/assets/m0/test.mp4";
 constexpr char kStreamPath[] = "/app0/assets/m0/test.h264";
-constexpr char kSumsPath[] = "/app0/assets/m0/test.sums";
+constexpr char kIndexPath[] = "/app0/assets/m0/test.index";
 constexpr int kStreamWidth = 1920, kStreamHeight = 1080;
 constexpr char kManifestPath[] = "/app0/assets/m0/manifest.json";
 constexpr char kFontPath[] = "/app0/assets/fonts/Gontserrat-Regular.ttf";
@@ -109,11 +111,6 @@ uint32_t checksum(const uint8_t* picture, uint32_t pitch, uint32_t chroma_row) {
     return sum;
 }
 
-void flush_cache(const uint8_t* data, size_t size) {
-    for (size_t i = 0; i < size; i += 64) __builtin_ia32_clflush(data + i);
-    __builtin_ia32_mfence();
-}
-
 class App {
 public:
     int run();
@@ -121,7 +118,7 @@ public:
 private:
     // The five new tests come first; Triangle runs them in this order, the ones
     // that hand most control to a system library last.
-    enum Card { kTiming, kReader, kDecode, kDirect, kHls, kHttps, kApi, kTls, kJson, kController, kVideo };
+    enum Card { kTiming, kReader, kDecode, kHls, kRelayMp4, kHttps, kApi, kTls, kJson, kController, kVideo };
     static constexpr int kNewTests = 5;
     struct Playback {
         int64_t picture_delay_us = 0;  // in: what the file's timestamps leave out
@@ -149,7 +146,7 @@ private:
     void play(const player::Source& source, player::Run& run, Playback& result);
     void report_video(Card card, const player::Run& run, const std::string& third_line);
     void run_video();
-    void run_stream(Card card, const char* file, bool own_reader, int64_t picture_delay_us);
+    void run_stream(Card card, const char* file, int64_t picture_delay_us);
     void run_timing();
     void run_decode();
 
@@ -167,8 +164,8 @@ private:
         {"Network: where the time goes", Status::Idle, {"Name lookup, connection and request, each twice. Run it first after starting the app"}},
         {"MP4 over HTTPS, our own reader", Status::Idle, {"720p clip with sound, read ahead by us, played by AvPlayer"}},
         {"Videodec2: H.264 1080p", Status::Idle, {"Decodes 600 pictures without AvPlayer and compares each with FFmpeg's. No sound"}},
-        {"MP4 over HTTPS, AvPlayer alone", Status::Idle, {"The same clip, opened by AvPlayer from its address"}},
-        {"HLS over HTTPS, AvPlayer alone", Status::Idle, {"The same clip as a playlist of five parts"}},
+        {"HLS through our local relay", Status::Idle, {"The clip as a playlist of five parts: HTTPS by us, AvPlayer reads from 127.0.0.1"}},
+        {"MP4 through our local relay", Status::Idle, {"The same clip as one file, to tell HLS problems from HTTP problems"}},
         {"HTTPS: Cinemeta add-on", Status::Idle, {kCinemetaUrl}},
         {"HTTPS: Stremio account API", Status::Idle, {kApiUrl}},
         {"TLS: refuses bad certificates", Status::Idle, {"Self-signed, unknown CA, wrong host and expired must all be refused"}},
@@ -417,20 +414,21 @@ void App::run_video() {
                         static_cast<double>(s.heap_live) / (1 << 20), static_cast<unsigned>(s.warning)));
 }
 
-// A clip from the network, either read by us or opened by AvPlayer itself. Tries
-// the next address only while no picture has appeared, so that one unsuitable
+// A clip from the network. AvPlayer refuses https:// addresses (0x806A0002), so it
+// reads either through our file callbacks or from our relay. Tries the next address only while no picture has appeared, so that one unsuitable
 // server does not decide the question.
-void App::run_stream(Card card, const char* file, bool own_reader, int64_t picture_delay_us) {
-    // libSceAvPlayer may work with our HTTP contexts, its own, or not at all.
+void App::run_stream(Card card, const char* file, int64_t picture_delay_us) {
+    const bool own_reader = card == kReader;
+    // The library may need our HTTP contexts or bring its own.
     const struct { const char* server; const char* name; bool contexts; } attempts[] = {
-        {kMediaServer, "jsDelivr", true},
-        {kMediaServer2, "GitHub", true},
-        {kMediaServer, "jsDelivr, library's own HTTP", false},
+        {kMediaServer, "jsDelivr", false},
+        {kMediaServer2, "GitHub", false},
+        {kMediaServer, "jsDelivr with our HTTP contexts", true},
     };
     std::string failures;
     player::Run run;
     for (const auto& attempt : attempts) {
-        if (own_reader && !attempt.contexts) break;  // would only repeat the first
+        if (own_reader && attempt.contexts) break;  // would only repeat the first
         cards_[card].lines = {std::string("Opening from ") + attempt.name + ", Circle stops"};
         draw();
         const std::string url = std::string(attempt.server) + file;
@@ -444,6 +442,7 @@ void App::run_stream(Card card, const char* file, bool own_reader, int64_t pictu
         std::string network;
         const uint64_t start = sceKernelGetProcessTime();
         std::unique_ptr<network::RemoteFile> remote;
+        std::unique_ptr<network::Relay> relay;
         const int rc = http_.init();
         if (rc < 0) {
             run.error = format("%s failed 0x%08X", http_.failed_step(), static_cast<unsigned>(rc));
@@ -457,9 +456,16 @@ void App::run_stream(Card card, const char* file, bool own_reader, int64_t pictu
                                    e.status, describe(e).c_str());
             }
             source.bytes = remote.get();
-        } else if (attempt.contexts) {
-            source.http_context = http_.http_context();
-            source.ssl_context = http_.ssl_context();
+        } else {
+            relay = std::make_unique<network::Relay>(http_, attempt.server);
+            const int code = relay->start();
+            if (code < 0)
+                run.error = format("relay: %s 0x%08X", relay->failed_step(), static_cast<unsigned>(code));
+            source.path = relay->address() + file;
+            if (attempt.contexts) {
+                source.http_context = http_.http_context();
+                source.ssl_context = http_.ssl_context();
+            }
         }
         const auto opened_ms = static_cast<uint32_t>((sceKernelGetProcessTime() - start) / 1000);
         if (run.error.empty()) play(source, run, playback);
@@ -477,6 +483,15 @@ void App::run_stream(Card card, const char* file, bool own_reader, int64_t pictu
                 app::logf("stream: last failed request: %s, HTTP %d, %s", e.step, e.status,
                           describe(e).c_str());
         }
+        if (relay) {
+            const auto s = relay->stats();
+            network += format(", %u connections, %u requests (%u failed), %.1f MB", s.connections,
+                              s.requests, s.failures, static_cast<double>(s.bytes) / (1 << 20));
+            app::logf("stream: relay: %u connections, %u requests, %u failed, %lu bytes, last failure "
+                      "HTTP %d 0x%08X",
+                      s.connections, s.requests, s.failures, s.bytes, s.last_status,
+                      static_cast<unsigned>(s.last_error));
+        }
         cards_[card].lines = {network};
         if (run.frames > 0 || run.interrupted) {
             report_video(card, run, network);
@@ -484,6 +499,7 @@ void App::run_stream(Card card, const char* file, bool own_reader, int64_t pictu
         }
         failures += std::string(failures.empty() ? "" : " | ") + attempt.name + ": " +
                     (run.error.empty() ? "no picture" : run.error);
+        if (relay) failures += format(", %u requests", relay->stats().requests);
     }
     cards_[card].lines = {"No picture from any address", failures.empty() ? run.error : failures};
     finish(card, Status::Fail);
@@ -525,24 +541,27 @@ void App::run_timing() {
     finish(kTiming, pass ? Status::Pass : Status::Fail);
 }
 
-// Decodes the bundled clip's video with Videodec2 and compares every picture with
-// FFmpeg's. H.264 decoding is exact, so equal checksums prove it is right.
+// Decodes the bundled clip's video with Videodec2, puts the pictures into display
+// order and compares each with FFmpeg's. H.264 decoding is exact, so equal
+// checksums prove it is right.
 void App::run_decode() {
     auto& lines = cards_[kDecode].lines;
     const auto stop = [&](Status status, const std::string& text) {
         lines = {text};
         finish(kDecode, status);
     };
-    std::vector<uint8_t> stream, sums_file;
-    if (!read_file(kStreamPath, stream) || !read_file(kSumsPath, sums_file))
+    std::vector<uint8_t> stream, index;
+    if (!read_file(kStreamPath, stream) || !read_file(kIndexPath, index))
         return stop(Status::Fail, "Cannot read the bundled stream");
-    std::vector<uint32_t> sums;
-    for (size_t at = 0; at < sums_file.size();) {
-        const auto* begin = reinterpret_cast<const char*>(&sums_file[at]);
-        size_t n = 0;
-        while (at + n < sums_file.size() && sums_file[at + n] != '\n') ++n;
-        if (n > 0) sums.push_back(static_cast<uint32_t>(std::strtoul(std::string(begin, n).c_str(), nullptr, 16)));
-        at += n + 1;
+    index.push_back(0);
+    std::vector<uint64_t> times;  // decoding order
+    std::vector<uint32_t> sums;   // display order
+    for (const char* at = reinterpret_cast<const char*>(index.data()); *at;) {
+        char* end = nullptr;
+        times.push_back(std::strtoull(at, &end, 10));
+        sums.push_back(static_cast<uint32_t>(std::strtoul(end, &end, 16)));
+        if (end == at) break;
+        for (at = end; *at == '\n';) ++at;
     }
     const auto units = player::split_access_units(stream.data(), stream.size());
     uint32_t profile = 0, level = 0;
@@ -551,110 +570,102 @@ void App::run_decode() {
         return stop(Status::Fail, "The bundled stream is damaged");
 
     player::Videodec2 decoder;
-    int rc = decoder.open(profile, level, stream);
-    stream = {};
-    uint32_t frames = 0, right = 0, misplaced = 0, damaged = 0, stale = 0;
-    uint64_t decode_us = 0, slowest_us = 0;
+    uint32_t frames = 0, right = 0, damaged = 0;
     std::string layout;
-    bool stopped = false, flushing = false;
-    size_t unit = 0;
-    int first_error = 0;
+    bool stopped = false;
     auto canvas = display_.canvas();
     const player::Rect area{0, 0, canvas.width(), canvas.height() - app::kPlayerBarHeight};
     canvas.rect(0, 0, canvas.width(), canvas.height(), 0);
 
-    while (rc == 0) {
-        pad_.poll();
-        if (pad_.pressed() & ORBIS_PAD_BUTTON_CIRCLE) {
-            stopped = true;
-            break;
-        }
-        player::Videodec2::Frame frame;
-        const uint64_t start = sceKernelGetProcessTime();
-        flushing = unit == units.size();
-        if (flushing) {
-            rc = decoder.flush(frame);
-        } else {
-            rc = decoder.decode(units[unit].offset, units[unit].size, unit * 90000 / 30, frame);
-            ++unit;
-        }
-        const uint64_t took = sceKernelGetProcessTime() - start;
-        decode_us += took;
-        if (took > slowest_us) slowest_us = took;
-        if (rc < 0) {
-            first_error = rc;
-            break;
-        }
-        if (!frame.data) {
-            if (flushing) break;
-            continue;
-        }
-        if (frame.width < kStreamWidth || frame.height < kStreamHeight) {
-            first_error = -1;
-            layout = format("unexpected size %ux%u", frame.width, frame.height);
-            break;
-        }
-
-        // The colour plane follows the coded rows. Whether `height` counts them
-        // all is not documented, so both possibilities are compared.
-        const uint32_t rows[] = {frame.height, (frame.height + 15) & ~15u};
-        uint32_t chroma_row = rows[0];
+    // Called in display order.
+    const auto show = [&](const player::Videodec2::Frame& frame) {
         const uint32_t want = frames < sums.size() ? sums[frames] : 0;
-        uint32_t sum = 0;
-        bool match = false;
-        for (int flushed = 0; flushed < 2 && !match; ++flushed) {
-            if (flushed) flush_cache(frame.data, size_t{frame.pitch} * rows[1] * 3 / 2);
-            for (const uint32_t row : rows) {
-                sum = checksum(frame.data, frame.pitch, row);
-                if (sum != want) continue;
-                match = true;
-                chroma_row = row;
-                stale += flushed;  // memory was right, the CPU's view of it was not
-                break;
-            }
-        }
-        if (match) ++right;
-        else if (std::find(sums.begin(), sums.end(), sum) != sums.end()) ++misplaced;
+        const uint32_t sum = checksum(frame.data, frame.pitch, frame.height);
+        if (sum == want) ++right;
+        else if (frames - right < 5)
+            app::logf("decode: picture %u, time %lu: sum 0x%08X, expected 0x%08X", frames, frame.pts, sum,
+                      want);
         if (frame.damaged) ++damaged;
-        if (frames == 0 || (!match && frames - right <= 3))
-            app::logf("decode: picture %u after unit %lu: %ux%u pitch %u, colour at row %u, sum 0x%08X, "
-                      "expected 0x%08X, %lu us",
-                      frames, unit, frame.width, frame.height, frame.pitch, chroma_row, sum, want, took);
-        layout = format("%ux%u pitch %u", frame.width, frame.height, frame.pitch);
+        if (frames == 0) layout = format("%ux%u pitch %u", frame.width, frame.height, frame.pitch);
         ++frames;
-
-        const player::Nv12Image image{frame.data, frame.data + size_t{frame.pitch} * chroma_row,
+        const player::Nv12Image image{frame.data, frame.data + size_t{frame.pitch} * frame.height,
                                       static_cast<int>(frame.pitch), kStreamWidth, kStreamHeight};
         player::draw_nv12(image, canvas.row(0), canvas.stride(),
                           player::fit(kStreamWidth, kStreamHeight, area.w, area.h));
         app::draw_player_bar(canvas, font_, uint64_t{frames} * 1000 / 30, kClipMs, false,
-                             format("Videodec2, no sound  frame %u  identical to FFmpeg %u  decode %.1f ms",
-                                    frames, right, static_cast<double>(decode_us) / unit / 1000));
+                             format("Videodec2, no sound  frame %u  identical to FFmpeg %u", frames, right));
         display_.present();
-    }
-    const std::string step = decoder.failed_step();
+    };
+
+    // One pass over the stream. Without `visible` it only measures the speed.
+    size_t most_held = 0;
+    const auto pass = [&](bool visible, uint32_t& decoded) {
+        decoded = 0;
+        player::FrameOrder order;
+        std::vector<player::Videodec2::Frame> held(units.size() + 64);
+        size_t announced = 0;
+        for (size_t unit = 0;;) {
+            if (visible) {
+                pad_.poll();
+                if (pad_.pressed() & ORBIS_PAD_BUTTON_CIRCLE) {
+                    stopped = true;
+                    return 0;
+                }
+            }
+            for (; announced < units.size() && announced <= unit + player::FrameOrder::kLookAhead; ++announced)
+                order.announce(times[announced]);
+            const bool flushing = unit == units.size();
+            player::Videodec2::Frame frame;
+            const int rc = flushing ? decoder.flush(frame)
+                                    : decoder.decode(units[unit].offset, units[unit].size, times[unit], frame);
+            if (rc < 0) return rc;
+            if (!flushing) ++unit;
+            if (!frame.data) {
+                if (flushing) return 0;
+                continue;
+            }
+            if (frame.width < kStreamWidth || frame.height < kStreamHeight || decoded >= held.size()) return -1;
+            held[decoded] = frame;
+            order.add(frame.pts, static_cast<int>(decoded++));
+            most_held = std::max(most_held, order.held());
+            for (int id = 0; order.next(id);) {
+                if (visible) show(held[static_cast<size_t>(id)]);
+                decoder.release(held[static_cast<size_t>(id)]);
+            }
+        }
+    };
+
+    uint32_t decoded = 0, fast = 0;
+    int rc = decoder.open(profile, level, stream);
+    if (rc == 0) rc = pass(true, decoded);
+    const uint32_t own_times = decoder.own_timestamps();
     const size_t memory = decoder.memory_bytes();
+    double speed = 0;
+    if (rc == 0 && !stopped) {
+        rc = decoder.open(profile, level, stream);  // closes the first one
+        const uint64_t start = sceKernelGetProcessTime();
+        if (rc == 0) rc = pass(false, fast);
+        speed = fast * 1e6 / static_cast<double>(sceKernelGetProcessTime() - start);
+    }
     decoder.close();
 
-    if (first_error == 0 && rc < 0) first_error = rc;
-    const bool complete = frames == sums.size();
-    if (first_error != 0)
-        lines = {format("%s failed 0x%08X at picture %u", step.empty() ? "Layout" : step.c_str(),
-                        static_cast<unsigned>(first_error), frames)};
+    const bool pass_all = right == sums.size() && frames == right && damaged == 0 && fast == frames;
+    if (rc < 0)
+        lines = {format("%s failed 0x%08X at picture %u", *decoder.failed_step() ? decoder.failed_step() : "Layout",
+                        static_cast<unsigned>(rc), frames)};
     else if (stopped)
         lines = {"Stopped: let it run to the end to finish the test"};
     else
-        lines = {right == sums.size() ? "Every picture is identical to FFmpeg's"
-                                      : "Decoding runs, but pictures are missing or differ"};
-    lines.push_back(format("%u/%lu pictures, %u identical, %u out of order, %u marked damaged, %u stale in cache",
-                           frames, sums.size(), right, misplaced, damaged, stale));
-    lines.push_back(format("%s, decode %.1f ms on average, slowest %.1f ms, memory %lu MB", layout.c_str(),
-                           unit ? static_cast<double>(decode_us) / static_cast<double>(unit) / 1000 : 0.0,
-                           static_cast<double>(slowest_us) / 1000, memory >> 20));
-    finish(kDecode, first_error != 0                                       ? Status::Fail
-                    : stopped                                              ? Status::Incomplete
-                    : complete && right == sums.size() && damaged == 0     ? Status::Pass
-                                                                           : Status::Fail);
+        lines = {pass_all ? "Every picture is identical to FFmpeg's and in the right order"
+                          : "Decoding runs, but pictures are missing, differ or are out of order"};
+    lines.push_back(format("%u/%lu pictures, %u identical, %u marked damaged, %u timestamps from the decoder",
+                           frames, sums.size(), right, damaged, own_times));
+    lines.push_back(format("%s, full speed %.0f pictures/s, at most %lu held to sort, memory %lu MB",
+                           layout.c_str(), speed, most_held, memory >> 20));
+    finish(kDecode, rc < 0     ? Status::Fail
+                    : stopped  ? Status::Incomplete
+                    : pass_all ? Status::Pass
+                               : Status::Fail);
 }
 
 void App::run_selected() {
@@ -663,10 +674,10 @@ void App::run_selected() {
     draw();
     switch (card) {
         case kTiming: run_timing(); break;
-        case kReader: run_stream(card, "clip.mp4", true, kMp4PictureDelayUs); break;
+        case kReader: run_stream(card, "clip.mp4", kMp4PictureDelayUs); break;
         case kDecode: run_decode(); break;
-        case kDirect: run_stream(card, "clip.mp4", false, kMp4PictureDelayUs); break;
-        case kHls: run_stream(card, "hls/clip.m3u8", false, kHlsPictureDelayUs); break;
+        case kHls: run_stream(card, "hls/clip.m3u8", kHlsPictureDelayUs); break;
+        case kRelayMp4: run_stream(card, "clip.mp4", kMp4PictureDelayUs); break;
         case kHttps: run_http(card, kCinemetaUrl); break;
         case kApi: run_http(card, kApiUrl); break;
         case kTls: run_tls(); break;
