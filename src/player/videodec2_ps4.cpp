@@ -64,13 +64,14 @@ struct Output {
     uint64_t bytes;
     uint32_t format, pitch_bytes;
 };
-struct PictureInfo {  // of an H.264 picture; only the start is of interest
+struct PictureInfo {  // only the start is of interest; HEVC pictures have a longer one
     uint64_t size;
     bool valid;
     uint64_t pts, dts, attached;
-    uint8_t rest[0x50];
+    uint8_t rest[0x90];
 };
-static_assert(sizeof(PictureInfo) == 0x78);
+constexpr uint64_t kAvcInfoBytes = 0x78, kHevcInfoBytes = 0xB8;
+static_assert(sizeof(PictureInfo) == kHevcInfoBytes);
 static_assert(sizeof(ComputeMemory) == 0x18 && sizeof(ComputeConfig) == 0x10);
 static_assert(sizeof(DecoderConfig) == 0x48 && sizeof(DecoderMemory) == 0x48);
 static_assert(sizeof(Input) == 0x30 && sizeof(Buffer) == 0x20 && sizeof(Output) == 0x38);
@@ -94,6 +95,7 @@ struct Api {
     int32_t (*decode)(void*, const Input*, Buffer*, Output*);
     int32_t (*flush)(void*, Buffer*, Output*);
     int32_t (*picture_info)(const Output*, PictureInfo*, PictureInfo*);
+    int32_t (*hevc_info)(const Output*, PictureInfo*, PictureInfo*);  // optional
 } g_api;
 bool g_loaded = false;
 
@@ -134,6 +136,7 @@ int Videodec2::load() {
         (rc = find(module, "sceVideodec2Flush", g_api.flush)) < 0 ||
         (rc = find(module, "sceVideodec2GetAvcPictureInfo", g_api.picture_info)) < 0)
         return fail("Videodec2 functions", rc);
+    if (find(module, "sceVideodec2GetHevcPictureInfo", g_api.hevc_info) < 0) g_api.hevc_info = nullptr;
     g_loaded = true;
     return 0;
 }
@@ -173,6 +176,7 @@ int Videodec2::open(VideoCodec codec, uint32_t profile, uint32_t level) {
     if (rc < 0) return rc;
 
     codec_ = codec;
+    deep_ = codec == VideoCodec::Hevc && profile == 2;
     input_at_ = 0;
     rc = allocate(kInputBytes, kWriteBackOnion, input_);
     if (rc < 0) return fail("memory for the input", rc);
@@ -269,31 +273,39 @@ int Videodec2::run(const void* input, Frame& frame) {
     frame.height = output.height;
     frame.pitch = output.pitch_bytes ? output.pitch_bytes : output.pitch;
     frame.damaged = output.error;
+    frame.deep = deep_;
     const size_t end = static_cast<size_t>(data - base) - static_cast<size_t>(shown) * buffer_stride_ +
                        size_t{frame.pitch} * frame.height * 3 / 2;
-    if (frame.width == 0 || frame.height == 0 || frame.pitch < frame.width || end > buffer_stride_) {
+    if (frame.width == 0 || frame.height == 0 || frame.pitch < frame.width * (deep_ ? 2 : 1) || end > buffer_stride_) {
         app::log_hex("videodec2: output", &output, sizeof output);
         return fail("unexpected frame layout", 0);
     }
 
-    if (!inputs_.empty()) {
+    // The decoder hands the timestamp back. It is trusted only when it is one we gave.
+    PictureInfo info = {};
+    int info_rc = -1;
+    if (codec_ == VideoCodec::H264) {
+        info.size = kAvcInfoBytes;
+        info_rc = g_api.picture_info(&output, &info, nullptr);
+    } else if (g_api.hevc_info) {
+        info.size = kHevcInfoBytes;
+        info_rc = g_api.hevc_info(&output, &info, nullptr);
+    }
+    const auto own = info_rc >= 0 ? std::find(inputs_.begin(), inputs_.end(), info.pts) : inputs_.end();
+    if (!info_logged_ && (own != inputs_.begin() || inputs_.empty())) {
+        info_logged_ = true;
+        app::logf("videodec2: picture info 0x%08X valid %d, timestamp %lu, expected %lu", static_cast<unsigned>(info_rc),
+                  info.valid, info.pts, inputs_.empty() ? 0 : inputs_.front());
+        app::logf("videodec2: output format %u, %ux%u, pitch %u or %u bytes", output.format, output.width,
+                  output.height, output.pitch, output.pitch_bytes);
+    }
+    if (own != inputs_.end()) {
+        frame.pts = info.pts;
+        inputs_.erase(inputs_.begin(), own + 1);  // those before it gave no picture
+        ++own_timestamps_;
+    } else if (!inputs_.empty()) {
         frame.pts = inputs_.front();
         inputs_.pop_front();
-    }
-    PictureInfo info = {};
-    info.size = sizeof info;
-    // HEVC has a structure of its own.
-    const int info_rc = codec_ == VideoCodec::H264 ? g_api.picture_info(&output, &info, nullptr) : -1;
-    if (info_rc >= 0 && info.valid) {
-        if (info.pts != frame.pts && !info_logged_)
-            app::logf("videodec2: timestamp %lu from the decoder, %lu expected", info.pts, frame.pts);
-        info_logged_ |= info.pts != frame.pts;
-        frame.pts = info.pts;
-        ++own_timestamps_;
-    } else if (!info_logged_) {
-        info_logged_ = true;
-        app::logf("videodec2: no picture info, 0x%08X valid %d", static_cast<unsigned>(info_rc),
-                  info.valid);
     }
     return 0;
 }

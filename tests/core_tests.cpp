@@ -15,9 +15,11 @@
 #include "player/frame_order.h"
 #include "player/h264.h"
 #include "player/run_check.h"
+#include "player/subtitles.h"
 #include "player/yuv.h"
 #include "stremio/addons/manifest.h"
 #include "ui/canvas.h"
+#include "ui/utf8.h"
 
 #define CHECK(condition)                                                        \
     do {                                                                        \
@@ -103,6 +105,90 @@ void test_scaling() {
                 const bool in = i >= r.x && i < r.x + r.w && j >= r.y && j < r.y + r.h;
                 CHECK(out[static_cast<size_t>(j) * 400 + i] == (in ? 0xFFFFFFFFu : 1u));
             }
+    }
+}
+
+// 10-bit samples: against the exact formula, and equal to 8 bits for the same colours.
+void test_deep_colours() {
+    std::mt19937 rng(5);
+    for (int round = 0; round < 200; ++round) {
+        uint16_t y[64], uv[64];
+        uint8_t y8[64], uv8[64];
+        uint32_t a[64], b[64], c[64];
+        const bool same = round % 4 == 0, hd = round & 1;
+        for (int i = 0; i < 64; ++i) {
+            y8[i] = rng(), uv8[i] = rng();
+            y[i] = same ? y8[i] * 4 : rng() % 1024;
+            uv[i] = same ? uv8[i] * 4 : rng() % 1024;
+        }
+        const int width = 1 + static_cast<int>(rng() % 64);
+        player::nv12_row(y, uv, a, width, hd);
+        player::nv12_row_scalar(y, uv, b, width, hd);
+        CHECK(std::memcmp(a, b, static_cast<size_t>(width) * 4) == 0);
+        if (same) {
+            player::nv12_row(y8, uv8, c, width, hd);
+            CHECK(std::memcmp(a, c, static_cast<size_t>(width) * 4) == 0);
+        }
+        const double kr = hd ? 0.2126 : 0.299;
+        for (int x = 0; x < width; ++x) {
+            const double red = (y[x] - 64) / 876.0 + 2 * (1 - kr) * (uv[x | 1] - 512) / 896.0;
+            const double want = std::fmin(255, std::fmax(0, red * 255));
+            CHECK(std::fabs(want - ((a[x] >> 16) & 0xFF)) <= 1.0);
+        }
+    }
+}
+
+// Several threads draw one picture in parts: together they must give the same.
+void test_drawing_in_parts() {
+    std::mt19937 rng(6);
+    for (const bool deep : {false, true})
+        for (const auto& [sw, sh] : {std::pair{640, 360}, {320, 181}, {64, 48}}) {
+            const int pitch = (sw + 1) / 2 * 2 * (deep ? 2 : 1);
+            std::vector<uint8_t> y(static_cast<size_t>(pitch) * sh), uv(static_cast<size_t>(pitch) * ((sh + 1) / 2));
+            for (auto* plane : {&y, &uv})
+                for (size_t i = 0; i < plane->size(); ++i) (*plane)[i] = deep && i % 2 ? rng() % 4 : rng();
+            const player::Nv12Image image{y.data(), uv.data(), pitch, sw, sh, deep};
+            const player::Rect r{3, 5, 640, 350};
+            std::vector<uint32_t> whole(650 * 360), parts(650 * 360);
+            player::draw_nv12(image, whole.data(), 650, r);
+            for (int i = 0; i < 4; ++i) player::draw_nv12(image, parts.data(), 650, r, r.h * i / 4, r.h * (i + 1) / 4);
+            CHECK(whole == parts);
+        }
+}
+
+void test_subtitles() {
+    using player::parse_subtitles;
+    const auto srt = parse_subtitles("\xEF\xBB\xBF" "1\r\n00:00:01,500 --> 00:00:03,000 X1:1\r\n<i>One</i>\r\n{\\an8}two\r\n\r\n"
+                                     "2\r\n01:00:00,000 --> 01:00:01,000\r\na < b & c\r\n");
+    CHECK(srt.size() == 2 && srt[0].start_us == 1500000 && srt[0].end_us == 3000000 && srt[0].text == "One\ntwo");
+    CHECK(srt[1].start_us == 3600000000LL && srt[1].text == "a < b & c");
+    const auto vtt = parse_subtitles("WEBVTT\n\nNOTE nothing\n\nname\n00:02.250 --> 00:04.000 align:start\n<v Bob>Hi &amp; bye\n\n"
+                                     "00:01.000 --> 00:02.500\nearlier\n");
+    CHECK(vtt.size() == 2 && vtt[0].text == "earlier" && vtt[1].text == "Hi & bye");
+    CHECK(player::text_at(vtt, 2300000) == "earlier\nHi & bye" && player::text_at(vtt, 2500000) == "Hi & bye");
+    CHECK(player::text_at(vtt, 0).empty() && player::text_at(vtt, 4000000).empty());
+    // Windows-1252, and entries that make no sense.
+    CHECK(parse_subtitles("1\n00:00:01,000 --> 00:00:02,000\n\xE9t\xE9 \x9C\n")[0].text == "\u00e9t\u00e9 \u0153");
+    CHECK(parse_subtitles("1\n00:00:03,000 --> 00:00:02,000\nx\n\n2\n --> \ny\n\n--> 00:00\n").empty());
+    CHECK(parse_subtitles("").empty() && parse_subtitles("\n\n\r").empty());
+    CHECK(player::ass_text("5,0,Default,,0,0,0,,{\\i1\\nx}Hello, you\\Nthere{\\i0}") == "Hello, you\nthere");
+    CHECK(player::ass_text("5,0,Default").empty() && player::ass_text("5,0,D,,0,0,0,,{\\p1}m 0 0 l 1 1").empty());
+    std::mt19937 rng(7);
+    const std::string pieces = "0123:,.->\n\r <{\\}&;a\xC3\xA9";
+    for (int round = 0; round < 3000; ++round) {
+        std::string junk = "00:00:01,000 --> 00:00:02,000\n";
+        for (unsigned n = rng() % 60; n > 0; --n) junk += pieces[rng() % pieces.size()];
+        parse_subtitles(junk);
+        player::ass_text(junk);
+    }
+}
+
+void test_utf8() {
+    for (const uint32_t c : {0x24u, 0xE9u, 0x20ACu, 0x1F600u}) {
+        std::string s;
+        ui::append_utf8(s, c);
+        size_t at = 0;
+        CHECK(ui::next_codepoint(s, at) == c && at == s.size());
     }
 }
 
@@ -349,6 +435,22 @@ void test_screens(const char* preview_dir) {
     app::draw_player_bar(c, font, 65000, 130000, true, "1920x1080  frame 42  audio 40");
     if (preview_dir) write_ppm(std::string(preview_dir) + "/player.ppm", c);
     app::draw_player_bar(c, font, 5, 0, false, "");  // unknown duration
+
+    // Subtitles stay inside the picture, however long they are.
+    for (const std::string& text : {std::string("First line\nDeuxi\u00e8me ligne : \u00e9 \u00e0"), std::string(3000, 'w'),
+                                    std::string("many words ") + std::string(900, 'i'), std::string("\n\n"), std::string()}) {
+        std::fill(pixels.begin(), pixels.end(), 0xFF336699u);
+        app::draw_subtitle(c, font, text, 240, 100, 1440, 800);
+        bool drawn = false;
+        for (int y = 0; y < c.height(); ++y)
+            for (int x = 0; x < c.width(); ++x) {
+                const bool changed = c.row(y)[x] != 0xFF336699u;
+                CHECK(!changed || (x >= 230 && x < 1690 && y >= 100 && y < 900));
+                drawn |= changed;
+            }
+        CHECK(drawn == (text.find_first_not_of('\n') != std::string::npos));
+        if (preview_dir && text[0] == 'F') write_ppm(std::string(preview_dir) + "/subtitle.ppm", c);
+    }
 }
 
 }  // namespace
@@ -357,6 +459,10 @@ int main(int argc, char** argv) {
     test_manifest();
     test_yuv();
     test_scaling();
+    test_deep_colours();
+    test_drawing_in_parts();
+    test_subtitles();
+    test_utf8();
     test_http_errors();
     test_run_check();
     test_block_cache();

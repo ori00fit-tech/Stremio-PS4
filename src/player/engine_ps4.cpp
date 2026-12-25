@@ -24,6 +24,7 @@ constexpr int64_t kTimeSlackUs = 20 * 1000;          // rounding in container ti
 constexpr int64_t kTimeJumpUs = 10 * 1000 * 1000;    // the file's clock was reset
 // The decoder takes unsigned times, and sound may begin before the pictures.
 constexpr int64_t kPtsOffset = 1000 * 1000;
+constexpr size_t kMaxCues = 200;
 constexpr int kMaxBadPictures = 30;                  // in a row
 constexpr size_t kReaderStack = 1024 * 1024;
 constexpr int kAudioUser = 0xFF;  // system user
@@ -72,6 +73,9 @@ bool Engine::open(const Source& source) {
     clock_start_us_ = seek_target_us_ = 0;
     stalls_ = logged_stalls_ = 0;
     serial_ = 0;
+    audio_choice_ = subtitle_choice_ = want_audio_ = want_subtitles_ = -1;
+    has_sound_ = false;
+    cues_.clear();
     audio_blocks_ = audio_errors_ = 0;
     audio_error_ = 0;
     stop_ = false;
@@ -138,7 +142,8 @@ void Engine::reader_loop() {
         read_failed_ = end_ = true;
     };
     if (!demuxer_.open(*io_, address_)) return give_up(demuxer_.error());
-    const bool has_audio = demuxer_.info().has_audio;
+    bool has_audio = demuxer_.info().has_audio;
+    int audio = demuxer_.info().audio_track, subtitles = -1;
     {
         Lock lock(*this);
         opened_ = true;
@@ -146,8 +151,9 @@ void Engine::reader_loop() {
     uint32_t serial = 0;
     VideoPacket packet;
     AudioChunk chunk;
+    Cue cue;
     while (!stop_) {
-        bool seek = false, wait;
+        bool seek = false, select = false, wait;
         int64_t target = 0;
         {
             Lock lock(*this);
@@ -155,18 +161,27 @@ void Engine::reader_loop() {
                 serial = serial_;
                 target = seek_target_us_;
                 seek = true;
+                select = audio != want_audio_ || subtitles != want_subtitles_;
+                audio = want_audio_;
+                subtitles = want_subtitles_;
             }
             const int64_t video_us = packets_.empty() ? 0 : packets_.back().time_us - packets_.front().time_us;
             full_ = packet_bytes_ > kMaxPacketBytes ||
                     (video_us > kBufferUs && (!has_audio || samples_us(sound_count_) > kBufferUs));
             wait = !seek && (end_ || full_);
         }
+        if (select) {
+            demuxer_.select(audio, subtitles);
+            has_audio = demuxer_.info().has_audio;
+            Lock lock(*this);
+            has_sound_ = has_audio;
+        }
         if (seek && !demuxer_.seek(target)) return give_up(demuxer_.error());
         if (wait) {
             sceKernelUsleep(5000);
             continue;
         }
-        switch (demuxer_.read(packet, chunk)) {
+        switch (demuxer_.read(packet, chunk, cue)) {
             case Demuxer::Read::Video: {
                 Lock lock(*this);
                 if (serial != serial_) break;
@@ -175,6 +190,13 @@ void Engine::reader_loop() {
                 break;
             }
             case Demuxer::Read::Audio: queue_audio(chunk, serial); break;
+            case Demuxer::Read::Subtitle: {
+                Lock lock(*this);
+                if (serial != serial_) break;
+                if (cues_.size() >= kMaxCues) cues_.erase(cues_.begin());
+                cues_.push_back(std::move(cue));
+                break;
+            }
             case Demuxer::Read::Nothing: break;
             case Demuxer::Read::End: {
                 Lock lock(*this);
@@ -272,7 +294,7 @@ void Engine::audio_loop() {
                     sound_time_us_ += samples_us(n);
                     serial = serial_;
                     play = true;
-                } else if (!end_) {
+                } else if (!end_ && has_sound_) {
                     stalled_ = true;
                     clock_start_us_ = 0;
                     ++stalls_;
@@ -313,9 +335,9 @@ bool Engine::start_playing() {
               info_.codec == VideoCodec::H264 ? "H.264" : "HEVC", info_.width, info_.height, info_.profile,
               info_.level, info_.has_audio ? info_.audio_codec.c_str() : "none", info_.channels,
               info_.sample_rate, (sceKernelGetProcessTime() - opened_at_) / 1000);
-    // From High 10 and Main 10 on, the decoder would return 16-bit samples.
-    if (info_.codec == VideoCodec::Hevc ? info_.profile > 1 : info_.profile >= 110)
-        return fail("10-bit video is not supported yet");
+    // HEVC Main 10 is fine; the H.264 kind is beyond the console's decoder.
+    if (info_.codec == VideoCodec::Hevc ? info_.profile > 2 : info_.profile >= 110)
+        return fail("this kind of 10-bit or 4:4:4 video is not supported by the console");
     if (info_.width > Videodec2::kMaxWidth || info_.height > Videodec2::kMaxHeight)
         return fail("pictures larger than 1920x1088 are not supported");
     if (info_.has_audio) {
@@ -323,6 +345,19 @@ bool Engine::start_playing() {
             return fail("cannot start the sound thread");
         audio_running_ = true;
     }
+    audio_choice_ = info_.audio_track;
+    {
+        Lock lock(*this);
+        want_audio_ = audio_choice_;
+        has_sound_ = info_.has_audio;
+    }
+    for (const Track& t : info_.audio)
+        app::logf("engine: sound track '%s' '%s' %s %u ch%s", t.language.c_str(), t.title.c_str(), t.codec.c_str(),
+                  t.channels, t.supported ? "" : ", not supported");
+    for (const Track& t : info_.subtitles)
+        app::logf("engine: subtitles '%s' '%s' %s%s", t.language.c_str(), t.title.c_str(), t.codec.c_str(),
+                  t.supported ? "" : ", not supported");
+    if (info_.hdr) app::logf("engine: HDR picture, shown without tone mapping");
     stats_.width = info_.width;
     stats_.height = info_.height;
     stats_.channels = info_.channels;
@@ -421,7 +456,7 @@ void Engine::manage_stall(int64_t now) {
     if (stalled_) {
         const int64_t video_us = packets_.empty() ? 0 : packets_.back().time_us - packets_.front().time_us;
         const bool enough = end_ || full_ ||
-                            (video_us >= kStartUs && (!info_.has_audio || samples_us(sound_count_) >= kStartUs));
+                            (video_us >= kStartUs && (!has_sound_ || samples_us(sound_count_) >= kStartUs));
         if (!enough || !(pictures || full_)) return;
         stalled_ = false;
     } else if (!pictures && !end_ && !full_ && clock_start_us_ != 0 &&
@@ -432,7 +467,7 @@ void Engine::manage_stall(int64_t now) {
         return;
     }
     // Without sound, or once it has ended, time simply passes.
-    if (clock_start_us_ == 0 && (!info_.has_audio || (end_ && sound_count_ == 0)))
+    if (clock_start_us_ == 0 && (!has_sound_ || (end_ && sound_count_ == 0)))
         clock_start_us_ = now - position_us_;
 }
 
@@ -453,6 +488,7 @@ bool Engine::show(Nv12Image& image) {
     image.pitch = static_cast<int>(frame.pitch);
     image.width = static_cast<int>(info_.width & ~1u);
     image.height = static_cast<int>(info_.height & ~1u);
+    image.deep = frame.deep;
     image.y = frame.data;
     image.uv = frame.data + size_t{frame.pitch} * frame.height;
     return true;
@@ -524,9 +560,30 @@ void Engine::seek(uint64_t ms) {
     packet_bytes_ = 0;
     sound_at_ = sound_count_ = 0;
     sound_started_ = end_ = full_ = false;
+    cues_.clear();
     stalled_ = true;
     stalled_at_us_ = 0;
     clock_start_us_ = 0;
+}
+
+void Engine::select_tracks(int audio, int subtitles) {
+    if (state_ != State::Playing || (audio == audio_choice_ && subtitles == subtitle_choice_)) return;
+    app::logf("engine: sound track %d, subtitles %d", audio, subtitles);
+    audio_choice_ = audio;
+    subtitle_choice_ = subtitles;
+    {
+        Lock lock(*this);
+        want_audio_ = audio;
+        want_subtitles_ = subtitles;
+    }
+    // What is queued belongs to the old choice: read it again from here.
+    seek(position_ms());
+}
+
+std::string Engine::subtitle() const {
+    if (subtitle_choice_ < 0) return text_at(file_cues_, position_us_);
+    Lock lock(*this);
+    return text_at(cues_, position_us_);
 }
 
 VideoPlayer::Stats Engine::stats() const {
@@ -541,7 +598,7 @@ VideoPlayer::Stats Engine::stats() const {
 
 bool Engine::sync_offset(int64_t& us) const {
     Lock lock(*this);
-    if (clock_start_us_ == 0 || !info_.has_audio) return false;
+    if (clock_start_us_ == 0 || !has_sound_) return false;
     us = now_us() - position_us_ - clock_start_us_;
     return true;
 }

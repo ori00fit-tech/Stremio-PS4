@@ -67,7 +67,8 @@ void test_clip(FileIo& io, const std::string& name, bool hevc = false) {
         samples = 0;
         player::VideoPacket packet;
         player::AudioChunk chunk;
-        for (Read r; (r = demuxer.read(packet, chunk)) != Read::End;) {
+        player::Cue cue;
+        for (Read r; (r = demuxer.read(packet, chunk, cue)) != Read::End;) {
             if (r == Read::Error) {
                 check(false, name + ": " + demuxer.error());
                 break;
@@ -98,6 +99,56 @@ void test_clip(FileIo& io, const std::string& name, bool hevc = false) {
     check(demuxer.seek(12500000), name + ": seek");
     check(read_all(first, beep, samples) == 240 && std::llabs(first - 12000000) < 50000, name + ": keyframe before 12.5 s");
 }
+
+// Two sound tracks of different pitch and two subtitle tracks, see make-tracks-clip.sh.
+void test_tracks(FileIo& io) {
+    using Read = player::Demuxer::Read;
+    player::Demuxer demuxer;
+    check(demuxer.open(io, "https://test/tracks.mkv"), "tracks: " + demuxer.error());
+    const auto& info = demuxer.info();
+    check(info.codec == player::VideoCodec::Hevc && info.profile == 2 && !info.hdr, "tracks: 10 bits");
+    check(info.audio.size() == 2 && info.subtitles.size() == 2 && info.audio_track == 0, "tracks: number");
+    if (info.audio.size() != 2 || info.subtitles.size() != 2) return;
+    check(info.audio[1].language == "fra" && info.audio[1].title == "Low beeps" && info.audio[1].channels == 2 &&
+              info.audio[1].supported && info.subtitles[0].language == "eng" && info.subtitles[1].supported,
+          "tracks: description");
+
+    // Swings through zero during one beep of 0.1 s, and the subtitles.
+    const auto run = [&](int audio, int subtitles, int64_t from, std::vector<player::Cue>& cues) {
+        check(demuxer.select(audio, subtitles) && demuxer.seek(from), "tracks: select");
+        player::VideoPacket packet;
+        player::AudioChunk chunk;
+        player::Cue cue;
+        cues.clear();
+        int swings = 0, sign = 0;
+        for (Read r; (r = demuxer.read(packet, chunk, cue)) != Read::End && r != Read::Error;) {
+            if (r == Read::Subtitle) cues.push_back(cue);
+            if (r != Read::Audio) continue;
+            for (size_t i = 0; i < chunk.samples.size(); i += 2) {
+                const int64_t at = chunk.time_us + static_cast<int64_t>(i / 2) * 1000000 / 48000;
+                const int now = chunk.samples[i] > 2000 ? 1 : chunk.samples[i] < -2000 ? -1 : 0;
+                if (at < 12900000 || at > 13200000 || now == 0 || now == sign) continue;
+                sign = now;
+                ++swings;
+            }
+        }
+        return swings;
+    };
+    std::vector<player::Cue> cues;
+    const int high = run(0, -1, 0, cues);
+    check(high > 165 && high < 190 && cues.empty(), "tracks: first sound, " + std::to_string(high));
+    const int low = run(1, 1, 0, cues);
+    check(low > 60 && low < 75, "tracks: second sound, " + std::to_string(low));
+    check(cues.size() == 10 && std::llabs(cues[7].start_us - 14000000) < 25000 &&
+              cues[7].end_us - cues[7].start_us == 1500000 &&
+              cues[7].text == "Sous-titre fran\u00e7ais num\u00e9ro 7\nDeuxi\u00e8me ligne : \u00e9 \u00e0 \u00e7 \u0153",
+          "tracks: second subtitles");
+    run(0, 0, 8900000, cues);
+    check(cues.size() == 6 && cues[0].text == "English subtitle number 4", "tracks: subtitles after a jump");
+    check(run(-1, -1, 0, cues) == 0 && !info.has_audio && cues.empty(), "tracks: none");
+    const int again = run(0, 0, 0, cues);
+    check(again == high && info.has_audio && cues.size() == 10, "tracks: back to the first");
+}
 }  // namespace
 
 int main(int, char** argv) {
@@ -105,6 +156,8 @@ int main(int, char** argv) {
     io.folder = argv[1];
     for (const char* name : {"clip.mp4", "hls/clip.m3u8", "clip.mkv"}) test_clip(io, name);
     test_clip(io, "hevc.mkv", true);
+    io.folder = argv[2];
+    test_tracks(io);
     player::Demuxer missing;
     check(!missing.open(io, "https://test/none.mp4") && !missing.error().empty(), "missing file");
     std::puts(g_failures ? "demuxer tests FAILED" : "demuxer tests passed");

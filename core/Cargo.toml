@@ -1,0 +1,21 @@
+# Stremio's own library (MIT) for the PS4. An experiment: the console has yet to show
+# that Rust code runs there. See docs/M0.4.md.
+[package]
+name = "stremio-ps4-core"
+version = "0.4.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "stremio_ps4_core"
+crate-type = ["staticlib"]
+
+[dependencies]
+serde_json = "1"
+stremio-core = { git = "https://github.com/Stremio/stremio-core", rev = "e0b1862fd4b5a1f5714dba4d824ead0f580e9372" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

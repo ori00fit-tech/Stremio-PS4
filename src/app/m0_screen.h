@@ -25,6 +25,10 @@ struct Hint {
 void draw_home(ui::Canvas& canvas, const ui::Font& font, const std::vector<TestCard>& cards,
                int selected, const std::string& log_path, const std::string& note);
 
+// Draws lines of text at the bottom of `area`, wrapped to its width.
+void draw_subtitle(ui::Canvas& canvas, const ui::Font& font, const std::string& text, int x, int y, int width,
+                   int height);
+
 constexpr int kPlayerBarHeight = 120;
 void draw_player_bar(ui::Canvas& canvas, const ui::Font& font, uint64_t position_ms,
                      uint64_t duration_ms, bool paused, const std::string& stats);

@@ -9,25 +9,10 @@
 #pragma GCC diagnostic ignored "-Wunused-function"
 #include "stb/stb_truetype.h"
 #pragma GCC diagnostic pop
+#include "ui/utf8.h"
 
 namespace ui {
 namespace {
-
-// Decodes one code point and advances `i`. Malformed input yields U+FFFD.
-uint32_t next_codepoint(const std::string& s, size_t& i) {
-    const auto byte = [&](size_t k) { return static_cast<uint8_t>(s[k]); };
-    const uint8_t lead = byte(i++);
-    if (lead < 0x80) return lead;
-    int extra = lead >= 0xF0 && lead < 0xF8 ? 3 : lead >= 0xE0 && lead < 0xF0 ? 2
-              : lead >= 0xC2 && lead < 0xE0 ? 1 : 0;
-    if (extra == 0) return 0xFFFD;
-    uint32_t cp = lead & (0x3F >> extra);
-    for (; extra > 0; --extra) {
-        if (i >= s.size() || (byte(i) & 0xC0) != 0x80) return 0xFFFD;
-        cp = (cp << 6) | (byte(i++) & 0x3F);
-    }
-    return cp;
-}
 
 uint32_t blend(uint32_t dst, uint32_t src, uint32_t alpha) {
     const uint32_t inv = 255 - alpha;

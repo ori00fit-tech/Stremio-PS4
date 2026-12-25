@@ -10,6 +10,7 @@
 M0.2 (الشبكة وVideodec2): أُجيب عن أسئلتها على الجهاز. HLS عبر AvPlayer غير ممكن: [docs/M0.2.md](docs/M0.2.md).
 
 M0.3 (محركنا الخاص: MP4 وHLS وMKV): قياسات 0.3.2 ناجحة على الجهاز عدا توقف قصير في HEVC من الشبكة، و0.3.3 تعالجه وتنتظر الجهاز. [docs/M0.3.md](docs/M0.3.md).
+M0.4 (‏10 بت، المسارات، الترجمة، لوحة المفاتيح، stremio-core): تنتظر الجهاز. [docs/M0.4.md](docs/M0.4.md).
 مقارنة مشاريع PS4 المفتوحة: [docs/PS4-HOMEBREW-RESEARCH-01.md](docs/PS4-HOMEBREW-RESEARCH-01.md).
 
 ## البناء (Linux)
@@ -18,6 +19,7 @@ M0.3 (محركنا الخاص: MP4 وHLS وMKV): قياسات 0.3.2 ناجحة �
 
 ```bash
 scripts/setup-toolchain.sh        # مرة واحدة، يثبّت الأدوات في .toolchain/
+rustup target add x86_64-unknown-linux-musl   # مرة واحدة
 scripts/build-ffmpeg.sh ps4 .toolchain/ffmpeg .toolchain   # مرة واحدة، نحو دقيقة
 cmake -S . -B build-ps4 -DCMAKE_TOOLCHAIN_FILE=toolchain/ps4-openorbis.cmake
 cmake --build build-ps4           # الناتج: build-ps4/Stremio-PS4.pkg
@@ -51,6 +53,6 @@ cmake -S . -B build-host && cmake --build build-host && ctest --test-dir build-h
 
 FFmpeg 7.1.1 (LGPL 2.1+، بلا أجزاء GPL، يُنزَّل عند البناء؛ تعديلنا الوحيد في `third_party/ffmpeg`
 والرخصة داخل الحزمة)، nlohmann/json (MIT)، stb_truetype (public domain)، خط Gontserrat (OFL)،
-وOpenOrbis PS4 Toolchain (GPL-3.0، يُنزَّل عند البناء ولا يُحفظ في المستودع).
+وstremio-core (MIT)، وOpenOrbis PS4 Toolchain (GPL-3.0، يُنزَّل عند البناء ولا يُحفظ في المستودع).
 
 ملاحظات الجدولة والخيوط على PS4 استفدناها من [ps4-kit](https://github.com/iHaiDeeZ/ps4-kit) (MIT)، دون نسخ كود منه.

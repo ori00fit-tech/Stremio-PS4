@@ -7,11 +7,21 @@
 #include <string>
 #include <vector>
 
+#include "player/subtitles.h"
 #include "player/video_player.h"
 
 namespace player {
 
 enum class VideoCodec { H264, Hevc };
+
+// A sound or subtitle track to choose from.
+struct Track {
+    int stream = -1;         // of the container
+    std::string language;    // as the file gives it, "" when it does not
+    std::string title, codec;
+    uint32_t channels = 0;
+    bool supported = false;
+};
 
 struct MediaInfo {
     uint64_t duration_us = 0;  // 0 when unknown
@@ -21,6 +31,9 @@ struct MediaInfo {
     bool has_audio = false;
     uint32_t channels = 0, sample_rate = 0;  // of the original sound
     std::string format, audio_codec;
+    std::vector<Track> audio, subtitles;
+    int audio_track = -1;  // in `audio`, at the start
+    bool hdr = false;
 };
 
 // One compressed picture: Annex B, starting with an access unit delimiter.
@@ -38,7 +51,7 @@ struct AudioChunk {
 
 class Demuxer {
 public:
-    enum class Read { Video, Audio, Nothing, End, Error };
+    enum class Read { Video, Audio, Subtitle, Nothing, End, Error };
 
     Demuxer();
     ~Demuxer();
@@ -48,9 +61,12 @@ public:
     bool open(MediaIo& io, const std::string& address);
     const MediaInfo& info() const;
     // Times start at zero, whatever the file's own clock does. Nothing: call again.
-    Read read(VideoPacket& video, AudioChunk& audio);
+    Read read(VideoPacket& video, AudioChunk& audio, Cue& cue);
     // Continues at the last picture at or before `time_us` that needs no other.
     bool seek(int64_t time_us);
+    // Changes the tracks, as numbers in MediaInfo; -1: none. Follow with seek().
+    // On failure there is no sound.
+    bool select(int audio, int subtitles);
     const std::string& error() const;
     uint32_t damaged_audio_packets() const;
 

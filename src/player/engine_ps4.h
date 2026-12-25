@@ -41,6 +41,16 @@ public:
 
     const MediaInfo& info() const { return info_; }
 
+    // Numbers in info().audio and info().subtitles; -1: none. Playback goes on at the
+    // same place after a moment.
+    void select_tracks(int audio, int subtitles);
+    int audio_track() const { return audio_choice_; }
+    int subtitle_track() const { return subtitle_choice_; }
+    // Subtitles from a separate file, shown while no track of the file is chosen.
+    void set_subtitles(std::vector<Cue> cues) { file_cues_ = std::move(cues); }
+    // What belongs under the picture on screen now, "" for nothing.
+    std::string subtitle() const;
+
 private:
     struct Lock;
     using Frame = Videodec2::Frame;
@@ -72,6 +82,8 @@ private:
     uint32_t logged_stalls_ = 0;
     int64_t stalled_at_us_ = 0;  // a stall that is in the log, 0: none
     uint64_t opened_at_ = 0, open_timeout_us_ = 0;
+    int audio_choice_ = -1, subtitle_choice_ = -1;
+    std::vector<Cue> file_cues_;
     int64_t position_us_ = 0;
     FrameOrder order_;
     size_t announced_ = 0;       // packets of the queue known to order_
@@ -94,6 +106,9 @@ private:
     bool sound_started_ = false;  // the time above is valid
     uint32_t serial_ = 0;         // grows with every seek; older data is dropped
     int64_t seek_target_us_ = 0;
+    int want_audio_ = -1, want_subtitles_ = -1;  // for the reader, with the next serial_
+    std::vector<Cue> cues_;
+    bool has_sound_ = false;  // the chosen track is being played
     bool paused_ = false, stalled_ = true, full_ = false;
     int64_t clock_start_us_ = 0;  // process time of media time 0; 0 while stopped
     uint32_t stalls_ = 0;

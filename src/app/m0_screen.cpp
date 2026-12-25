@@ -60,7 +60,7 @@ void draw_home(ui::Canvas& c, const ui::Font& font, const std::vector<TestCard>&
     const int width = c.width(), right = width - kMargin;
     c.rect(0, 0, width, c.height(), kBackground);
     c.text(font, kMargin, 122, 60, kText, "Stremio PS4");
-    c.text(font, kMargin, 172, 32, kMuted, "M0.3 our own player");
+    c.text(font, kMargin, 172, 32, kMuted, "M0.4 tracks, subtitles, 10 bits");
     c.text(font, right - ui::Canvas::measure(font, 24, note), 172, 24, kMuted, note, right);
 
     constexpr int kTop = 200, kHeight = 122, kGap = 8, kVisible = 6;
@@ -82,9 +82,45 @@ void draw_home(ui::Canvas& c, const ui::Font& font, const std::vector<TestCard>&
     }
     const int y = c.height() - 62;
     const int end = draw_hints(c, font, kMargin, y,
-                               {{"Up/Down", "Select"}, {"Cross", "Run"}, {"Triangle", "Run the 7 new tests"}, {"Options", "Exit"}});
+                               {{"Up/Down", "Select"}, {"Cross", "Run"}, {"Triangle", "Run the 5 new tests, no network"}, {"Options", "Exit"}});
     const int log_x = right - ui::Canvas::measure(font, 24, log_path);
     c.text(font, std::max(end, log_x), y, 24, kMuted, log_path, right);
+}
+
+void draw_subtitle(ui::Canvas& c, const ui::Font& font, const std::string& text, int x, int y, int width,
+                   int height) {
+    constexpr int kSize = 50, kLine = 58, kOutline = 2;
+    const int room = width - 2 * kSize;
+    std::vector<std::string> lines;
+    for (size_t at = 0; at <= text.size() && !text.empty();) {
+        const size_t end = std::min(text.find('\n', at), text.size());
+        std::string line;
+        for (size_t word = at; word < end;) {
+            const size_t next = std::min(text.find(' ', word), end);
+            const std::string longer = line.empty() ? text.substr(word, next - word)
+                                                    : line + ' ' + text.substr(word, next - word);
+            if (!line.empty() && ui::Canvas::measure(font, kSize, longer) > room) {
+                lines.push_back(line);
+                line = text.substr(word, next - word);
+            } else {
+                line = longer;
+            }
+            word = next + 1;
+        }
+        lines.push_back(line);
+        at = end + 1;
+    }
+    int base = y + height - kSize - static_cast<int>(lines.size() - 1) * kLine;
+    for (const std::string& line : lines) {
+        const int left = std::max(x, x + (width - ui::Canvas::measure(font, kSize, line)) / 2);
+        const int right = x + width;
+        if (base > y + kSize) {
+            for (const int dx : {-kOutline, kOutline})
+                for (const int dy : {-kOutline, kOutline}) c.text(font, left + dx, base + dy, kSize, 0, line, right);
+            c.text(font, left, base, kSize, 0xFFFFFF, line, right);
+        }
+        base += kLine;
+    }
 }
 
 void draw_player_bar(ui::Canvas& c, const ui::Font& font, uint64_t position_ms,
@@ -104,6 +140,7 @@ void draw_player_bar(ui::Canvas& c, const ui::Font& font, uint64_t position_ms,
     c.text(font, right - ui::Canvas::measure(font, 24, stats), top + 62, 24, kMuted, stats, right);
     draw_hints(c, font, kMargin, top + 102,
                {{"Cross", paused ? "Resume" : "Pause"}, {"Left/Right", "Seek 5 s"},
+                {"Square", "Sound"}, {"Triangle", "Subtitles"},
                 {"Circle", "Finish test"}});
 }
 

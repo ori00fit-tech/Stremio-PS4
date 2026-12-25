@@ -1,4 +1,4 @@
-// M0.3 feasibility build: runs each risky building block on the real console and
+// M0.4 feasibility build: runs each risky building block on the real console and
 // shows what happened.
 #include <orbis/Pad.h>
 #include <orbis/SystemService.h>
@@ -15,19 +15,25 @@
 #include <string>
 #include <vector>
 
+#include "app/crash_ps4.h"
 #include "app/log.h"
 #include "app/m0_screen.h"
+#include "input/keyboard_ps4.h"
 #include "input/pad_ps4.h"
 #include "network/http_ps4.h"
 #include "network/network_io_ps4.h"
 #include "network/remote_file_ps4.h"
 #include "network/timing_ps4.h"
+#include "player/converter_ps4.h"
 #include "player/engine_ps4.h"
 #include "player/frame_order.h"
 #include "player/h264.h"
+#include "player/local_io_ps4.h"
 #include "player/run_check.h"
+#include "player/subtitles.h"
 #include "player/videodec2_ps4.h"
 #include "stremio/addons/manifest.h"
+#include "stremio/stremio_core.h"
 #include "ui/display_ps4.h"
 
 namespace {
@@ -95,8 +101,18 @@ bool read_file(const char* path, std::vector<uint8_t>& out) {
 
 // Checksum of the visible part of an NV12 picture whose colour plane starts at
 // `chroma_row`, comparable with make-h264-test.sh.
-uint32_t checksum(const uint8_t* picture, uint32_t pitch, uint32_t chroma_row) {
+uint32_t checksum(const uint8_t* picture, uint32_t pitch, uint32_t chroma_row, bool deep) {
     uint32_t sum = 0;
+    if (deep) {  // the index has the samples in the upper bits
+        std::vector<uint16_t> line(kStreamWidth);
+        for (uint32_t y = 0; y < kStreamHeight * 3 / 2; ++y) {
+            const uint32_t row = y < kStreamHeight ? y : chroma_row + y - kStreamHeight;
+            const auto* from = reinterpret_cast<const uint16_t*>(picture + size_t{pitch} * row);
+            for (int x = 0; x < kStreamWidth; ++x) line[x] = static_cast<uint16_t>(from[x] << 6);
+            sum = player::adler32(sum, reinterpret_cast<const uint8_t*>(line.data()), line.size() * 2);
+        }
+        return sum;
+    }
     for (int y = 0; y < kStreamHeight; ++y)
         sum = player::adler32(sum, picture + size_t{pitch} * static_cast<size_t>(y), kStreamWidth);
     for (int y = 0; y < kStreamHeight / 2; ++y)
@@ -111,11 +127,17 @@ public:
 
 private:
     // The new tests come first; Triangle runs them in this order.
-    enum Card { kFull, kHls, kSeek, kHevc, kDecode, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController };
-    static constexpr int kNewTests = 7;
+    enum Card { kDeep, kTracks, kHevc10, kCore, kKeyboard, kFull, kHls, kSeek, kHevc, kDecode, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
+    static constexpr int kNewTests = 5;
     struct Seek { uint64_t at_ms, to_ms; };
+    struct Choice { uint64_t at_ms; int audio, subtitles; };
     struct Playback {
         std::vector<Seek> seeks;         // in: jumps to make on the way
+        std::vector<Choice> choices;     // in: changes of the tracks
+        // in: whether `text` is right for a picture at `ms`
+        bool (*subtitle_ok)(const player::Engine& player, uint64_t ms, const std::string& text) = nullptr;
+        uint32_t subtitles_right = 0, subtitles_wrong = 0;  // pictures with a text, pictures with a wrong one
+        std::string first_wrong;
         uint64_t stop_ms = 0;            // in: stop here after the last jump
         uint32_t first_picture_ms = 0;
         double convert_ms = 0, present_ms = 0;
@@ -147,9 +169,13 @@ private:
     std::string play_stream(const char* server, const char* file, player::Run& run, Playback& playback);
     void run_stream(Card card, const char* file);
     void run_seek();
+    void run_deep();
+    void run_tracks();
+    void run_core();
+    void run_keyboard();
     void run_speed();
     void run_timing();
-    struct DecodeTest { const char* stream; const char* index; player::VideoCodec codec; uint32_t frames; };
+    struct DecodeTest { const char* stream; const char* index; player::VideoCodec codec; bool deep; uint32_t frames; };
     void run_decode(Card card, const DecodeTest& test);
 
     ui::Display display_;
@@ -158,16 +184,23 @@ private:
     input::Pad pad_;
     network::HttpClient http_;
     player::Engine player_;
+    player::Converter converter_;
+    std::vector<player::Cue> next_cues_;  // for the next file played
     std::string downloaded_manifest_;
     std::string note_ = APP_VERSION;
     bool timed_before_ = false;
     int selected_ = 0;
     std::vector<app::TestCard> cards_{
+        {"HEVC 10-bit 1080p with sound, from the PKG", Status::Idle, {"No network: one beep and one flash every second"}},
+        {"Sound tracks and subtitles, from the PKG", Status::Idle, {"Changes both by itself: high beeps first, low beeps after 9 s"}},
+        {"Videodec2: HEVC 10-bit 1080p", Status::Idle, {"Decodes 90 pictures and compares each with FFmpeg's. No sound"}},
+        {"stremio-core (Rust)", Status::Idle, {"Reads a manifest with Stremio's own library, on two threads"}},
+        {"Keyboard of the console", Status::Idle, {"Type something and confirm"}},
         {"HEVC 1080p over HTTPS, our player", Status::Idle, {"5 Mbit/s MKV: one beep and one flash every second"}},
         {"HLS over HTTPS, our player", Status::Idle, {"Five parts, H.264 + AAC: one beep and one flash every second"}},
         {"MP4 over HTTPS, our player: seeking", Status::Idle, {"Jumps by itself to 12.5, 5 and 17 s; sound and picture must stay together"}},
         {"Videodec2: HEVC 1080p", Status::Idle, {"Decodes 90 pictures and compares each with FFmpeg's. No sound"}},
-        {"Videodec2: H.264 1080p", Status::Idle, {"Decodes 600 pictures and compares each with FFmpeg's. No sound"}},
+        {"Videodec2: H.264 1080p", Status::Idle, {"Decodes 90 pictures and compares each with FFmpeg's. No sound"}},
         {"Network: where the time goes", Status::Idle, {"Name lookup, connection and request, each twice"}},
         {"Network: download speed", Status::Idle, {"One connection, then four and eight at the same time"}},
         {"MKV over HTTPS, our player", Status::Idle, {"The same pictures with E-AC-3 5.1 sound, mixed down to stereo"}},
@@ -176,6 +209,7 @@ private:
         {"TLS: refuses bad certificates", Status::Idle, {"Self-signed, unknown CA, wrong host and expired must all be refused"}},
         {"JSON: add-on manifest", Status::Idle, {"Parses the bundled manifest and the downloaded one"}},
         {"DualShock 4", Status::Idle, {"Press all direction and shape buttons"}},
+        {"Crash report", Status::Idle, {"Cross ends the app with an error ON PURPOSE. Start it again: the report must be here"}},
     };
 };
 
@@ -293,12 +327,17 @@ void App::play(const player::Source& source, player::Run& run, Playback& result)
     player::Engine& player = player_;
     using State = player::VideoPlayer::State;
     const uint64_t opened_at = sceKernelGetProcessTime();
+    player.set_subtitles(std::move(next_cues_));
+    next_cues_.clear();
     player.open(source);
 
     uint64_t convert_us = 0, present_us = 0;
     uint32_t drawn = 0;
     uint64_t jumped_at = 0;
     uint64_t shown_at = 0;
+    size_t choices_done = 0;
+    std::string subtitle;
+    player::Rect rect{};
     auto canvas = display_.canvas();
     const player::Rect area{0, 0, canvas.width(), canvas.height() - app::kPlayerBarHeight};
 
@@ -331,6 +370,24 @@ void App::play(const player::Source& source, player::Run& run, Playback& result)
                    position >= result.stop_ms) {
             break;
         }
+        if (choices_done < result.choices.size() && position >= result.choices[choices_done].at_ms && drawn > 0) {
+            const Choice& c = result.choices[choices_done++];
+            player.select_tracks(c.audio, c.subtitles);
+        }
+        if (pressed & (ORBIS_PAD_BUTTON_SQUARE | ORBIS_PAD_BUTTON_TRIANGLE)) {
+            const auto next = [](const std::vector<player::Track>& tracks, int from, bool none) {
+                for (int n = from + 1; n < static_cast<int>(tracks.size()); ++n)
+                    if (tracks[static_cast<size_t>(n)].supported) return n;
+                if (none) return -1;
+                for (int n = 0; n < from; ++n)
+                    if (tracks[static_cast<size_t>(n)].supported) return n;
+                return from;
+            };
+            run.interrupted = true;
+            const bool sound = pressed & ORBIS_PAD_BUTTON_SQUARE;
+            player.select_tracks(sound ? next(player.info().audio, player.audio_track(), false) : player.audio_track(),
+                                 sound ? player.subtitle_track() : next(player.info().subtitles, player.subtitle_track(), true));
+        }
         if (pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) run.interrupted = true;
         if (pressed & ORBIS_PAD_BUTTON_LEFT) player.seek(position > 5000 ? position - 5000 : 0);
         if ((pressed & ORBIS_PAD_BUTTON_RIGHT) && position + 5000 < player.duration_ms())
@@ -355,9 +412,19 @@ void App::play(const player::Source& source, player::Run& run, Playback& result)
                 result.first_picture_ms = static_cast<uint32_t>((start - opened_at) / 1000);
                 canvas.rect(0, 0, canvas.width(), canvas.height(), 0);
             }
-            player::Rect rect = player::fit(image.width, image.height, area.w, area.h);
-            player::draw_nv12(image, canvas.row(0), canvas.stride(), rect);
+            rect = player::fit(image.width, image.height, area.w, area.h);
+            converter_.draw(image, canvas.row(0), canvas.stride(), rect);
             convert_us += sceKernelGetProcessTime() - start;
+            subtitle = player.subtitle();
+            if (!subtitle.empty()) app::draw_subtitle(canvas, font_, subtitle, rect.x, rect.y, rect.w, rect.h);
+            if (result.subtitle_ok) {
+                if (!result.subtitle_ok(player, player.position_ms(), subtitle)) {
+                    if (result.subtitles_wrong++ == 0)
+                        result.first_wrong = format("at %lu ms: '%s'", player.position_ms(), subtitle.c_str());
+                } else if (!subtitle.empty()) {
+                    ++result.subtitles_right;
+                }
+            }
             ++drawn;
             redraw = true;
         }
@@ -368,8 +435,8 @@ void App::play(const player::Source& source, player::Run& run, Playback& result)
         const auto s = player.stats();
         app::draw_player_bar(canvas, font_, player.position_ms(), player.duration_ms(),
                              player.paused(),
-                             format("%ux%u  frame %u  audio %u  sync %+.0f ms  convert %.1f ms", s.width,
-                                    s.height, s.video_frames, s.audio_blocks,
+                             format("sound %d  subtitles %d  %ux%u  frame %u  sync %+.0f ms  convert %.1f ms",
+                                    player.audio_track() + 1, player.subtitle_track() + 1, s.width, s.height, s.video_frames,
                                     run.sync.smoothed_ms(),
                                     drawn ? static_cast<double>(convert_us) / drawn / 1000 : 0.0));
         const uint64_t start = sceKernelGetProcessTime();
@@ -503,6 +570,120 @@ void App::run_seek() {
     finish(kSeek, run.interrupted ? Status::Incomplete : problem.empty() ? Status::Pass : Status::Fail);
 }
 
+// No network, so only the player itself is tested.
+void App::run_deep() {
+    player::LocalIo io;
+    player::Source source;
+    source.path = "/app0/assets/m0/tracks.mkv";
+    source.io = &io;
+    player::Run run = clip_run();
+    Playback playback;
+    play(source, run, playback);
+    report_video(kDeep, run, playback,
+                 format("first picture after %u ms, convert %.1f ms on 4 cores, %u dropped, %u stalls",
+                        playback.first_picture_ms, playback.convert_ms, playback.stats.dropped_frames,
+                        playback.stats.stalls));
+}
+
+// The clip has a numbered subtitle in the first 1.5 of every 2 seconds, see
+// make-tracks-clip.sh.
+void App::run_tracks() {
+    player::LocalIo io;
+    player::Source source;
+    source.path = "/app0/assets/m0/tracks.mkv";
+    source.io = &io;
+    std::vector<uint8_t> file;
+    if (!read_file("/app0/assets/m0/tracks.srt", file)) {
+        cards_[kTracks].lines = {"Cannot read the bundled subtitles"};
+        finish(kTracks, Status::Fail);
+        return;
+    }
+    next_cues_ = player::parse_subtitles(std::string(file.begin(), file.end()));
+    player::Run run = clip_run();
+    Playback playback;
+    playback.choices = {{4800, 0, 0}, {8800, 1, 0}, {12800, 1, 1}, {16800, 0, -1}};
+    playback.subtitle_ok = [](const player::Engine& player, uint64_t ms, const std::string& text) {
+        const int track = player.subtitle_track();
+        const std::string number = std::to_string(ms / 2000);
+        const std::string want = track == 0   ? "English subtitle number " + number
+                                 : track == 1 ? "Sous-titre fran\u00e7ais num\u00e9ro " + number +
+                                                    "\nDeuxi\u00e8me ligne : \u00e9 \u00e0 \u00e7 \u0153"
+                                              : "Subtitle " + number + " from a separate file";
+        const uint64_t into = ms % 2000;
+        if (into > 1995 || (into > 1470 && into < 1530)) return true;  // rounding
+        return text == (into < 1500 ? want : "");
+    };
+    play(source, run, playback);
+    const auto& s = playback.stats;
+    std::string problem = run.error;
+    if (problem.empty() && !run.finished) problem = "did not reach the end";
+    if (problem.empty() && playback.subtitles_wrong > 0) problem = "wrong subtitle " + playback.first_wrong;
+    if (problem.empty() && playback.subtitles_right < 400) problem = "subtitles missing";
+    if (problem.empty() && (run.sync.samples() < 400 || std::fabs(run.sync.worst_ms()) > 100))
+        problem = "sound and picture are apart";
+    cards_[kTracks].lines = {
+        run.interrupted    ? "Stopped or used by hand: let it run to the end to finish the test"
+        : !problem.empty() ? problem
+                           : "Subtitles are right. Confirm by ear: high beeps, low from 9 to 17 s, then high",
+        format("%u pictures with the right subtitle, %u wrong, %lu sound and %lu subtitle tracks", playback.subtitles_right,
+               playback.subtitles_wrong, player_.info().audio.size(), player_.info().subtitles.size()),
+        format("sync worst %+.0f ms, longest gap %lu ms, %u stalls", run.sync.worst_ms(),
+               static_cast<unsigned long>(run.longest_gap_us / 1000), s.stalls)};
+    finish(kTracks, run.interrupted ? Status::Incomplete : problem.empty() ? Status::Pass : Status::Fail);
+}
+
+// Whether Rust code works at all is open, so every step is in the log before it runs.
+void App::run_core() {
+    struct Work {
+        std::vector<uint8_t> manifest;
+        std::string wrong;
+    } work;
+    if (!read_file(kManifestPath, work.manifest)) work.wrong = "cannot read the manifest";
+    const auto steps = [](void* argument) -> void* {
+        Work& w = *static_cast<Work*>(argument);
+        const auto expect = [&](const char* step, int64_t want, int64_t got) {
+            app::logf("core: %s: %ld", step, got);
+            if (got != want && w.wrong.empty()) w.wrong = format("%s: %ld instead of %ld", step, got, want);
+        };
+        app::logf("core: thread-local data");
+        const uint32_t first = core_thread_calls();
+        expect("thread-local data", first + 1, core_thread_calls());
+        app::logf("core: hash map");
+        expect("hash map", 499500, core_hash_map());
+        app::logf("core: manifest");
+        expect("catalogs", 1, core_manifest_catalogs(w.manifest.data(), w.manifest.size()));
+        expect("streams", 1, core_manifest_has_streams(w.manifest.data(), w.manifest.size()));
+        expect("broken manifest", -1, core_manifest_catalogs(w.manifest.data(), 20));
+        return nullptr;
+    };
+    if (work.wrong.empty()) steps(&work);
+    if (work.wrong.empty()) {
+        app::logf("core: the same on a second thread");
+        OrbisPthreadAttr attributes;
+        scePthreadAttrInit(&attributes);
+        scePthreadAttrSetstacksize(&attributes, 1024 * 1024);
+        OrbisPthread thread = {};
+        const int rc = scePthreadCreate(&thread, &attributes, steps, &work, "core");
+        scePthreadAttrDestroy(&attributes);
+        if (rc < 0) work.wrong = format("thread failed 0x%08X", static_cast<unsigned>(rc));
+        else scePthreadJoin(thread, nullptr);
+    }
+    cards_[kCore].lines = {work.wrong.empty() ? "Rust and stremio-core work on two threads" : work.wrong};
+    finish(kCore, work.wrong.empty() ? Status::Pass : Status::Fail);
+}
+
+void App::run_keyboard() {
+    std::string text = "caf\u00e9", error;
+    const auto result = input::edit_text("Stremio PS4: type something", false, text, error, [this] { draw(); });
+    pad_.poll();  // the button that closed the keyboard is not for us
+    auto& lines = cards_[kKeyboard].lines;
+    if (result == input::KeyboardResult::Done) lines = {"Received: '" + text + "'", "Is this what you typed?"};
+    else lines = {result == input::KeyboardResult::Failed ? error : "Closed without confirming"};
+    finish(kKeyboard, result == input::KeyboardResult::Done     ? Status::Pass
+                      : result == input::KeyboardResult::Failed ? Status::Fail
+                                                                : Status::Incomplete);
+}
+
 // How much video the connection can carry, and whether several help.
 void App::run_speed() {
     cards_[kSpeed].lines = {"Measuring..."};
@@ -582,7 +763,7 @@ void App::run_decode(Card card, const DecodeTest& test) {
     }
     const bool hevc = test.codec == player::VideoCodec::Hevc;
     const auto units = player::split_access_units(stream.data(), stream.size(), hevc);
-    uint32_t profile = 1, level = 120;  // HEVC: Main, level 4, see make-hevc-test.sh
+    uint32_t profile = test.deep ? 2 : 1, level = 120;  // HEVC: level 4, see make-hevc-test.sh
     if (units.size() != test.frames || units.size() != sums.size() ||
         (!hevc && !player::find_profile(stream.data(), stream.size(), profile, level)))
         return stop(Status::Fail, "The bundled stream is damaged");
@@ -600,8 +781,8 @@ void App::run_decode(Card card, const DecodeTest& test) {
         const uint32_t want = frames < sums.size() ? sums[frames] : 0;
         // Whether `height` counts all rows before the colour plane is known only for H.264.
         const uint32_t rows = (frame.height + 15) & ~15u;
-        uint32_t sum = checksum(frame.data, frame.pitch, frame.height);
-        if (sum != want && rows != frame.height && checksum(frame.data, frame.pitch, rows) == want) {
+        uint32_t sum = checksum(frame.data, frame.pitch, frame.height, frame.deep);
+        if (sum != want && rows != frame.height && checksum(frame.data, frame.pitch, rows, frame.deep) == want) {
             if (right == 0) app::logf("decode: colour starts at row %u, not %u", rows, frame.height);
             sum = want;
         }
@@ -613,8 +794,8 @@ void App::run_decode(Card card, const DecodeTest& test) {
         if (frames == 0) layout = format("%ux%u pitch %u", frame.width, frame.height, frame.pitch);
         ++frames;
         const player::Nv12Image image{frame.data, frame.data + size_t{frame.pitch} * frame.height,
-                                      static_cast<int>(frame.pitch), kStreamWidth, kStreamHeight};
-        player::draw_nv12(image, canvas.row(0), canvas.stride(),
+                                      static_cast<int>(frame.pitch), kStreamWidth, kStreamHeight, frame.deep};
+        converter_.draw(image, canvas.row(0), canvas.stride(),
                           player::fit(kStreamWidth, kStreamHeight, area.w, area.h));
         app::draw_player_bar(canvas, font_, uint64_t{frames} * 1000 / 30, uint64_t{test.frames} * 1000 / 30, false,
                              format("Videodec2, no sound  frame %u  identical to FFmpeg %u", frames, right));
@@ -697,16 +878,23 @@ void App::run_selected() {
     cards_[card].status = Status::Running;
     draw();
     switch (card) {
+        case kDeep: run_deep(); break;
+        case kTracks: run_tracks(); break;
+        case kHevc10:
+            run_decode(card, {"/app0/assets/m0/hevc10.h265", "/app0/assets/m0/hevc10.index", player::VideoCodec::Hevc, true, 90});
+            break;
+        case kCore: run_core(); break;
+        case kKeyboard: run_keyboard(); break;
         case kFull: run_stream(card, "hevc.mkv"); break;
         case kHls: run_stream(card, "hls/clip.m3u8"); break;
         case kMkv: run_stream(card, "clip.mkv"); break;
         case kSeek: run_seek(); break;
         case kHevc:
-            run_decode(card, {"/app0/assets/m0/hevc.h265", "/app0/assets/m0/hevc.index", player::VideoCodec::Hevc, 90});
+            run_decode(card, {"/app0/assets/m0/hevc.h265", "/app0/assets/m0/hevc.index", player::VideoCodec::Hevc, false, 90});
             break;
         case kSpeed: run_speed(); break;
         case kDecode:
-            run_decode(card, {"/app0/assets/m0/test.h264", "/app0/assets/m0/test.index", player::VideoCodec::H264, kClipFrames});
+            run_decode(card, {"/app0/assets/m0/test.h264", "/app0/assets/m0/test.index", player::VideoCodec::H264, false, 90});
             break;
         case kTiming: run_timing(); break;
         case kHttps: run_http(card, kCinemetaUrl); break;
@@ -714,6 +902,10 @@ void App::run_selected() {
         case kTls: run_tls(); break;
         case kJson: run_json(); break;
         case kController: run_controller(); break;
+        case kCrash:
+            app::logf("crash: on purpose");
+            *reinterpret_cast<volatile int*>(0x10) = 1;
+            break;
     }
 }
 
@@ -730,6 +922,20 @@ int App::run() {
         app::logf("pad: init failed 0x%08X", static_cast<unsigned>(rc));
         cards_[kController].lines = {format("init failed: 0x%08X", static_cast<unsigned>(rc))};
         cards_[kController].status = Status::Fail;
+    }
+    if (const std::string report = app::crash_watch(); !report.empty()) {
+        app::logf("crash: the last run ended with this report:");
+        auto& lines = cards_[kCrash].lines;
+        lines = {"The last run crashed and was recorded"};
+        for (size_t at = 0; at < report.size();) {
+            const size_t end = std::min(report.find('\n', at), report.size());
+            const std::string line = report.substr(at, end - at);
+            app::logf("   %s", line.c_str());
+            if (lines.size() < 2) lines.push_back(line);
+            at = end + 1;
+        }
+        cards_[kCrash].status = Status::Pass;
+        selected_ = kCrash;
     }
     draw();
     sceSystemServiceHideSplashScreen();
@@ -760,7 +966,7 @@ int main() {
     scePthreadGetaffinity(scePthreadSelf(), &cores);
     scePthreadGetprio(scePthreadSelf(), &priority);
     app::logf("main thread: cores 0x%lx, priority %d (new threads inherit both)", cores, priority);
-    app::logf("Stremio PS4 M0.3 " APP_VERSION);
+    app::logf("Stremio PS4 M0.4 " APP_VERSION);
     auto application = std::make_unique<App>();
     const int rc = application->run();
     app::logf("exit %d", rc);

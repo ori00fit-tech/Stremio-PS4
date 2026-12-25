@@ -21,6 +21,7 @@ public:
         uint64_t pts = 0;
         uint32_t width = 0, height = 0, pitch = 0;  // coded size; the second plane follows `height` rows
         bool damaged = false;
+        bool deep = false;  // 16-bit samples from 0 to 1023, see Nv12Image
     };
 
     ~Videodec2() { close(); }
@@ -62,6 +63,7 @@ private:
     const char* step_ = "";
     size_t memory_bytes_ = 0;
     VideoCodec codec_ = VideoCodec::H264;
+    bool deep_ = false;
     void* queue_ = nullptr;
     void* decoder_ = nullptr;
     Memory input_, compute_, cpu_, gpu_, shared_, frames_;
