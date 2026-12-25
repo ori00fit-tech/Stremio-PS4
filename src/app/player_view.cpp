@@ -1,0 +1,99 @@
+#include "app/player_view.h"
+
+#include <algorithm>
+#include <cstdio>
+
+#include "ui/theme.h"
+
+namespace app {
+using namespace ui;
+namespace {
+std::string clock(uint64_t ms, bool hours) {
+    char buffer[32];
+    const auto s = static_cast<unsigned long>(ms / 1000);
+    if (hours) std::snprintf(buffer, sizeof buffer, "%lu:%02lu:%02lu", s / 3600, s / 60 % 60, s % 60);
+    else std::snprintf(buffer, sizeof buffer, "%lu:%02lu", s / 60, s % 60);
+    return buffer;
+}
+}  // namespace
+
+void draw_player_bar(Canvas& c, const Font& font, const PlayerBar& bar) {
+    const int width = c.width(), right = width - kMargin, top = c.height() - kPlayerBar;
+    c.rect(0, top, width, kPlayerBar, kBackground);
+    const bool hours = std::max(bar.position_ms, bar.duration_ms) >= 3600 * 1000;
+    std::string time = clock(bar.position_ms, hours);
+    if (bar.duration_ms) time += " / " + clock(bar.duration_ms, hours);
+    const int time_x = right - Canvas::measure(font, 30, time);
+    c.text(font, time_x, top + 48, 30, bar.seeking ? kBusy : kText, time);
+    c.text(font, kMargin, top + 48, 30, kText, bar.title, time_x - 40);
+
+    const int track = right - kMargin;
+    c.rect(kMargin, top + 72, track, 8, kLine);
+    if (bar.duration_ms) {
+        const auto at = static_cast<int>(static_cast<uint64_t>(track) * std::min(bar.position_ms, bar.duration_ms) /
+                                         bar.duration_ms);
+        c.rect(kMargin, top + 72, at, 8, kAccent);
+        c.rect(kMargin + at - 4, top + 64, 8, 24, bar.seeking ? kBusy : kText);
+    }
+    int x = kMargin;
+    const auto hint = [&](const char* button, const std::string& meaning, int most) {
+        x = c.text(font, x, top + 128, 24, kText, button);
+        x = c.text(font, x + 10, top + 128, 24, kMuted, meaning, x + 10 + most) + 40;
+    };
+    hint("Cross", bar.paused ? "Resume" : "Pause", 200);
+    hint("Left/Right", "10 s", 100);
+    hint("L1/R1", "1 min", 100);
+    hint("Square", "Sound: " + bar.sound, 380);
+    hint("Triangle", "Subtitles: " + bar.subtitles, 380);
+    hint("Circle", "Stop", 100);
+    if (!bar.note.empty()) c.text(font, kMargin, top + 164, 24, kBusy, bar.note, right);
+}
+
+void draw_player_page(Canvas& c, const Font& font, const std::string& title, const std::string& text,
+                      const std::string& detail, bool error) {
+    c.rect(0, 0, c.width(), c.height(), kBackground);
+    const int right = c.width() - kMargin;
+    int y = c.height() / 2 - 80;
+    c.text(font, kMargin, y, 48, kText, title, right);
+    c.text(font, kMargin, y += 64, 34, error ? kBad : kMuted, text, right);
+    y += 20;
+    for (const auto& line : Canvas::wrap(font, 24, detail, right - kMargin, 5))
+        c.text(font, kMargin, y += 34, 24, kFaint, line, right);
+    c.text(font, kMargin, c.height() - 60, 26, kMuted, error ? "Circle  Back" : "Circle  Stop");
+}
+
+void draw_subtitle(ui::Canvas& c, const ui::Font& font, const std::string& text, int x, int y, int width,
+                   int height) {
+    constexpr int kSize = 50, kLine = 58, kOutline = 2;
+    const int room = width - 2 * kSize;
+    const auto lines = ui::Canvas::wrap(font, kSize, text, room);
+    int base = y + height - kSize - static_cast<int>(lines.size() - 1) * kLine;
+    for (const std::string& line : lines) {
+        const int left = std::max(x, x + (width - ui::Canvas::measure(font, kSize, line)) / 2);
+        const int right = x + width;
+        if (base > y + kSize) {
+            for (const int dx : {-kOutline, kOutline})
+                for (const int dy : {-kOutline, kOutline}) c.text(font, left + dx, base + dy, kSize, 0, line, right);
+            c.text(font, left, base, kSize, 0xFFFFFF, line, right);
+        }
+        base += kLine;
+    }
+}
+
+std::string language_name(const std::string& code) {
+    static constexpr const char* kNames[][2] = {
+        {"en eng", "English"}, {"ar ara", "Arabic"}, {"fr fre fra", "French"}, {"es spa spl", "Spanish"},
+        {"de ger deu", "German"}, {"it ita", "Italian"}, {"pt por pob pb", "Portuguese"}, {"nl dut nld", "Dutch"},
+        {"tr tur", "Turkish"}, {"fa per fas", "Persian"}, {"ur urd", "Urdu"}, {"he heb", "Hebrew"},
+        {"ru rus", "Russian"}, {"uk ukr", "Ukrainian"}, {"pl pol", "Polish"}, {"cs cze ces", "Czech"},
+        {"sv swe", "Swedish"}, {"da dan", "Danish"}, {"no nor nob", "Norwegian"}, {"fi fin", "Finnish"},
+        {"el gre ell", "Greek"}, {"ro rum ron", "Romanian"}, {"hu hun", "Hungarian"}, {"bg bul", "Bulgarian"},
+        {"hr hrv", "Croatian"}, {"sr srp scc", "Serbian"}, {"ja jpn", "Japanese"}, {"ko kor", "Korean"},
+        {"zh chi zho", "Chinese"}, {"hi hin", "Hindi"}, {"id ind", "Indonesian"}, {"vi vie", "Vietnamese"}};
+    if (code.empty() || code == "und") return "Unknown";
+    for (const auto& [codes, name] : kNames)
+        if ((' ' + std::string(codes) + ' ').find(' ' + code + ' ') != std::string::npos) return name;
+    return code;
+}
+
+}  // namespace app

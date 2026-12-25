@@ -1,0 +1,392 @@
+//! stremio-core behind a few C functions, see src/stremio/stremio_core.h.
+//!
+//! Everything of stremio-core lives on the thread that calls `core_run`. Commands and
+//! answers to requests come in from other threads; the screens go out as JSON.
+mod env;
+mod view;
+
+use std::sync::{Mutex, OnceLock};
+
+use env::{Console, Host};
+use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use futures::executor::LocalPool;
+use futures::{select, StreamExt};
+use serde::Deserialize;
+use stremio_core::constants::*;
+use stremio_core::models::catalogs_with_extra::{CatalogsWithExtra, Selected as CatalogsSelected};
+use stremio_core::models::ctx::Ctx;
+use stremio_core::models::meta_details::{MetaDetails, Selected as MetaSelected};
+use stremio_core::runtime::msg::{Action, ActionCatalogsWithExtra, ActionLoad, Event};
+use stremio_core::runtime::{Env, Runtime, RuntimeAction, RuntimeEvent};
+use stremio_core::types::addon::{Descriptor, ExtraValue, ResourcePath};
+use stremio_core::types::content_settings::ContentSettingsBucket;
+use stremio_core::types::events::DismissedEventsBucket;
+use stremio_core::types::library::LibraryBucket;
+use stremio_core::types::notifications::NotificationsBucket;
+use stremio_core::types::profile::Profile;
+use stremio_core::types::search_history::SearchHistoryBucket;
+use stremio_core::types::server_urls::ServerUrlsBucket;
+use stremio_core::types::stream_presets::StreamPresetsBucket;
+use stremio_core::types::streams::StreamsBucket;
+use stremio_core::Model;
+
+#[derive(Model, Clone)]
+#[model(Console)]
+struct App {
+    ctx: Ctx,
+    board: CatalogsWithExtra,
+    search: CatalogsWithExtra,
+    meta_details: MetaDetails,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+enum Command {
+    /// Lists the rows of the home screen, still without content.
+    Board,
+    /// Loads rows `from..=to`.
+    BoardRows { from: usize, to: usize },
+    Search { query: String },
+    /// Without `video`, a film's own streams are asked for.
+    Details { r#type: String, id: String, video: Option<String> },
+    CloseDetails,
+    /// Asks again for what failed.
+    Retry,
+    Stop,
+}
+
+struct Commands {
+    sender: UnboundedSender<Command>,
+    receiver: Mutex<Option<UnboundedReceiver<Command>>>,
+}
+
+fn commands() -> &'static Commands {
+    static COMMANDS: OnceLock<Commands> = OnceLock::new();
+    COMMANDS.get_or_init(|| {
+        let (sender, receiver) = mpsc::unbounded();
+        Commands { sender, receiver: Mutex::new(Some(receiver)) }
+    })
+}
+
+/// Films under Creative Commons licences, to try the player with: addon/ in this
+/// repository, at the commit that added it.
+const OPEN_FILMS_URL: &str =
+    "https://cdn.jsdelivr.net/gh/ori00fit-tech/Stremio-PS4@d33988eda503a2f3f33e5060ab0b9c80d04e66ab/addon/manifest.json";
+
+/// Never for a signed-in user: the list of add-ons is then theirs, on every device.
+fn add_open_films(profile: &mut Profile) {
+    if profile.auth.is_some() {
+        return;
+    }
+    let films = Descriptor {
+        manifest: serde_json::from_str(include_str!("../../addon/manifest.json")).expect("bundled manifest"),
+        transport_url: OPEN_FILMS_URL.parse().expect("bundled address"),
+        flags: Default::default(),
+    };
+    profile.addons.retain(|a| a.manifest.id != films.manifest.id);
+    profile.addons.insert(0, films);
+}
+
+/// What cannot be read is replaced by a fresh start, and that is in the log.
+async fn stored<T: for<'de> Deserialize<'de> + 'static>(key: &str) -> Option<T> {
+    Console::get_storage::<T>(key).await.unwrap_or_else(|error| {
+        env::log(&format!("storage: {key}: {error}"));
+        None
+    })
+}
+
+async fn load_context() -> Ctx {
+    if let Err(error) = Console::migrate_storage_schema().await {
+        env::log(&format!("storage: {error}"));
+    }
+    let mut profile = stored::<Profile>(PROFILE_STORAGE_KEY).await.unwrap_or_default();
+    add_open_films(&mut profile);
+    let uid = profile.uid();
+    let mut library = LibraryBucket::new(uid.clone(), vec![]);
+    for key in [LIBRARY_RECENT_STORAGE_KEY, LIBRARY_STORAGE_KEY] {
+        if let Some(bucket) = stored::<LibraryBucket>(key).await {
+            library.merge_bucket(bucket);
+        }
+    }
+    macro_rules! bucket {
+        ($key:expr, $new:expr) => {
+            stored($key).await.unwrap_or_else(|| $new)
+        };
+    }
+    Ctx::new(
+        profile,
+        library,
+        bucket!(STREAMS_STORAGE_KEY, StreamsBucket::new(uid.clone())),
+        bucket!(CONTENT_SETTINGS_STORAGE_KEY, ContentSettingsBucket::new(uid.clone())),
+        bucket!(STREAM_PRESETS_STORAGE_KEY, StreamPresetsBucket::new(uid.clone())),
+        bucket!(STREAMING_SERVER_URLS_STORAGE_KEY, ServerUrlsBucket::new::<Console>(uid.clone())),
+        bucket!(NOTIFICATIONS_STORAGE_KEY, NotificationsBucket::new::<Console>(uid.clone(), vec![])),
+        bucket!(SEARCH_HISTORY_STORAGE_KEY, SearchHistoryBucket::new(uid.clone())),
+        bucket!(DISMISSED_EVENTS_STORAGE_KEY, DismissedEventsBucket::new(uid.clone())),
+    )
+}
+
+type Core = Runtime<Console, App>;
+
+fn dispatch(core: &Core, field: AppField, action: Action) {
+    core.dispatch(RuntimeAction { field: Some(field), action });
+}
+
+fn load_catalogs(core: &Core, field: fn() -> AppField, extra: Vec<ExtraValue>) {
+    dispatch(core, field(), Action::Load(ActionLoad::CatalogsWithExtra(CatalogsSelected { r#type: None, extra })));
+}
+
+fn load_rows(core: &Core, field: AppField, from: usize, to: usize) {
+    // Ends with `to`, although it is written as a half-open range.
+    dispatch(core, field, Action::CatalogsWithExtra(ActionCatalogsWithExtra::LoadRange(from..to)));
+}
+
+/// How many rows of a search are loaded; the default add-ons have two or three.
+const SEARCH_ROWS: usize = 12;
+
+fn execute(core: &Core, command: Command) {
+    match command {
+        Command::Board => load_catalogs(core, || AppField::Board, vec![]),
+        Command::BoardRows { from, to } => load_rows(core, AppField::Board, from, to),
+        Command::Search { query } => {
+            load_catalogs(
+                core,
+                || AppField::Search,
+                vec![ExtraValue { name: SEARCH_EXTRA_NAME.to_owned(), value: query }],
+            );
+            load_rows(core, AppField::Search, 0, SEARCH_ROWS);
+        }
+        Command::Details { r#type, id, video } => {
+            let film = (r#type == "movie").then(|| id.clone());
+            let stream_path =
+                video.or(film).map(|v| ResourcePath::without_extra(STREAM_RESOURCE_NAME, &r#type, &v));
+            let meta_path = ResourcePath::without_extra(META_RESOURCE_NAME, &r#type, &id);
+            dispatch(
+                core,
+                AppField::MetaDetails,
+                Action::Load(ActionLoad::MetaDetails(MetaSelected { meta_path, stream_path, guess_stream: false })),
+            );
+        }
+        Command::CloseDetails => dispatch(core, AppField::MetaDetails, Action::Unload),
+        Command::Retry => {
+            dispatch(core, AppField::Board, Action::Unload);
+            load_catalogs(core, || AppField::Board, vec![]);
+        }
+        Command::Stop => {}
+    }
+}
+
+fn publish(core: &Core, field: &AppField) {
+    let model = core.model().expect("model");
+    let (part, json) = match field {
+        AppField::Board => ("board", serde_json::to_string(&view::catalogs(&model.board, &model.ctx))),
+        AppField::Search => ("search", serde_json::to_string(&view::catalogs(&model.search, &model.ctx))),
+        AppField::MetaDetails => ("details", serde_json::to_string(&view::details(&model.meta_details, &model.ctx))),
+        AppField::Ctx => return,
+    };
+    match json {
+        Ok(json) => env::publish(part, &json),
+        Err(error) => env::log(&format!("view: {part}: {error}")),
+    }
+}
+
+async fn run(mut commands: UnboundedReceiver<Command>) {
+    let ctx = load_context().await;
+    env::log(&format!(
+        "core: {} add-ons: {}",
+        ctx.profile.addons.len(),
+        ctx.profile.addons.iter().map(|a| a.manifest.name.as_str()).collect::<Vec<_>>().join(", ")
+    ));
+    let model = App {
+        ctx,
+        board: Default::default(),
+        search: Default::default(),
+        meta_details: Default::default(),
+    };
+    let (core, events) = Core::new(model, vec![], 1000);
+    // Several changes often come at once; each part is only sent on once then.
+    let mut events = events.ready_chunks(64).fuse();
+    loop {
+        select! {
+            command = commands.next() => match command {
+                None | Some(Command::Stop) => return,
+                Some(command) => execute(&core, command),
+            },
+            batch = events.next() => {
+                let mut changed: Vec<AppField> = vec![];
+                for event in batch.unwrap_or_default() {
+                    match event {
+                        RuntimeEvent::NewState(fields) => {
+                            for field in fields {
+                                if !changed.contains(&field) {
+                                    changed.push(field);
+                                }
+                            }
+                        }
+                        RuntimeEvent::CoreEvent(Event::Error { error, .. }) => env::log(&format!("core: {}", serde_json::to_string(&error).unwrap_or_default())),
+                        RuntimeEvent::CoreEvent(_) => {}
+                    }
+                }
+                changed.iter().for_each(|field| publish(&core, field));
+            },
+        }
+    }
+}
+
+/// # Safety
+/// `host` must point to a complete `CoreHost`.
+#[no_mangle]
+pub unsafe extern "C" fn core_run(host: *const Host) {
+    let mut pool = LocalPool::new();
+    if !env::start(*host, pool.spawner()) {
+        return;
+    }
+    // The process ends after this. In a test it would hide what failed.
+    #[cfg(not(test))]
+    std::panic::set_hook(Box::new(|info| env::log(&format!("core: PANIC {info}"))));
+    let receiver = commands().receiver.lock().unwrap().take();
+    if let Some(receiver) = receiver {
+        pool.run_until(run(receiver));
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn core_stop() {
+    let _ = commands().sender.unbounded_send(Command::Stop);
+}
+
+/// # Safety
+/// `json` must point to `size` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn core_command(json: *const u8, size: usize) {
+    // Only our own screens write these.
+    if let Ok(command) = serde_json::from_slice(std::slice::from_raw_parts(json, size)) {
+        let _ = commands().sender.unbounded_send(command);
+    }
+}
+
+/// # Safety
+/// `body` must point to `size` readable bytes, or be null when `size` is 0.
+#[no_mangle]
+pub unsafe extern "C" fn core_fetch_done(id: u64, status: u32, body: *const u8, size: usize) {
+    let body = if size == 0 { vec![] } else { std::slice::from_raw_parts(body, size).to_vec() };
+    env::fetch_done(id, (status, body));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+
+    // A console whose servers know one film and one series.
+    #[derive(Default)]
+    struct Console {
+        stored: HashMap<String, Vec<u8>>,
+        states: Vec<(String, serde_json::Value)>,
+        logs: Vec<String>,
+        step: usize,
+    }
+
+    unsafe fn text<'a>(data: *const u8, size: usize) -> &'a str {
+        std::str::from_utf8(std::slice::from_raw_parts(data, size)).unwrap()
+    }
+    unsafe fn console<'a>(user: *mut c_void) -> &'a mut Console {
+        &mut *(user as *mut Console)
+    }
+
+    fn answer(url: &str) -> (u32, &'static str) {
+        if url.ends_with("/catalog/movie/top.json") {
+            return (200, r#"{"metas":[{"id":"tt2285752","type":"movie","name":"A film","poster":"https://pictures/1","releaseInfo":"1999"}]}"#);
+        }
+        if url.ends_with("/meta/movie/tt2285752.json") {
+            return (200, r#"{"meta":{"id":"tt2285752","type":"movie","name":"A film","description":"Text","runtime":"90 min",
+                "links":[{"name":"7.5","category":"imdb","url":"https://imdb.com/"},{"name":"Drama","category":"Genres","url":"stremio:///x"}]}}"#);
+        }
+        if url.contains("cdn.jsdelivr.net") && url.ends_with("/stream/movie/tt2285752.json") {
+            return (200, r#"{"streams":[{"infoHash":"0123456789012345678901234567890123456789","name":"T"},
+                {"url":"http://plain/a.mp4"},{"url":"https://films/a.mp4","name":"720p","subtitles":[{"id":"1","lang":"ara","url":"https://films/a.srt"}]},
+                {"url":"https://films/b.mp4","behaviorHints":{"notWebReady":true,"proxyHeaders":{"request":{"Referer":"x"}}}}]}"#);
+        }
+        if url.contains("watchhub") {
+            return (0, "no network");
+        }
+        (404, "")
+    }
+
+    extern "C" fn fetch(_: *mut c_void, id: u64, _: *const u8, _: usize, url: *const u8, n: usize, _: *const u8, _: usize) {
+        let (status, body) = answer(unsafe { text(url, n) });
+        unsafe { core_fetch_done(id, status, body.as_ptr(), body.len()) };
+    }
+    extern "C" fn load(user: *mut c_void, key: *const u8, n: usize, sink: *mut c_void, take: extern "C" fn(*mut c_void, *const u8, usize)) {
+        if let Some(data) = unsafe { console(user).stored.get(text(key, n)) } {
+            take(sink, data.as_ptr(), data.len());
+        }
+    }
+    extern "C" fn store(user: *mut c_void, key: *const u8, n: usize, data: *const u8, size: usize) -> bool {
+        let (stored, key) = unsafe { (&mut console(user).stored, text(key, n).to_owned()) };
+        if data.is_null() {
+            stored.remove(&key);
+        } else {
+            stored.insert(key, unsafe { std::slice::from_raw_parts(data, size) }.to_vec());
+        }
+        true
+    }
+    extern "C" fn log(user: *mut c_void, line: *const u8, n: usize) {
+        unsafe { console(user).logs.push(text(line, n).to_owned()) };
+    }
+    fn command(json: &str) {
+        unsafe { core_command(json.as_ptr(), json.len()) };
+    }
+    // Goes through the application like a user, one step whenever the last is done.
+    extern "C" fn state(user: *mut c_void, part: *const u8, n: usize, json: *const u8, size: usize) {
+        let (console, part) = unsafe { (console(user), text(part, n)) };
+        let json: serde_json::Value = serde_json::from_str(unsafe { text(json, size) }).unwrap();
+        let done = match console.step {
+            0 => part == "board" && json["rows"].as_array().is_some_and(|r| r.len() > 3),
+            1 => part == "board" && json["rows"][1]["progress"] == "ready",
+            2 => part == "details" && json["meta_loading"] == false && json["streams_loading"] == false,
+            _ => false,
+        };
+        console.states.push((part.to_owned(), json));
+        if done {
+            match console.step {
+                0 => command(r#"{"command":"board_rows","from":0,"to":3}"#),
+                1 => command(r#"{"command":"details","type":"movie","id":"tt2285752"}"#),
+                _ => core_stop(),
+            }
+            console.step += 1;
+        }
+    }
+
+    #[test]
+    fn whole_way_to_a_stream() {
+        let mut console = Console::default();
+        let user = &mut console as *mut Console as *mut c_void;
+        // The layout is that of CoreHost in stremio_core.h.
+        let host = Host { user, fetch, load, store, state, log };
+        command(r#"{"command":"no such thing"}"#);
+        command(r#"{"command":"board"}"#);
+        unsafe { core_run(&host) };
+
+        assert_eq!(console.step, 3);
+        let board = &console.states.iter().filter(|s| s.0 == "board").last().unwrap().1;
+        let row = &board["rows"][1];
+        assert_eq!((&row["addon"], &row["index"]), (&"Cinemeta".into(), &1.into()));
+        assert_eq!(row["items"][0]["poster"], "https://pictures/1");
+        assert_eq!(row["items"][0]["year"], "1999");
+        assert!(board["rows"].as_array().unwrap().iter().all(|r| r["addon"] != "Local Files (without catalog support)"));
+        assert_eq!(board["rows"][0]["progress"], "failed"); // its server says 404
+
+        let details = &console.states.last().unwrap().1;
+        assert_eq!((&details["rating"], &details["genres"][0]), (&"7.5".into(), &"Drama".into()));
+        let streams = details["streams"].as_array().unwrap();
+        assert_eq!(streams.len(), 4);
+        assert_eq!(streams[0]["url"], "https://films/a.mp4"); // the only playable one comes first
+        assert_eq!(streams[0]["subtitles"][0]["language"], "ara");
+        assert!(streams[1..].iter().all(|s| s["url"] == "" && s["reason"] != ""));
+        assert_eq!(details["streams_failed"], serde_json::json!(["WatchHub"])); // others said 404
+        assert!(console.stored.contains_key("schema_version"));
+        assert!(console.logs[0].contains("Open Films"));
+    }
+}

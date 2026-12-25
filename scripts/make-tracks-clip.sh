@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Usage: make-tracks-clip.sh <out.mkv> <out.srt> [size]
+# 20 s of 30 fps HEVC Main 10 with two sound tracks (high beeps, "eng"; low beeps,
+# "fra"), a flash with every beep, and two subtitle tracks. Every two seconds a
+# subtitle shows its own number for 1.5 s. The separate file is a third set.
+set -euo pipefail
+TMP="$(mktemp -d)"
+trap 'rm -r "$TMP"' EXIT
+subtitles() {
+  for i in $(seq 0 9); do
+    printf '%d\n00:00:%02d,000 --> 00:00:%02d,500\n%s\n\n' $((i + 1)) $((i * 2)) $((i * 2 + 1)) "${1//#/$i}"
+  done
+}
+subtitles '<i>English subtitle</i> number #' > "$TMP/eng.srt"
+subtitles $'Sous-titre français numéro #\nDeuxième ligne : é à ç œ' > "$TMP/fra.srt"
+subtitles 'Subtitle # from a separate file' > "$2"
+beep() { echo "aevalsrc='0.3*sin(2*PI*$1*t)*lt(mod(t,1),0.1)|0.3*sin(2*PI*$1*t)*lt(mod(t,1),0.1)':s=48000:d=20"; }
+ffmpeg -hide_banner -loglevel error -y \
+  -f lavfi -i "testsrc2=size=${3:-1920x1080}:rate=30:duration=20" -f lavfi -i "$(beep 880)" -f lavfi -i "$(beep 330)" \
+  -i "$TMP/eng.srt" -i "$TMP/fra.srt" -map 0:v -map 1:a -map 2:a -map 3:s -map 4:s \
+  -vf "drawbox=x=iw*0.78:y=ih*0.64:w=iw*0.17:h=ih*0.3:color=black:t=fill,drawbox=x=iw*0.78:y=ih*0.64:w=iw*0.17:h=ih*0.3:color=white:t=fill:enable='lt(mod(t,1),0.1)',format=yuv420p10le" \
+  -c:v libx265 -preset superfast -b:v 2500k \
+  -x265-params "log-level=error:level-idc=4:vbv-maxrate=5000:vbv-bufsize=5000:keyint=60:min-keyint=60:scenecut=0:open-gop=0" \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
+  -c:a aac -b:a 96k -c:s srt \
+  -metadata:s:a:0 language=eng -metadata:s:a:0 title="High beeps" -metadata:s:a:1 language=fra -metadata:s:a:1 title="Low beeps" \
+  -metadata:s:s:0 language=eng -metadata:s:s:1 language=fra "$1"

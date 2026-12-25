@@ -1,0 +1,720 @@
+// Runs each risky building block on the real console and shows what happened.
+#include "app/test_screen_ps4.h"
+
+#include <orbis/Pad.h>
+#include <orbis/SystemService.h>
+#include <orbis/libkernel.h>
+
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <cmath>
+#include <cstdlib>
+#include <ctime>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "app/log.h"
+#include "app/m0_screen.h"
+#include "app/player_view.h"
+#include "input/keyboard_ps4.h"
+#include "input/pad_ps4.h"
+#include "network/http_ps4.h"
+#include "network/network_io_ps4.h"
+#include "network/remote_file_ps4.h"
+#include "network/timing_ps4.h"
+#include "player/converter_ps4.h"
+#include "player/engine_ps4.h"
+#include "player/local_io_ps4.h"
+#include "player/run_check.h"
+#include "player/subtitles.h"
+#include "stremio/addons/manifest.h"
+#include "ui/display_ps4.h"
+
+namespace {
+
+using app::Status;
+
+constexpr char kCinemetaUrl[] = "https://v3-cinemeta.strem.io/manifest.json";
+constexpr char kApiUrl[] = "https://api.strem.io/";
+// The clips in testdata/, at the commit that added the last one, from two servers.
+#define MEDIA_COMMIT "383f3433f0871c31add0584ae00bc16e5b037604"
+constexpr char kMediaServer[] =
+    "https://cdn.jsdelivr.net/gh/ori00fit-tech/Stremio-PS4@" MEDIA_COMMIT "/testdata/";
+constexpr char kMediaServer2[] =
+    "https://raw.githubusercontent.com/ori00fit-tech/Stremio-PS4/" MEDIA_COMMIT "/testdata/";
+constexpr struct { const char* host; const char* url; } kTimingTargets[] = {
+    {"v3-cinemeta.strem.io", kCinemetaUrl},
+    {"cdn.jsdelivr.net",
+     "https://cdn.jsdelivr.net/gh/ori00fit-tech/Stremio-PS4@" MEDIA_COMMIT "/testdata/hls/clip.m3u8"},
+    {"raw.githubusercontent.com",
+     "https://raw.githubusercontent.com/ori00fit-tech/Stremio-PS4/" MEDIA_COMMIT "/testdata/hls/clip.m3u8"},
+};
+// Public test hosts whose certificates must be refused.
+constexpr struct { const char* url; const char* fault; } kBadHosts[] = {
+    {"https://self-signed.badssl.com/", "self-signed"},
+    {"https://untrusted-root.badssl.com/", "unknown CA"},
+    {"https://wrong.host.badssl.com/", "wrong host"},
+    {"https://expired.badssl.com/", "expired"},
+};
+// What scripts/make-network-clips.sh and make-tracks-clip.sh produce: 20 s, 30 fps, 48 kHz.
+constexpr uint64_t kClipMs = 20 * 1000;
+constexpr uint32_t kClipFrames = 20 * 30, kClipAudioBlocks = 20 * 48000 / 1024;
+constexpr char kManifestPath[] = "/app0/assets/m0/manifest.json";
+
+std::string format(const char* f, ...) __attribute__((format(printf, 1, 2)));
+std::string format(const char* f, ...) {
+    char buffer[512];
+    va_list args;
+    va_start(args, f);
+    std::vsnprintf(buffer, sizeof buffer, f, args);
+    va_end(args);
+    return buffer;
+}
+
+std::string describe(const network::HttpResult& r) {
+    std::string text = format("0x%08X, TLS 0x%08X/0x%X, net 0x%X", static_cast<unsigned>(r.error),
+                              static_cast<unsigned>(r.ssl_error), r.ssl_detail,
+                              static_cast<unsigned>(r.net_error));
+    const std::string detail = network::certificate_detail(r.ssl_detail);
+    return detail.empty() ? text : text + " (" + detail + ")";
+}
+
+bool read_file(const char* path, std::vector<uint8_t>& out) {
+    FILE* f = std::fopen(path, "rb");
+    if (!f) return false;
+    out.clear();
+    uint8_t chunk[16 * 1024];
+    for (size_t n; (n = std::fread(chunk, 1, sizeof chunk, f)) > 0;)
+        out.insert(out.end(), chunk, chunk + n);
+    const bool ok = !std::ferror(f);
+    std::fclose(f);
+    return ok;
+}
+
+class Tests {
+public:
+    Tests(ui::Display& display, const ui::Font& font, input::Pad& pad, network::HttpClient& http)
+        : display_(display), font_(font), pad_(pad), http_(http) {}
+    void run(const std::string& crash_report);
+
+private:
+    enum Card { kDeep, kTracks, kKeyboard, kFull, kHls, kSeek, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
+    struct Seek { uint64_t at_ms, to_ms; };
+    struct Choice { uint64_t at_ms; int audio, subtitles; };
+    struct Playback {
+        std::vector<Seek> seeks;         // in: jumps to make on the way
+        std::vector<Choice> choices;     // in: changes of the tracks
+        // in: whether `text` is right for a picture at `ms`
+        bool (*subtitle_ok)(const player::Engine& player, uint64_t ms, const std::string& text) = nullptr;
+        uint32_t subtitles_right = 0, subtitles_wrong = 0;  // pictures with a text, pictures with a wrong one
+        std::string first_wrong;
+        uint64_t stop_ms = 0;            // in: stop here after the last jump
+        uint32_t first_picture_ms = 0;
+        double convert_ms = 0, present_ms = 0;
+        size_t seeks_done = 0;
+        uint32_t slowest_seek_ms = 0;
+        int64_t worst_landing_ms = 0;  // first picture after a jump, compared with its target
+        player::VideoPlayer::Stats stats;
+    };
+
+    void draw() {
+        auto canvas = display_.canvas();
+        app::draw_home(canvas, font_, cards_, selected_, app::log_path(), note_);
+        display_.present();
+    }
+    void finish(Card card, Status status) {
+        cards_[card].status = status;
+        app::logf("== %s: %s", cards_[card].title.c_str(),
+                  status == Status::Pass ? "PASS" : status == Status::Fail ? "FAIL" : "INCOMPLETE");
+        for (const auto& line : cards_[card].lines) app::logf("   %s", line.c_str());
+    }
+    void run_selected();
+    void run_http(Card card, const char* url);
+    void run_tls();
+    void run_json();
+    void run_controller();
+    static player::Run clip_run();
+    void play(const player::Source& source, player::Run& run, Playback& result);
+    void report_video(Card card, const player::Run& run, const Playback& playback, const std::string& third_line);
+    std::string play_stream(const char* server, const char* file, player::Run& run, Playback& playback);
+    void run_stream(Card card, const char* file);
+    void run_seek();
+    void run_deep();
+    void run_tracks();
+    void run_keyboard();
+    void run_speed();
+    void run_timing();
+
+    ui::Display& display_;
+    const ui::Font& font_;
+    input::Pad& pad_;
+    network::HttpClient& http_;
+    player::Engine player_;
+    player::Converter converter_;
+    std::vector<player::Cue> next_cues_;  // for the next file played
+    std::string downloaded_manifest_;
+    std::string note_ = APP_VERSION;
+    bool timed_before_ = false;
+    int selected_ = 0;
+    std::vector<app::TestCard> cards_{
+        {"HEVC 10-bit 1080p with sound, from the PKG", Status::Idle, {"No network: one beep and one flash every second"}},
+        {"Sound tracks and subtitles, from the PKG", Status::Idle, {"Changes both by itself: high beeps first, low beeps after 9 s"}},
+        {"Keyboard of the console", Status::Idle, {"Type something and confirm"}},
+        {"HEVC 1080p over HTTPS, our player", Status::Idle, {"5 Mbit/s MKV: one beep and one flash every second"}},
+        {"HLS over HTTPS, our player", Status::Idle, {"Five parts, H.264 + AAC: one beep and one flash every second"}},
+        {"MP4 over HTTPS, our player: seeking", Status::Idle, {"Jumps by itself to 12.5, 5 and 17 s; sound and picture must stay together"}},
+        {"Network: where the time goes", Status::Idle, {"Name lookup, connection and request, each twice"}},
+        {"Network: download speed", Status::Idle, {"One connection, then four and eight at the same time"}},
+        {"MKV over HTTPS, our player", Status::Idle, {"The same pictures with E-AC-3 5.1 sound, mixed down to stereo"}},
+        {"HTTPS: Cinemeta add-on", Status::Idle, {kCinemetaUrl}},
+        {"HTTPS: Stremio account API", Status::Idle, {kApiUrl}},
+        {"TLS: refuses bad certificates", Status::Idle, {"Self-signed, unknown CA, wrong host and expired must all be refused"}},
+        {"JSON: add-on manifest", Status::Idle, {"Parses the bundled manifest and the downloaded one"}},
+        {"DualShock 4", Status::Idle, {"Press all direction and shape buttons"}},
+        {"Crash report", Status::Idle, {"Cross ends the app with an error ON PURPOSE. Start it again: the report must be here"}},
+    };
+};
+
+void Tests::run_http(Card card, const char* url) {
+    auto& lines = cards_[card].lines;
+    lines = {url};
+    const network::HttpResult r = http_.get(url);
+    if (r.ok) {
+        lines.push_back(format("HTTP %d, %lu bytes, %u ms, certificate verified", r.status,
+                               static_cast<unsigned long>(r.body.size()), r.milliseconds));
+        if (card == kHttps && r.status == 200) downloaded_manifest_ = r.body;
+    } else {
+        lines.push_back(std::string(network::cause_text(r.cause())) + "  " + describe(r));
+        const std::time_t now = std::time(nullptr);
+        char date[32] = "?";
+        if (const std::tm* utc = std::gmtime(&now))
+            std::snprintf(date, sizeof date, "%04d-%02d-%02d %02d:%02d", utc->tm_year + 1900, utc->tm_mon + 1,
+                          utc->tm_mday, utc->tm_hour, utc->tm_min);
+        // A wrong clock makes valid certificates look expired.
+        lines.push_back(format("%s after %u ms, console clock %s UTC", r.step, r.milliseconds, date));
+    }
+    // For the API any answer proves the TLS connection; the root has no page.
+    finish(card, r.ok && (card == kApi || r.status == 200) ? Status::Pass : Status::Fail);
+}
+
+// Refusing bad certificates only means something if good ones are accepted, and
+// only when the certificate is the reason: a timeout proves nothing.
+void Tests::run_tls() {
+    auto& lines = cards_[kTls].lines;
+    const network::HttpResult good = http_.get(kCinemetaUrl);
+    lines = {good.ok ? "Good certificate: accepted"
+                     : std::string("Good certificate: ") + network::cause_text(good.cause()) + "  " +
+                           describe(good)};
+    int refused = 0;
+    std::string accepted, unclear;
+    for (const auto& host : kBadHosts) {
+        const network::HttpResult r = http_.get(host.url);
+        app::logf("tls: %s -> %s %s", host.url, r.ok ? "ACCEPTED" : network::cause_text(r.cause()),
+                  describe(r).c_str());
+        if (r.ok) accepted += std::string(accepted.empty() ? "" : ", ") + host.fault;
+        else if (r.cause() == network::Cause::Certificate) ++refused;
+        else unclear += std::string(unclear.empty() ? "" : ", ") + host.fault;
+    }
+    lines.push_back(format("Refused because of the certificate: %d of %d", refused,
+                           static_cast<int>(std::size(kBadHosts))));
+    if (!accepted.empty()) lines.push_back("ACCEPTED, must not be: " + accepted);
+    else if (!unclear.empty()) lines.push_back("Failed for another reason, see log: " + unclear);
+    finish(kTls, !accepted.empty()                ? Status::Fail
+                 : good.ok && unclear.empty()     ? Status::Pass
+                                                  : Status::Incomplete);
+}
+
+void Tests::run_json() {
+    auto& lines = cards_[kJson].lines;
+    lines.clear();
+    bool pass = true;
+    const auto check = [&](const char* label, const std::string& text) {
+        stremio::Manifest m;
+        std::string error;
+        if (stremio::parse_manifest(text, m, error)) {
+            lines.push_back(format("%s: PASS, %s %s, %lu resources, %lu catalogs", label, m.name.c_str(),
+                                   m.version.c_str(), static_cast<unsigned long>(m.resources.size()),
+                                   static_cast<unsigned long>(m.catalogs.size())));
+        } else {
+            lines.push_back(format("%s: FAIL, %s", label, error.c_str()));
+            pass = false;
+        }
+    };
+    std::vector<uint8_t> file;
+    if (read_file(kManifestPath, file)) {
+        check("Bundled", std::string(file.begin(), file.end()));
+    } else {
+        lines.push_back(format("Bundled: FAIL, cannot read %s", kManifestPath));
+        pass = false;
+    }
+    if (downloaded_manifest_.empty()) lines.push_back("Downloaded: NOT RUN, run the Cinemeta test first");
+    else check("Downloaded", downloaded_manifest_);
+    finish(kJson, !pass                          ? Status::Fail
+                  : downloaded_manifest_.empty() ? Status::Incomplete
+                                                 : Status::Pass);
+}
+
+void Tests::run_controller() {
+    static const struct { uint32_t bit; const char* name; } buttons[] = {
+        {ORBIS_PAD_BUTTON_UP, "Up"},           {ORBIS_PAD_BUTTON_DOWN, "Down"},
+        {ORBIS_PAD_BUTTON_LEFT, "Left"},       {ORBIS_PAD_BUTTON_RIGHT, "Right"},
+        {ORBIS_PAD_BUTTON_TRIANGLE, "Triangle"}, {ORBIS_PAD_BUTTON_CIRCLE, "Circle"},
+        {ORBIS_PAD_BUTTON_CROSS, "Cross"},     {ORBIS_PAD_BUTTON_SQUARE, "Square"},
+    };
+    auto& lines = cards_[kController].lines;
+    uint32_t seen = 0;
+    for (;;) {
+        std::string missing;
+        for (const auto& b : buttons)
+            if (!(seen & b.bit)) missing += (missing.empty() ? "" : ", ") + std::string(b.name);
+        if (missing.empty()) {
+            lines = {"All direction and shape buttons work"};
+            finish(kController, Status::Pass);
+            return;
+        }
+        lines = {"Press: " + missing, "Options stops the test"};
+        draw();  // waits for vsync
+        pad_.poll();
+        if (pad_.pressed() & ORBIS_PAD_BUTTON_OPTIONS) {
+            lines = {"Stopped. Not seen: " + missing};
+            finish(kController, Status::Fail);
+            return;
+        }
+        seen |= pad_.pressed();
+    }
+}
+
+// Plays until the end or until it fails and records what happened in `run`.
+void Tests::play(const player::Source& source, player::Run& run, Playback& result) {
+    player::Engine& player = player_;
+    using State = player::VideoPlayer::State;
+    const uint64_t opened_at = sceKernelGetProcessTime();
+    player.set_subtitles(std::move(next_cues_));
+    next_cues_.clear();
+    player.open(source);
+
+    uint64_t convert_us = 0, present_us = 0;
+    uint32_t drawn = 0;
+    uint64_t jumped_at = 0;
+    uint64_t shown_at = 0;
+    size_t choices_done = 0;
+    std::string subtitle;
+    player::Rect rect{};
+    auto canvas = display_.canvas();
+    const player::Rect area{0, 0, canvas.width(), canvas.height() - app::kPlayerBarHeight};
+
+    uint64_t awake_at = 0;
+    while (player.state() == State::Opening || player.state() == State::Playing) {
+        // Without button presses the console would dim the screen and go to sleep.
+        if (const uint64_t now = sceKernelGetProcessTime(); now - awake_at > 1000 * 1000) {
+            awake_at = now;
+            sceSystemServicePowerTick();
+        }
+        pad_.poll();
+        const uint32_t pressed = pad_.pressed();
+        bool redraw = false;
+        if (pressed & ORBIS_PAD_BUTTON_CIRCLE) {
+            run.interrupted = true;
+            break;
+        }
+        if (pressed & ORBIS_PAD_BUTTON_CROSS) {
+            player.set_paused(!player.paused());
+            run.interrupted = true;
+            redraw = drawn > 0;
+        }
+        const uint64_t position = player.position_ms();
+        if (!jumped_at && result.seeks_done < result.seeks.size() &&
+            position >= result.seeks[result.seeks_done].at_ms && drawn > 0) {
+            jumped_at = sceKernelGetProcessTime();
+            shown_at = 0;  // the jump is not a gap
+            player.seek(result.seeks[result.seeks_done].to_ms);
+        } else if (!jumped_at && !result.seeks.empty() && result.seeks_done == result.seeks.size() &&
+                   position >= result.stop_ms) {
+            break;
+        }
+        if (choices_done < result.choices.size() && position >= result.choices[choices_done].at_ms && drawn > 0) {
+            const Choice& c = result.choices[choices_done++];
+            player.select_tracks(c.audio, c.subtitles);
+        }
+        if (pressed & (ORBIS_PAD_BUTTON_SQUARE | ORBIS_PAD_BUTTON_TRIANGLE)) {
+            const auto next = [](const std::vector<player::Track>& tracks, int from, bool none) {
+                for (int n = from + 1; n < static_cast<int>(tracks.size()); ++n)
+                    if (tracks[static_cast<size_t>(n)].supported) return n;
+                if (none) return -1;
+                for (int n = 0; n < from; ++n)
+                    if (tracks[static_cast<size_t>(n)].supported) return n;
+                return from;
+            };
+            run.interrupted = true;
+            const bool sound = pressed & ORBIS_PAD_BUTTON_SQUARE;
+            player.select_tracks(sound ? next(player.info().audio, player.audio_track(), false) : player.audio_track(),
+                                 sound ? player.subtitle_track() : next(player.info().subtitles, player.subtitle_track(), true));
+        }
+        if (pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) run.interrupted = true;
+        if (pressed & ORBIS_PAD_BUTTON_LEFT) player.seek(position > 5000 ? position - 5000 : 0);
+        if ((pressed & ORBIS_PAD_BUTTON_RIGHT) && position + 5000 < player.duration_ms())
+            player.seek(position + 5000);
+
+        player::Nv12Image image;
+        const bool new_frame = player.update(image);
+        if (new_frame) {
+            if (jumped_at) {
+                const auto wait = static_cast<uint32_t>((sceKernelGetProcessTime() - jumped_at) / 1000);
+                const int64_t landing = static_cast<int64_t>(player.position_ms()) -
+                                        static_cast<int64_t>(result.seeks[result.seeks_done].to_ms);
+                app::logf("seek: first picture at %lu ms, %+ld ms from the target, after %u ms",
+                          player.position_ms(), landing, wait);
+                result.slowest_seek_ms = std::max(result.slowest_seek_ms, wait);
+                if (std::llabs(landing) > std::llabs(result.worst_landing_ms)) result.worst_landing_ms = landing;
+                ++result.seeks_done;
+                jumped_at = 0;
+            }
+            const uint64_t start = sceKernelGetProcessTime();
+            if (drawn == 0) {
+                result.first_picture_ms = static_cast<uint32_t>((start - opened_at) / 1000);
+                canvas.rect(0, 0, canvas.width(), canvas.height(), 0);
+            }
+            rect = player::fit(image.width, image.height, area.w, area.h);
+            converter_.draw(image, canvas.row(0), canvas.stride(), rect);
+            convert_us += sceKernelGetProcessTime() - start;
+            subtitle = player.subtitle();
+            if (!subtitle.empty()) app::draw_subtitle(canvas, font_, subtitle, rect.x, rect.y, rect.w, rect.h);
+            if (result.subtitle_ok) {
+                if (!result.subtitle_ok(player, player.position_ms(), subtitle)) {
+                    if (result.subtitles_wrong++ == 0)
+                        result.first_wrong = format("at %lu ms: '%s'", player.position_ms(), subtitle.c_str());
+                } else if (!subtitle.empty()) {
+                    ++result.subtitles_right;
+                }
+            }
+            ++drawn;
+            redraw = true;
+        }
+        if (!redraw) {
+            sceKernelUsleep(1000);
+            continue;
+        }
+        const auto s = player.stats();
+        app::draw_player_bar(canvas, font_, player.position_ms(), player.duration_ms(),
+                             player.paused(),
+                             format("sound %d  subtitles %d  %ux%u  frame %u  sync %+.0f ms  convert %.1f ms",
+                                    player.audio_track() + 1, player.subtitle_track() + 1, s.width, s.height, s.video_frames,
+                                    run.sync.smoothed_ms(),
+                                    drawn ? static_cast<double>(convert_us) / drawn / 1000 : 0.0));
+        const uint64_t start = sceKernelGetProcessTime();
+        display_.present();
+        const uint64_t now = sceKernelGetProcessTime();
+        present_us += now - start;
+        if (!new_frame) continue;
+        if (shown_at && now - shown_at > run.longest_gap_us) run.longest_gap_us = now - shown_at;
+        shown_at = now;
+        int64_t offset = 0;
+        if (player.sync_offset(offset)) run.sync.add(offset);
+    }
+
+    run.finished = player.state() == State::Finished;
+    if (player.state() == State::Failed) run.error = player.error();
+    player.close();  // first: closing can fail too, and settles the memory counters
+    const auto s = result.stats = player.stats();
+    run.frames = s.video_frames;
+    run.audio_blocks = s.audio_blocks;
+    run.audio_errors = s.audio_errors;
+    run.first_frame_ms = s.first_frame_ms;
+    run.last_frame_ms = player.position_ms();
+    result.convert_ms = drawn ? static_cast<double>(convert_us) / drawn / 1000 : 0;
+    result.present_ms = drawn ? static_cast<double>(present_us) / drawn / 1000 : 0;
+}
+
+void Tests::report_video(Card card, const player::Run& run, const Playback& playback,
+                       const std::string& third_line) {
+    const auto& s = playback.stats;
+    std::vector<std::string> problems;
+    const player::Verdict verdict = player::judge(run, problems);
+    std::string summary;
+    for (const auto& p : problems) summary += (summary.empty() ? "" : "; ") + p;
+    if (summary.empty())
+        summary = verdict == player::Verdict::Pass
+                      ? "Measurements are good. Confirm by eye and ear: colours, motion, beep with flash"
+                      : "Stopped, paused or seeked: play it once untouched to finish the test";
+    cards_[card].lines = {
+        summary,
+        format("%u/%u frames %ux%u, %u/%u audio blocks, sync worst %+.0f ms, longest gap %lu ms",
+               run.frames, run.expected_frames, s.width, s.height, run.audio_blocks,
+               run.expected_audio_blocks, run.sync.worst_ms(),
+               static_cast<unsigned long>(run.longest_gap_us / 1000)),
+        third_line};
+    finish(card, verdict == player::Verdict::Pass   ? Status::Pass
+                 : verdict == player::Verdict::Fail ? Status::Fail
+                                                    : Status::Incomplete);
+}
+
+player::Run Tests::clip_run() {
+    player::Run run;
+    run.length_ms = kClipMs;
+    run.expected_frames = kClipFrames;
+    run.expected_audio_blocks = kClipAudioBlocks;
+    return run;
+}
+
+// Plays a clip from the network once and describes how the network did.
+std::string Tests::play_stream(const char* server, const char* file, player::Run& run,
+                             Playback& playback) {
+    const std::string url = std::string(server) + file;
+    const auto describe_failure = [&](const network::HttpResult& e) {
+        return format("%s: %s, HTTP %d, %s", e.step, network::cause_text(e.cause()), e.status, describe(e).c_str());
+    };
+    if (const int rc = http_.init(); rc < 0) {
+        run.error = format("%s failed 0x%08X", http_.failed_step(), static_cast<unsigned>(rc));
+        return "";
+    }
+    network::NetworkIo io(http_);
+    player::Source source;
+    source.path = url;
+    source.io = &io;
+    source.open_timeout_ms = 30000;
+    play(source, run, playback);
+    const auto net = io.stats();
+    const auto& e = io.last_error();
+    if (*e.step || e.status) {
+        app::logf("stream: last failed request: %s", describe_failure(e).c_str());
+        if (!run.error.empty()) run.error += ", " + describe_failure(e);
+    }
+    app::logf("stream: %s: %u frames, error '%s'", url.c_str(), run.frames, run.error.c_str());
+    return format("first picture after %u ms, %u requests (%u failed), %.1f MB, slowest %u ms, convert %.1f ms, "
+                  "%u dropped, %u stalls",
+                  playback.first_picture_ms, net.requests, net.failures,
+                  static_cast<double>(net.bytes) / (1 << 20), net.slowest_ms, playback.convert_ms,
+                  playback.stats.dropped_frames, playback.stats.stalls);
+}
+
+// Tries the second server only while no picture has appeared, so that one
+// unsuitable server does not decide the question.
+void Tests::run_stream(Card card, const char* file) {
+    std::string failures;
+    for (const char* server : {kMediaServer, kMediaServer2}) {
+        cards_[card].lines = {"Opening, Circle stops"};
+        draw();
+        player::Run run = clip_run();
+        Playback playback;
+        const std::string network = play_stream(server, file, run, playback);
+        if (run.frames > 0 || run.interrupted) {
+            report_video(card, run, playback, network);
+            return;
+        }
+        failures += (failures.empty() ? "" : " | ") + (run.error.empty() ? "no picture" : run.error);
+    }
+    cards_[card].lines = {"No picture from either server", failures};
+    finish(card, Status::Fail);
+}
+
+void Tests::run_seek() {
+    cards_[kSeek].lines = {"Opening, Circle stops"};
+    draw();
+    player::Run run = clip_run();
+    Playback playback;
+    playback.seeks = {{3000, 12500}, {15500, 5000}, {8000, 17000}};
+    playback.stop_ms = 19000;
+    const std::string network = play_stream(kMediaServer, "clip.mp4", run, playback);
+    std::string problem = run.error;
+    if (problem.empty() && playback.seeks_done < playback.seeks.size()) problem = "not all jumps were made";
+    if (problem.empty() && std::llabs(playback.worst_landing_ms) > 50) problem = "a jump landed in the wrong place";
+    if (problem.empty() && (run.sync.samples() < 200 || std::fabs(run.sync.worst_ms()) > 100))
+        problem = "sound and picture are apart";
+    if (problem.empty() && (run.longest_gap_us > 200000 || run.audio_errors > 0)) problem = "playback was not smooth";
+    cards_[kSeek].lines = {
+        run.interrupted    ? "Stopped or used by hand: let it run to the end to finish the test"
+        : !problem.empty() ? problem
+                           : "Jumps are exact. Confirm by eye and ear: beep with flash after every jump",
+        format("%lu/%lu jumps, slowest %u ms, worst landing %+ld ms, sync worst %+.0f ms, longest gap %lu ms",
+               playback.seeks_done, playback.seeks.size(), playback.slowest_seek_ms, playback.worst_landing_ms,
+               run.sync.worst_ms(), static_cast<unsigned long>(run.longest_gap_us / 1000)),
+        network};
+    finish(kSeek, run.interrupted ? Status::Incomplete : problem.empty() ? Status::Pass : Status::Fail);
+}
+
+// No network, so only the player itself is tested.
+void Tests::run_deep() {
+    player::LocalIo io;
+    player::Source source;
+    source.path = "/app0/assets/m0/tracks.mkv";
+    source.io = &io;
+    player::Run run = clip_run();
+    Playback playback;
+    play(source, run, playback);
+    report_video(kDeep, run, playback,
+                 format("first picture after %u ms, convert %.1f ms on 4 cores, %u dropped, %u stalls",
+                        playback.first_picture_ms, playback.convert_ms, playback.stats.dropped_frames,
+                        playback.stats.stalls));
+}
+
+// The clip has a numbered subtitle in the first 1.5 of every 2 seconds, see
+// make-tracks-clip.sh.
+void Tests::run_tracks() {
+    player::LocalIo io;
+    player::Source source;
+    source.path = "/app0/assets/m0/tracks.mkv";
+    source.io = &io;
+    std::vector<uint8_t> file;
+    if (!read_file("/app0/assets/m0/tracks.srt", file)) {
+        cards_[kTracks].lines = {"Cannot read the bundled subtitles"};
+        finish(kTracks, Status::Fail);
+        return;
+    }
+    next_cues_ = player::parse_subtitles(std::string(file.begin(), file.end()));
+    player::Run run = clip_run();
+    Playback playback;
+    playback.choices = {{4800, 0, 0}, {8800, 1, 0}, {12800, 1, 1}, {16800, 0, -1}};
+    playback.subtitle_ok = [](const player::Engine& player, uint64_t ms, const std::string& text) {
+        const int track = player.subtitle_track();
+        const std::string number = std::to_string(ms / 2000);
+        const std::string want = track == 0   ? "English subtitle number " + number
+                                 : track == 1 ? "Sous-titre fran\u00e7ais num\u00e9ro " + number +
+                                                    "\nDeuxi\u00e8me ligne : \u00e9 \u00e0 \u00e7 \u0153"
+                                              : "Subtitle " + number + " from a separate file";
+        const uint64_t into = ms % 2000;
+        if (into > 1995 || (into > 1470 && into < 1530)) return true;  // rounding
+        return text == (into < 1500 ? want : "");
+    };
+    play(source, run, playback);
+    const auto& s = playback.stats;
+    std::string problem = run.error;
+    if (problem.empty() && !run.finished) problem = "did not reach the end";
+    if (problem.empty() && playback.subtitles_wrong > 0) problem = "wrong subtitle " + playback.first_wrong;
+    if (problem.empty() && playback.subtitles_right < 400) problem = "subtitles missing";
+    if (problem.empty() && (run.sync.samples() < 400 || std::fabs(run.sync.worst_ms()) > 100))
+        problem = "sound and picture are apart";
+    cards_[kTracks].lines = {
+        run.interrupted    ? "Stopped or used by hand: let it run to the end to finish the test"
+        : !problem.empty() ? problem
+                           : "Subtitles are right. Confirm by ear: high beeps, low from 9 to 17 s, then high",
+        format("%u pictures with the right subtitle, %u wrong, %lu sound and %lu subtitle tracks", playback.subtitles_right,
+               playback.subtitles_wrong, player_.info().audio.size(), player_.info().subtitles.size()),
+        format("sync worst %+.0f ms, longest gap %lu ms, %u stalls", run.sync.worst_ms(),
+               static_cast<unsigned long>(run.longest_gap_us / 1000), s.stalls)};
+    finish(kTracks, run.interrupted ? Status::Incomplete : problem.empty() ? Status::Pass : Status::Fail);
+}
+
+void Tests::run_keyboard() {
+    std::string text = "caf\u00e9", error;
+    const auto result = input::edit_text("Stremio PS4: type something", false, text, error, [this] { draw(); });
+    pad_.poll();  // the button that closed the keyboard is not for us
+    auto& lines = cards_[kKeyboard].lines;
+    if (result == input::KeyboardResult::Done) lines = {"Received: '" + text + "'", "Is this what you typed?"};
+    else lines = {result == input::KeyboardResult::Failed ? error : "Closed without confirming"};
+    finish(kKeyboard, result == input::KeyboardResult::Done     ? Status::Pass
+                      : result == input::KeyboardResult::Failed ? Status::Fail
+                                                                : Status::Incomplete);
+}
+
+// How much video the connection can carry, and whether several help.
+void Tests::run_speed() {
+    cards_[kSpeed].lines = {"Measuring..."};
+    draw();
+    const std::string url = std::string(kMediaServer) + "hevc.mkv";
+    std::vector<std::string> lines;
+    bool pass = true;
+    for (const int connections : {1, 4, 8}) {
+        const network::Speed s = network::measure_speed(http_, url, connections);
+        pass = pass && s.failures == 0;
+        lines.push_back(format("%d connection%s: %.1f MB in %u ms, %.1f Mbit/s, %u failed", connections,
+                               connections > 1 ? "s" : "", static_cast<double>(s.bytes) / (1 << 20), s.milliseconds,
+                               s.milliseconds ? static_cast<double>(s.bytes) * 8 / 1000 / s.milliseconds : 0.0,
+                               s.failures));
+    }
+    cards_[kSpeed].lines = lines;
+    finish(kSpeed, pass ? Status::Pass : Status::Fail);
+}
+
+// Splits the time to reach a server into its parts. Run it first after starting
+// the app: only then does it show the cold start.
+void Tests::run_timing() {
+    auto& lines = cards_[kTiming].lines;
+    lines = {"Measuring..."};
+    draw();
+    const uint64_t start = sceKernelGetProcessTime();
+    const int rc = http_.init();
+    const auto init_ms = static_cast<uint32_t>((sceKernelGetProcessTime() - start) / 1000);
+    app::logf("timing: network libraries ready after %u ms -> 0x%08X", init_ms, static_cast<unsigned>(rc));
+    if (!timed_before_) note_ = format("Network libraries started in %u ms", init_ms);
+    app::logf("timing: this is the %s run", timed_before_ ? "repeated" : "first");
+    timed_before_ = true;
+    if (rc < 0) {
+        lines = {format("%s failed 0x%08X", http_.failed_step(), static_cast<unsigned>(rc))};
+        finish(kTiming, Status::Fail);
+        return;
+    }
+    lines.clear();
+    bool pass = true;
+    for (const auto& target : kTimingTargets) {
+        const network::HostTiming t = network::measure_host(target.host);
+        const network::HttpResult first = http_.get(target.url), second = http_.get(target.url);
+        std::string text = format("%s: name %u, again %u, connect %u, request %u, again %u ms", target.host,
+                                  t.dns_ms, t.dns_again_ms, t.connect_ms, first.milliseconds,
+                                  second.milliseconds);
+        if (t.failed_step)
+            text += format("  %s 0x%08X", t.failed_step, static_cast<unsigned>(t.error));
+        for (const auto* r : {&first, &second})
+            if (!r->ok) text += std::string("  ") + network::cause_text(r->cause()) + " " + describe(*r);
+        pass = pass && !t.failed_step && first.ok && second.ok;
+        lines.push_back(text);
+    }
+    finish(kTiming, pass ? Status::Pass : Status::Fail);
+}
+
+void Tests::run_selected() {
+    const Card card = static_cast<Card>(selected_);
+    cards_[card].status = Status::Running;
+    draw();
+    switch (card) {
+        case kDeep: run_deep(); break;
+        case kTracks: run_tracks(); break;
+        case kKeyboard: run_keyboard(); break;
+        case kFull: run_stream(card, "hevc.mkv"); break;
+        case kHls: run_stream(card, "hls/clip.m3u8"); break;
+        case kMkv: run_stream(card, "clip.mkv"); break;
+        case kSeek: run_seek(); break;
+        case kSpeed: run_speed(); break;
+        case kTiming: run_timing(); break;
+        case kHttps: run_http(card, kCinemetaUrl); break;
+        case kApi: run_http(card, kApiUrl); break;
+        case kTls: run_tls(); break;
+        case kJson: run_json(); break;
+        case kController: run_controller(); break;
+        case kCrash:
+            app::logf("crash: on purpose");
+            *reinterpret_cast<volatile int*>(0x10) = 1;
+            break;
+    }
+}
+
+void Tests::run(const std::string& crash_report) {
+    if (!crash_report.empty()) {
+        auto& lines = cards_[kCrash].lines;
+        lines = {"The last run crashed and was recorded", crash_report.substr(0, crash_report.find('\n'))};
+        cards_[kCrash].status = Status::Pass;
+    }
+    draw();
+    for (;;) {
+        pad_.poll();
+        const uint32_t pressed = pad_.pressed();
+        const int count = static_cast<int>(cards_.size());
+        if (pressed & (ORBIS_PAD_BUTTON_OPTIONS | ORBIS_PAD_BUTTON_CIRCLE)) return;
+        if (pressed & ORBIS_PAD_BUTTON_UP) selected_ = (selected_ + count - 1) % count;
+        if (pressed & ORBIS_PAD_BUTTON_DOWN) selected_ = (selected_ + 1) % count;
+        if (pressed & ORBIS_PAD_BUTTON_CROSS) run_selected();
+        draw();
+    }
+}
+
+}  // namespace
+
+namespace app {
+void run_tests(ui::Display& display, const ui::Font& font, input::Pad& pad, network::HttpClient& http,
+               const std::string& crash_report) {
+    // Too large for the stack.
+    std::make_unique<Tests>(display, font, pad, http)->run(crash_report);
+}
+}  // namespace app

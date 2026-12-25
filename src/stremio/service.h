@@ -1,0 +1,69 @@
+// Runs stremio-core on a thread of its own and answers its requests.
+#pragma once
+
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <string>
+
+#include "network/disk_cache.h"
+#include "network/web.h"
+#include "platform/threads.h"
+#include "stremio/content.h"
+#include "stremio/library.h"
+
+namespace stremio {
+
+class Service : public Library {
+public:
+    struct Options {
+        network::WebFactory web;
+        std::string storage;  // folder of the library's own data, has to exist
+        std::string cache;    // folder of kept answers, has to exist; "" for none
+        std::function<void(const std::string&)> log;  // from any thread
+    };
+
+    // There can only be one in the life of the process.
+    explicit Service(Options options);
+    ~Service() override;
+
+    void start();
+
+    void load_board() override;
+    void load_board_rows(int from, int to) override;
+    void search(const std::string& query) override;
+    void open_details(const std::string& type, const std::string& id, const std::string& video) override;
+    void close_details() override;
+    void retry() override;
+    std::shared_ptr<const Catalogs> board() const override;
+    std::shared_ptr<const Catalogs> search_results() const override;
+    std::shared_ptr<const Details> details() const override;
+    uint32_t version() const override;
+
+private:
+    struct Request {
+        uint64_t id = 0;
+        std::string method, url, body;
+    };
+    struct Callbacks;
+    static constexpr int kWorkers = 4;
+
+    void work();
+    void answer(network::Web& web, const Request& request);
+    std::string storage_path(const std::string& key) const;
+
+    const Options options_;
+    network::DiskCache cache_;
+    platform::Thread core_, workers_[kWorkers];
+
+    mutable platform::Mutex mutex_{"stremio"};  // guards everything below
+    platform::Condition arrived_{"stremio"};
+    std::deque<Request> requests_;
+    bool stop_ = false;
+    std::shared_ptr<const Catalogs> board_, search_;
+    std::shared_ptr<const Details> details_;
+    uint32_t version_ = 0;
+};
+
+}  // namespace stremio

@@ -1,0 +1,27 @@
+# Stremio's own library (MIT) for the PS4, behind the C functions of
+# src/stremio/stremio_core.h.
+[package]
+name = "stremio-ps4-core"
+version = "0.5.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "stremio_ps4_core"
+crate-type = ["staticlib"]
+
+[dependencies]
+chrono = "0.4"
+futures = "0.3"
+http = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_path_to_error = "0.1"
+url = "2"
+stremio-core = { git = "https://github.com/Stremio/stremio-core", rev = "e0b1862fd4b5a1f5714dba4d824ead0f580e9372", features = ["derive"] }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

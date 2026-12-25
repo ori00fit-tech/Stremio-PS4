@@ -1,0 +1,13 @@
+Lets the HLS demuxer accept http(s) addresses although FFmpeg is built without
+network protocols: the application opens every address through io_open.
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -665,6 +665,8 @@
+     if (!proto_name)
+         proto_name = avio_find_protocol_name(url);
+ 
++    if (!proto_name && (av_strstart(url, "http://", NULL) || av_strstart(url, "https://", NULL)))
++        proto_name = av_strstart(url, "https", NULL) ? "https" : "http";
+     if (!proto_name)
+         return AVERROR_INVALIDDATA;
+ 

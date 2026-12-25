@@ -23,6 +23,7 @@ set(CMAKE_C_FLAGS_INIT "${flags}")
 # musl's locks and libc++'s guards are only relied on from the main thread.
 set(CMAKE_CXX_FLAGS_INIT "${flags} -nostdinc++ -isystem ${PS4_SDK}/include/c++/v1 -fno-threadsafe-statics")
 
+# Every target names its linker script in LINK_FLAGS.
 find_program(PS4_LD NAMES ld.lld REQUIRED)
 set(CMAKE_CXX_LINK_EXECUTABLE
-  "${PS4_LD} -m elf_x86_64 -pie --script ${PS4_SDK}/link.x --eh-frame-hdr <OBJECTS> -o <TARGET> -L${PS4_SDK}/lib <LINK_LIBRARIES> ${PS4_SDK}/lib/crt1.o")
+  "${PS4_LD} -m elf_x86_64 -pie <LINK_FLAGS> --eh-frame-hdr <OBJECTS> -o <TARGET> -L${PS4_SDK}/lib <LINK_LIBRARIES> ${PS4_SDK}/lib/crt1.o")

@@ -17,3 +17,15 @@ ffmpeg -hide_banner -loglevel error -y \
 ffmpeg -hide_banner -loglevel error -y -i "$OUT/clip.mp4" -c copy \
   -f hls -hls_time 4 -hls_playlist_type vod \
   -hls_segment_filename "$OUT/hls/clip%d.ts" "$OUT/hls/clip.m3u8"
+# The same pictures as MKV with E-AC-3 5.1 sound: needs our own engine, a software
+# sound decoder and a downmix to stereo.
+ffmpeg -hide_banner -loglevel error -y -i "$OUT/clip.mp4" -c:v copy \
+  -af "pan=5.1|FL=c0|FR=c1|FC=0.3*c0|LFE=0*c0|BL=0.3*c0|BR=0.3*c1" -c:a eac3 -b:a 192k "$OUT/clip.mkv"
+# 1080p HEVC at a bit rate one connection to the console did not reach (3.3 Mbit/s).
+ffmpeg -hide_banner -loglevel error -y \
+  -f lavfi -i "testsrc2=size=1920x1080:rate=30:duration=20" -i "$OUT/clip.mp4" -map 0:v -map 1:a \
+  -vf "drawbox=x=1500:y=690:w=330:h=330:color=black:t=fill,drawbox=x=1500:y=690:w=330:h=330:color=white:t=fill:enable='lt(mod(t,1),0.1)',format=yuv420p" \
+  -c:v libx265 -preset fast -b:v 5M \
+  -x265-params "log-level=error:level-idc=4:vbv-maxrate=8000:vbv-bufsize=8000:keyint=60:min-keyint=60:scenecut=0:open-gop=0" \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
+  -c:a copy "$OUT/hevc.mkv"

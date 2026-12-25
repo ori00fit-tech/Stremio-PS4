@@ -9,25 +9,11 @@
 #pragma GCC diagnostic ignored "-Wunused-function"
 #include "stb/stb_truetype.h"
 #pragma GCC diagnostic pop
+#include "ui/arabic.h"
+#include "ui/utf8.h"
 
 namespace ui {
 namespace {
-
-// Decodes one code point and advances `i`. Malformed input yields U+FFFD.
-uint32_t next_codepoint(const std::string& s, size_t& i) {
-    const auto byte = [&](size_t k) { return static_cast<uint8_t>(s[k]); };
-    const uint8_t lead = byte(i++);
-    if (lead < 0x80) return lead;
-    int extra = lead >= 0xF0 && lead < 0xF8 ? 3 : lead >= 0xE0 && lead < 0xF0 ? 2
-              : lead >= 0xC2 && lead < 0xE0 ? 1 : 0;
-    if (extra == 0) return 0xFFFD;
-    uint32_t cp = lead & (0x3F >> extra);
-    for (; extra > 0; --extra) {
-        if (i >= s.size() || (byte(i) & 0xC0) != 0x80) return 0xFFFD;
-        cp = (cp << 6) | (byte(i++) & 0x3F);
-    }
-    return cp;
-}
 
 uint32_t blend(uint32_t dst, uint32_t src, uint32_t alpha) {
     const uint32_t inv = 255 - alpha;
@@ -54,79 +40,160 @@ bool Font::load(const std::vector<uint8_t>& data) {
     return true;
 }
 
-Font::~Font() {
-    for (Glyph* g : cache_) delete g;
-    delete static_cast<stbtt_fontinfo*>(info_);
+Font::~Font() { delete static_cast<stbtt_fontinfo*>(info_); }
+
+bool Font::has(uint32_t cp) const {
+    return info_ && stbtt_FindGlyphIndex(static_cast<const stbtt_fontinfo*>(info_), static_cast<int>(cp)) != 0;
 }
 
-const Font::Glyph* Font::glyph(uint32_t cp, int size) const {
-    for (const Glyph* g : cache_)
-        if (g->codepoint == cp && g->size == size) return g;
-
-    const auto* info = static_cast<const stbtt_fontinfo*>(info_);
+const Font::Glyph& Font::glyph(uint32_t cp, int size) const {
+    const auto [at, fresh] = cache_.try_emplace(uint64_t{cp} << 32 | static_cast<uint32_t>(size));
+    Glyph& g = at->second;
+    if (!fresh) return g;
+    const Font& from = !has(cp) && fallback_ && fallback_->has(cp) ? *fallback_ : *this;
+    const auto* info = static_cast<const stbtt_fontinfo*>(from.info_);
     const float scale = stbtt_ScaleForPixelHeight(info, static_cast<float>(size));
     int advance = 0, bearing = 0;
     stbtt_GetCodepointHMetrics(info, static_cast<int>(cp), &advance, &bearing);
-
-    auto* g = new Glyph{};
-    g->codepoint = cp;
-    g->size = size;
-    g->advance = static_cast<float>(advance) * scale;
+    g.advance = static_cast<float>(advance) * scale;
     uint8_t* bitmap = stbtt_GetCodepointBitmap(info, scale, scale, static_cast<int>(cp),
-                                               &g->width, &g->height, &g->xoff, &g->yoff);
+                                               &g.width, &g.height, &g.xoff, &g.yoff);
     if (bitmap) {
-        g->coverage.assign(bitmap, bitmap + static_cast<size_t>(g->width) * g->height);
+        g.coverage.assign(bitmap, bitmap + static_cast<size_t>(g.width) * g.height);
         stbtt_FreeBitmap(bitmap, nullptr);
     } else {
-        g->width = g->height = 0;
+        g.width = g.height = 0;
     }
-    cache_.push_back(g);
     return g;
 }
 
+void Canvas::clip(int x, int y, int w, int h) {
+    left_ = std::max(x, 0);
+    top_ = std::max(y, 0);
+    right_ = std::min(x + w, width_);
+    bottom_ = std::min(y + h, height_);
+}
+
 void Canvas::rect(int x, int y, int w, int h, Color color) {
-    const int x0 = std::max(x, 0), x1 = std::min(x + w, width_);
-    const int y0 = std::max(y, 0), y1 = std::min(y + h, height_);
+    const int x0 = std::max(x, left_), x1 = std::min(x + w, right_);
+    const int y0 = std::max(y, top_), y1 = std::min(y + h, bottom_);
     if (x0 >= x1) return;
     for (int yy = y0; yy < y1; ++yy)
         std::fill(row(yy) + x0, row(yy) + x1, 0xFF000000u | color);
 }
 
+void Canvas::frame(int x, int y, int w, int h, int t, Color color) {
+    rect(x, y, w, t, color);
+    rect(x, y + h - t, w, t, color);
+    rect(x, y + t, t, h - 2 * t, color);
+    rect(x + w - t, y + t, t, h - 2 * t, color);
+}
+
+void Canvas::shade(int x, int y, int w, int h, Color color, int alpha, int end, bool sideways) {
+    const int x0 = std::max(x, left_), x1 = std::min(x + w, right_);
+    const int y0 = std::max(y, top_), y1 = std::min(y + h, bottom_);
+    const int length = std::max(1, (sideways ? w : h) - 1);
+    const auto at = [&](int i) { return static_cast<uint32_t>(alpha + (end - alpha) * i / length); };
+    for (int yy = y0; yy < y1; ++yy) {
+        uint32_t* out = row(yy);
+        const uint32_t a = at(yy - y);
+        for (int xx = x0; xx < x1; ++xx) {
+            const uint32_t k = sideways ? at(xx - x) : a, inv = 256 - k;
+            const uint32_t d = out[xx];
+            // Two channels at once; 256 steps are exact enough here.
+            const uint32_t rb = ((color & 0xFF00FF) * k + (d & 0xFF00FF) * inv) >> 8 & 0xFF00FF;
+            const uint32_t g = ((color & 0x00FF00) * k + (d & 0x00FF00) * inv) >> 8 & 0x00FF00;
+            out[xx] = 0xFF000000u | rb | g;
+        }
+    }
+}
+
+void Canvas::image(int x, int y, const Image& image) {
+    const int x0 = std::max(x, left_), x1 = std::min(x + image.width, right_);
+    const int y0 = std::max(y, top_), y1 = std::min(y + image.height, bottom_);
+    if (x0 >= x1) return;
+    for (int yy = y0; yy < y1; ++yy) {
+        const uint32_t* in = &image.pixels[static_cast<size_t>(yy - y) * image.width];
+        std::copy(in + (x0 - x), in + (x1 - x), row(yy) + x0);
+    }
+}
+
+namespace {
+template <class Advance>
+float width_of(const std::string& s, const Advance& advance) {
+    float w = 0;
+    for (const uint32_t c : visual_order(s)) w += advance(c);
+    return w;
+}
+}  // namespace
+
 int Canvas::measure(const Font& font, int size, const std::string& s) {
     if (!font.info_) return 0;
-    float w = 0;
-    for (size_t i = 0; i < s.size();) w += font.glyph(next_codepoint(s, i), size)->advance;
-    return static_cast<int>(std::lround(w));
+    return static_cast<int>(std::lround(width_of(s, [&](uint32_t c) { return font.glyph(c, size).advance; })));
 }
 
 int Canvas::text(const Font& font, int x, int y, int size, Color color,
                  const std::string& s, int max_x) {
     if (!font.info_) return x;
-    const bool cut = x + measure(font, size, s) > max_x;
-    const int limit = cut ? max_x - measure(font, size, "...") : max_x;
-
+    std::string shown = s;
+    if (x + measure(font, size, s) > max_x) {
+        // Longest beginning that fits together with the dots.
+        std::vector<size_t> ends{0};
+        for (size_t i = 0; i < s.size(); ends.push_back(i)) next_codepoint(s, i);
+        size_t low = 0, high = ends.size() - 1;
+        while (low < high) {
+            const size_t middle = (low + high + 1) / 2;
+            if (x + measure(font, size, s.substr(0, ends[middle]) + "...") <= max_x) low = middle;
+            else high = middle - 1;
+        }
+        shown = s.substr(0, ends[low]) + "...";
+    }
     float pen = static_cast<float>(x);
-    const auto draw = [&](uint32_t cp) {
-        const Font::Glyph* g = font.glyph(cp, size);
-        const int gx = static_cast<int>(std::lround(pen)) + g->xoff;
-        const int gy = y + g->yoff;
-        for (int yy = std::max(0, -gy); yy < g->height && gy + yy < height_; ++yy) {
+    for (const uint32_t cp : visual_order(shown)) {
+        const Font::Glyph& g = font.glyph(cp, size);
+        const int gx = static_cast<int>(std::lround(pen)) + g.xoff;
+        const int gy = y + g.yoff;
+        for (int yy = std::max(0, top_ - gy); yy < g.height && gy + yy < bottom_; ++yy) {
             uint32_t* out = row(gy + yy);
-            const uint8_t* in = &g->coverage[static_cast<size_t>(yy) * g->width];
-            for (int xx = std::max(0, -gx); xx < g->width && gx + xx < width_; ++xx)
+            const uint8_t* in = &g.coverage[static_cast<size_t>(yy) * g.width];
+            for (int xx = std::max(0, left_ - gx); xx < g.width && gx + xx < right_; ++xx)
                 if (in[xx]) out[gx + xx] = blend(out[gx + xx], color, in[xx]);
         }
-        pen += g->advance;
-    };
-    for (size_t i = 0; i < s.size();) {
-        const uint32_t cp = next_codepoint(s, i);
-        if (cut && pen + font.glyph(cp, size)->advance > static_cast<float>(limit)) {
-            for (int k = 0; k < 3; ++k) draw('.');
-            break;
-        }
-        draw(cp);
+        pen += g.advance;
     }
     return static_cast<int>(std::lround(pen));
+}
+
+std::vector<std::string> Canvas::wrap(const Font& font, int size, const std::string& text, int width,
+                                      size_t max_lines) {
+    std::vector<std::string> lines;
+    for (size_t at = 0; at < text.size();) {
+        const size_t end = std::min(text.find('\n', at), text.size());
+        std::string line;
+        for (size_t word = at; word < end;) {
+            const size_t next = std::min(text.find(' ', word), end);
+            const std::string longer = line.empty() ? text.substr(word, next - word)
+                                                    : line + ' ' + text.substr(word, next - word);
+            if (!line.empty() && measure(font, size, longer) > width) {
+                if (lines.size() + 1 == max_lines) {
+                    lines.push_back(line + "...");
+                    return lines;
+                }
+                lines.push_back(line);
+                line = text.substr(word, next - word);
+            } else {
+                line = longer;
+            }
+            word = next + 1;
+        }
+        lines.push_back(line);
+        at = end + 1;
+        if (lines.size() == max_lines) {
+            if (at < text.size()) lines.back() += "...";
+            break;
+        }
+    }
+    return lines;
 }
 
 }  // namespace ui

@@ -4,7 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
+
+#include "ui/image.h"
 
 namespace ui {
 
@@ -14,6 +17,8 @@ class Font {
 public:
     // Keeps a pointer to `data`; the caller must keep it alive.
     bool load(const std::vector<uint8_t>& data);
+    // Has the characters this font lacks; must outlive it.
+    void set_fallback(const Font* font) { fallback_ = font; }
     ~Font();
     Font() = default;
     Font(const Font&) = delete;
@@ -22,37 +27,52 @@ public:
 private:
     friend class Canvas;
     struct Glyph {
-        uint32_t codepoint;
-        int size;
-        int width, height, xoff, yoff;
-        float advance;
+        int width = 0, height = 0, xoff = 0, yoff = 0;
+        float advance = 0;
         std::vector<uint8_t> coverage;
     };
-    const Glyph* glyph(uint32_t codepoint, int size) const;
+    const Glyph& glyph(uint32_t codepoint, int size) const;
+    bool has(uint32_t codepoint) const;
     void* info_ = nullptr;  // stbtt_fontinfo
-    mutable std::vector<Glyph*> cache_;
+    const Font* fallback_ = nullptr;
+    mutable std::unordered_map<uint64_t, Glyph> cache_;
 };
 
 class Canvas {
 public:
     Canvas(uint32_t* pixels, int width, int height, int stride)
-        : pixels_(pixels), width_(width), height_(height), stride_(stride) {}
+        : pixels_(pixels), width_(width), height_(height), stride_(stride), right_(width), bottom_(height) {}
 
     int width() const { return width_; }
     int height() const { return height_; }
     int stride() const { return stride_; }
     uint32_t* row(int y) { return pixels_ + static_cast<ptrdiff_t>(y) * stride_; }
 
+    // Nothing is drawn outside this rectangle.
+    void clip(int x, int y, int w, int h);
+    void no_clip() { clip(0, 0, width_, height_); }
+
     void rect(int x, int y, int w, int h, Color color);
+    void frame(int x, int y, int w, int h, int thickness, Color color);
+    // Mixes `color` over what is there; from `alpha` at the top or left to `end`
+    // (0-255) at the other side.
+    void shade(int x, int y, int w, int h, Color color, int alpha, int end, bool sideways = false);
+    void shade(int x, int y, int w, int h, Color color, int alpha) { shade(x, y, w, h, color, alpha, alpha); }
+    void image(int x, int y, const Image& image);
     // `y` is the baseline. Returns the x position after the text. Text that
     // would pass `max_x` is cut off with "...".
     int text(const Font& font, int x, int y, int size, Color color,
              const std::string& utf8, int max_x = 1 << 30);
     static int measure(const Font& font, int size, const std::string& utf8);
+    // Breaks at spaces and line ends into lines of at most `width`. What does not fit
+    // into `max_lines` ends with "...".
+    static std::vector<std::string> wrap(const Font& font, int size, const std::string& utf8, int width,
+                                         size_t max_lines = 100);
 
 private:
     uint32_t* pixels_;
     int width_, height_, stride_;
+    int left_ = 0, top_ = 0, right_, bottom_;
 };
 
 }  // namespace ui

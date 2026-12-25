@@ -7,14 +7,20 @@
 #include <orbis/libkernel.h>
 
 #include <cstdio>
+#include <initializer_list>
 #include <vector>
 
 #include "app/log.h"
 #include "network/block_cache.h"
+#include "network/web.h"
 
 // The SDK declares these without parameters.
 extern "C" int32_t http_set_recv_timeout(int32_t id, uint32_t usec)
     __asm__("sceHttpSetRecvTimeOut");
+extern "C" int32_t http_set_resolve_retry(int32_t id, int32_t retries)
+    __asm__("sceHttpSetResolveRetry");
+extern "C" int32_t http_set_auto_redirect(int32_t id, int32_t enable)
+    __asm__("sceHttpSetAutoRedirect");
 extern "C" int32_t https_get_ssl_error(int32_t id, int32_t* error, uint32_t* detail)
     __asm__("sceHttpsGetSslError");
 extern "C" int32_t https_enable_option(int32_t id, uint32_t flags)
@@ -48,6 +54,8 @@ private:
 
 int HttpClient::init() {
     if (context_ >= 0) return 0;
+    const platform::Lock lock(mutex_);
+    if (context_ >= 0) return 0;
     const struct { const char* name; OrbisSysModuleInternal id; } modules[] = {
         {"load libSceNet", ORBIS_SYSMODULE_INTERNAL_NET},
         {"load libSceSsl", ORBIS_SYSMODULE_INTERNAL_SSL},
@@ -63,27 +71,37 @@ int HttpClient::init() {
     }
     sceNetInit();  // fails harmlessly when already initialised
 
-    // Shared with libSceAvPlayer, which opens connections of its own.
     step_ = "sceNetPoolCreate";
     const uint64_t start = sceKernelGetProcessTime();
-    const int pool = sceNetPoolCreate("stremio-http", 512 * 1024, 0);
+    // Up to 22 connections are kept open. The smaller sizes were enough for 8 and are
+    // known to be accepted.
+    int size = 0;
+    const auto first_accepted = [&](std::initializer_list<int> sizes, const auto& create) {
+        int id = -1;
+        for (const int kilobytes : sizes) {
+            size = kilobytes;
+            if ((id = create(static_cast<size_t>(kilobytes) * 1024)) >= 0) break;
+            app::logf("http: %s with %d KB -> 0x%08X", step_, kilobytes, static_cast<unsigned>(id));
+        }
+        return id;
+    };
+    const int pool = first_accepted({2048, 512}, [](size_t n) { return sceNetPoolCreate("stremio-http", static_cast<int>(n), 0); });
     if (pool < 0) return pool;
     step_ = "sceSslInit";
-    const int ssl = sceSslInit(1024 * 1024);
+    const int ssl = first_accepted({3072, 1024}, [](size_t n) { return sceSslInit(n); });
     if (ssl < 0) return ssl;
-    ssl_ = ssl;
     step_ = "sceHttpInit";
-    const int http = sceHttpInit(pool, ssl, 1024 * 1024);
+    const int http = first_accepted({3072, 1024}, [&](size_t n) { return sceHttpInit(pool, ssl, n); });
     if (http < 0) return http;
     context_ = http;
-    app::logf("http: contexts ready after %lu ms", (sceKernelGetProcessTime() - start) / 1000);
+    app::logf("http: contexts ready after %lu ms, %d KB for requests", (sceKernelGetProcessTime() - start) / 1000, size);
     step_ = "";
     return 0;
 }
 
 int HttpClient::create_template(const char*& step) {
     step = "sceHttpCreateTemplate";
-    const int id = sceHttpCreateTemplate(context_, "StremioPS4/0.2", ORBIS_HTTP_VERSION_1_1, 1);
+    const int id = sceHttpCreateTemplate(context_, "StremioPS4/" APP_VERSION, ORBIS_HTTP_VERSION_1_1, 1);
     if (id < 0) return id;
     // Never connect with weaker checks than requested.
     step = "sceHttpsEnableOption";
@@ -92,17 +110,32 @@ int HttpClient::create_template(const char*& step) {
         sceHttpDeleteTemplate(id);
         return rc;
     }
-    sceHttpSetResolveTimeOut(id, 10 * kSecond);
+    http_set_auto_redirect(id, 0);  // see redirect_target()
+    sceHttpSetResolveTimeOut(id, kResolveTimeoutUs);
+    http_set_resolve_retry(id, kResolveRetries);
     sceHttpSetConnectTimeOut(id, 10 * kSecond);
     sceHttpSetSendTimeOut(id, 10 * kSecond);
     http_set_recv_timeout(id, 15 * kSecond);
     return id;
 }
 
-HttpResult HttpClient::get(const std::string& url, size_t max_bytes) {
+std::string response_headers(int request) {
+    char* headers = nullptr;
+    size_t size = 0;
+    if (sceHttpGetAllResponseHeaders(request, &headers, &size) < 0 || !headers) return "";
+    return std::string(headers, size);
+}
+
+void HttpClient::abort(const std::atomic<int>& active) {
+    const int id = active;
+    if (id >= 0) sceHttpAbortRequest(id);
+}
+
+HttpResult HttpClient::get(const std::string& url, size_t max_bytes, std::atomic<int>* active) {
     HttpResult result;
     const uint64_t start = sceKernelGetProcessTime();
     const auto fail = [&](const char* step, int error) {
+        if (active) *active = -1;
         result.step = step;
         result.error = error;
         result.milliseconds = static_cast<uint32_t>((sceKernelGetProcessTime() - start) / 1000);
@@ -124,6 +157,7 @@ HttpResult HttpClient::get(const std::string& url, size_t max_bytes) {
         sceHttpCreateRequestWithURL(connection.id(), ORBIS_METHOD_GET, url.c_str(), 0),
         [](int32_t id) { return sceHttpDeleteRequest(id); });
     if (request.id() < 0) return fail("sceHttpCreateRequestWithURL", request.id());
+    if (active) *active = request.id();
 
     rc = sceHttpSendRequest(request.id(), nullptr, 0);
     if (rc < 0) {
@@ -133,6 +167,7 @@ HttpResult HttpClient::get(const std::string& url, size_t max_bytes) {
     }
     rc = sceHttpGetStatusCode(request.id(), &result.status);
     if (rc < 0) return fail("sceHttpGetStatusCode", rc);
+    if (result.status / 100 == 3) result.location = header_value(response_headers(request.id()), "Location");
 
     std::vector<char> chunk(64 * 1024);
     for (;;) {
@@ -143,14 +178,22 @@ HttpResult HttpClient::get(const std::string& url, size_t max_bytes) {
             return fail("response too large", 0);
         result.body.append(chunk.data(), static_cast<size_t>(rc));
     }
+    if (active) *active = -1;
     result.ok = true;
     result.milliseconds = static_cast<uint32_t>((sceKernelGetProcessTime() - start) / 1000);
     return result;
 }
 
 HttpResult RangeConnection::open(const std::string& url) {
-    close();
     HttpResult r;
+    // "https://host:port" ends at the third slash.
+    const auto server = [](const std::string& u) { return u.substr(0, u.find('/', u.find("//") + 2)); };
+    if (connection_ >= 0 && server(url) == server(url_)) {
+        url_ = url;
+        r.ok = true;
+        return r;
+    }
+    close();
     url_ = url;
     r.error = client_.init();
     r.step = client_.failed_step();
@@ -207,12 +250,10 @@ HttpResult RangeConnection::get(uint64_t first, uint64_t last, uint8_t* out, uin
     rc = sceHttpGetStatusCode(id, &r.status);
     if (rc < 0) return done("sceHttpGetStatusCode", rc);
     // 200 would mean the server ignored the range and sends the whole file.
+    const std::string headers = response_headers(id);
+    if (r.status / 100 == 3) r.location = header_value(headers, "Location");
     if (r.status != 206) return done("no partial content", 0);
-    char* headers = nullptr;
-    size_t size = 0;
-    rc = sceHttpGetAllResponseHeaders(id, &headers, &size);
-    if (rc < 0) return done("sceHttpGetAllResponseHeaders", rc);
-    if (!headers || !parse_content_range(headers, size, total)) return done("no file size", 0);
+    if (!parse_content_range(headers.data(), headers.size(), total)) return done("no file size", 0);
 
     const uint64_t want = last - first + 1;
     while (received < want) {
@@ -223,6 +264,29 @@ HttpResult RangeConnection::get(uint64_t first, uint64_t last, uint8_t* out, uin
     }
     r.ok = true;
     return done("", 0);
+}
+
+ConnectionPool::ConnectionPool(HttpClient& client) : client_(client) {
+    scePthreadMutexInit(&mutex_, nullptr, "connections");
+}
+
+ConnectionPool::~ConnectionPool() { scePthreadMutexDestroy(&mutex_); }
+
+std::unique_ptr<RangeConnection> ConnectionPool::take() {
+    std::unique_ptr<RangeConnection> connection;
+    scePthreadMutexLock(&mutex_);
+    if (!idle_.empty()) {
+        connection = std::move(idle_.back());
+        idle_.pop_back();
+    }
+    scePthreadMutexUnlock(&mutex_);
+    return connection ? std::move(connection) : std::make_unique<RangeConnection>(client_);
+}
+
+void ConnectionPool::give(std::unique_ptr<RangeConnection> connection) {
+    scePthreadMutexLock(&mutex_);
+    idle_.push_back(std::move(connection));
+    scePthreadMutexUnlock(&mutex_);
 }
 
 }  // namespace network
