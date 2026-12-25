@@ -1,0 +1,14 @@
+{
+  "streams": [
+    {
+      "name": "576p",
+      "description": "Blender Foundation, 4 Mbit/s",
+      "url": "https://download.blender.org/ED/elephantsdream-1024-h264-st-aac.mov"
+    },
+    {
+      "name": "405p",
+      "description": "Blender Foundation, 1.9 Mbit/s",
+      "url": "https://download.blender.org/ED/elephantsdream-720-h264-st-aac.mov"
+    }
+  ]
+}

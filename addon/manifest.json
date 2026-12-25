@@ -1,0 +1,25 @@
+{
+  "id": "org.stremio-ps4.open-films",
+  "version": "1.0.0",
+  "name": "Open Films",
+  "description": "Films under Creative Commons licences, to try the PS4 player with.",
+  "resources": [
+    "catalog",
+    "stream"
+  ],
+  "types": [
+    "movie"
+  ],
+  "idPrefixes": [
+    "tt2285752",
+    "tt0807840",
+    "tt1254207"
+  ],
+  "catalogs": [
+    {
+      "type": "movie",
+      "id": "open-films",
+      "name": "Open films"
+    }
+  ]
+}

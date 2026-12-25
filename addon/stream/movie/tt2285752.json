@@ -1,0 +1,36 @@
+{
+  "streams": [
+    {
+      "name": "720p",
+      "description": "Blender Foundation, 4 Mbit/s, subtitles",
+      "url": "https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov",
+      "subtitles": [
+        {
+          "id": "tos-eng",
+          "lang": "eng",
+          "url": "https://download.blender.org/demo/movies/ToS/subtitles/TOS-en.srt"
+        },
+        {
+          "id": "tos-fre",
+          "lang": "fre",
+          "url": "https://download.blender.org/demo/movies/ToS/subtitles/TOS-fr-orig.srt"
+        },
+        {
+          "id": "tos-spa",
+          "lang": "spa",
+          "url": "https://download.blender.org/demo/movies/ToS/subtitles/TOS-es.srt"
+        },
+        {
+          "id": "tos-ger",
+          "lang": "ger",
+          "url": "https://download.blender.org/demo/movies/ToS/subtitles/TOS-de.srt"
+        },
+        {
+          "id": "tos-per",
+          "lang": "per",
+          "url": "https://download.blender.org/demo/movies/ToS/subtitles/TOS-Persian.srt"
+        }
+      ]
+    }
+  ]
+}
