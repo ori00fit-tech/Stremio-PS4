@@ -16,7 +16,6 @@ add_executable(app
   src/network/timing_ps4.cpp
   src/player/demuxer.cpp
   src/player/engine_ps4.cpp
-  src/player/player_ps4.cpp
   src/player/videodec2_ps4.cpp
   src/ui/display_ps4.cpp)
 set_target_properties(app PROPERTIES OUTPUT_NAME stremio-ps4 SUFFIX .elf)
@@ -26,7 +25,7 @@ target_compile_definitions(app PRIVATE APP_VERSION="${PROJECT_VERSION}")
 target_include_directories(app SYSTEM PRIVATE "${FFMPEG}/include")
 target_link_libraries(app PRIVATE "${FFMPEG}/lib/libavformat.a" "${FFMPEG}/lib/libavcodec.a"
   "${FFMPEG}/lib/libswresample.a" "${FFMPEG}/lib/libavutil.a" c++ c kernel SceVideoOut ScePad SceUserService SceSystemService
-  SceSysmodule SceNet SceSsl SceHttp SceAvPlayer SceAudioOut)
+  SceSysmodule SceNet SceSsl SceHttp SceAudioOut)
 
 set(CLIP "${CMAKE_BINARY_DIR}/test.mp4")
 add_custom_command(OUTPUT "${CLIP}"
@@ -47,6 +46,6 @@ add_custom_command(OUTPUT ${HEVC}
 set(PKG "${CMAKE_BINARY_DIR}/Stremio-PS4.pkg")
 file(GLOB PACKAGED_ASSETS CONFIGURE_DEPENDS assets/fonts/* assets/m0/*)
 add_custom_command(OUTPUT "${PKG}"
-  COMMAND "${CMAKE_SOURCE_DIR}/packaging/make-pkg.sh" "${PS4_SDK}" "$<TARGET_FILE:app>" "${PKG}" "${CLIP}" "${STREAM}" "${INDEX}" ${HEVC}
-  DEPENDS app "${CLIP}" "${STREAM}" "${INDEX}" ${HEVC} packaging/make-pkg.sh packaging/icon0.png ${PACKAGED_ASSETS} VERBATIM)
+  COMMAND "${CMAKE_SOURCE_DIR}/packaging/make-pkg.sh" "${PS4_SDK}" "$<TARGET_FILE:app>" "${PKG}" "${STREAM}" "${INDEX}" ${HEVC}
+  DEPENDS app "${STREAM}" "${INDEX}" ${HEVC} packaging/make-pkg.sh packaging/icon0.png ${PACKAGED_ASSETS} VERBATIM)
 add_custom_target(pkg ALL DEPENDS "${PKG}")

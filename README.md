@@ -9,7 +9,8 @@
 
 M0.2 (الشبكة وVideodec2): أُجيب عن أسئلتها على الجهاز. HLS عبر AvPlayer غير ممكن: [docs/M0.2.md](docs/M0.2.md).
 
-M0.3 (محركنا الخاص: MP4 وHLS وMKV): تنتظر الجهاز. [docs/M0.3.md](docs/M0.3.md).
+M0.3 (محركنا الخاص: MP4 وHLS وMKV): قياسات 0.3.0 ناجحة على الجهاز، و0.3.1 تنتظره. [docs/M0.3.md](docs/M0.3.md).
+مقارنة مشاريع PS4 المفتوحة: [docs/PS4-HOMEBREW-RESEARCH-01.md](docs/PS4-HOMEBREW-RESEARCH-01.md).
 
 ## البناء (Linux)
 

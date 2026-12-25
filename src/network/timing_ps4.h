@@ -23,7 +23,7 @@ struct Speed {
     int failures = 0;
 };
 
-// Fetches the first 4 MB of `url` over each of up to 4 connections at once.
+// Fetches the first 4 MB of `url` over each of up to 8 connections at once.
 Speed measure_speed(HttpClient& client, const std::string& url, int connections);
 
 }  // namespace network

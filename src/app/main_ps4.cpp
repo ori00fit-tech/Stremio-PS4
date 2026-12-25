@@ -25,7 +25,6 @@
 #include "player/engine_ps4.h"
 #include "player/frame_order.h"
 #include "player/h264.h"
-#include "player/player_ps4.h"
 #include "player/run_check.h"
 #include "player/videodec2_ps4.h"
 #include "stremio/addons/manifest.h"
@@ -38,7 +37,7 @@ using app::Status;
 constexpr char kCinemetaUrl[] = "https://v3-cinemeta.strem.io/manifest.json";
 constexpr char kApiUrl[] = "https://api.strem.io/";
 // The clips in testdata/, at the commit that added the last one, from two servers.
-#define MEDIA_COMMIT "e60bbb36f4baad360dd1daa1f5ca6e5e441625dc"
+#define MEDIA_COMMIT "383f3433f0871c31add0584ae00bc16e5b037604"
 constexpr char kMediaServer[] =
     "https://cdn.jsdelivr.net/gh/ori00fit-tech/Stremio-PS4@" MEDIA_COMMIT "/testdata/";
 constexpr char kMediaServer2[] =
@@ -59,12 +58,7 @@ constexpr struct { const char* url; const char* fault; } kBadHosts[] = {
 };
 // What scripts/make-test-clip.sh and make-network-clips.sh produce: 20 s, 30 fps, 48 kHz.
 constexpr uint64_t kClipMs = 20 * 1000;
-// The MP4 timestamps start at 66.7 ms for video (B-frames) and 21.3 ms for
-// sound (encoder delay). An edit list corrects that, but AvPlayer ignores it, so
-// equal timestamps mean a picture this much too late. Our engine applies it.
-constexpr int64_t kAvPlayerDelayUs = 66667 - 21333;
 constexpr uint32_t kClipFrames = 20 * 30, kClipAudioBlocks = 20 * 48000 / 1024;
-constexpr char kVideoPath[] = "/app0/assets/m0/test.mp4";
 constexpr int kStreamWidth = 1920, kStreamHeight = 1080;
 constexpr char kManifestPath[] = "/app0/assets/m0/manifest.json";
 constexpr char kFontPath[] = "/app0/assets/fonts/Gontserrat-Regular.ttf";
@@ -116,15 +110,13 @@ public:
     int run();
 
 private:
-    // The new tests come first; Triangle runs them in this order. AvPlayer is last:
-    // it once failed after Videodec2 had been used, and this shows if that repeats.
-    enum Card { kHls, kMkv, kSeek, kHevc, kSpeed, kVideo, kReader, kDecode, kTiming, kHttps, kApi, kTls, kJson, kController };
-    static constexpr int kNewTests = 6;
+    // The new tests come first; Triangle runs them in this order.
+    enum Card { kFull, kHls, kSeek, kHevc, kDecode, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController };
+    static constexpr int kNewTests = 7;
     struct Seek { uint64_t at_ms, to_ms; };
     struct Playback {
         std::vector<Seek> seeks;         // in: jumps to make on the way
         uint64_t stop_ms = 0;            // in: stop here after the last jump
-        int64_t picture_delay_us = 0;  // in: what the file's timestamps leave out
         uint32_t first_picture_ms = 0;
         double convert_ms = 0, present_ms = 0;
         size_t seeks_done = 0;
@@ -150,10 +142,9 @@ private:
     void run_json();
     void run_controller();
     static player::Run clip_run();
-    void play(player::VideoPlayer& player, const player::Source& source, player::Run& run, Playback& result);
+    void play(const player::Source& source, player::Run& run, Playback& result);
     void report_video(Card card, const player::Run& run, const Playback& playback, const std::string& third_line);
-    void run_video();
-    std::string play_stream(Card card, const char* server, const char* file, player::Run& run, Playback& playback);
+    std::string play_stream(const char* server, const char* file, player::Run& run, Playback& playback);
     void run_stream(Card card, const char* file);
     void run_seek();
     void run_speed();
@@ -166,22 +157,20 @@ private:
     std::vector<uint8_t> font_data_;
     input::Pad pad_;
     network::HttpClient http_;
-    player::Player av_player_;
-    player::Engine engine_;
+    player::Engine player_;
     std::string downloaded_manifest_;
     std::string note_ = APP_VERSION;
     bool timed_before_ = false;
     int selected_ = 0;
     std::vector<app::TestCard> cards_{
+        {"HEVC 1080p over HTTPS, our player", Status::Idle, {"5 Mbit/s MKV: one beep and one flash every second"}},
         {"HLS over HTTPS, our player", Status::Idle, {"Five parts, H.264 + AAC: one beep and one flash every second"}},
-        {"MKV over HTTPS, our player", Status::Idle, {"The same pictures with E-AC-3 5.1 sound, mixed down to stereo"}},
         {"MP4 over HTTPS, our player: seeking", Status::Idle, {"Jumps by itself to 12.5, 5 and 17 s; sound and picture must stay together"}},
         {"Videodec2: HEVC 1080p", Status::Idle, {"Decodes 90 pictures and compares each with FFmpeg's. No sound"}},
-        {"Network: download speed", Status::Idle, {"One connection, then four at the same time"}},
-        {"AvPlayer: bundled MP4 1080p", Status::Idle, {"Plays a bundled 20 s clip after Videodec2 has been used"}},
-        {"AvPlayer: MP4 over HTTPS", Status::Idle, {"720p clip with sound, read ahead by us"}},
         {"Videodec2: H.264 1080p", Status::Idle, {"Decodes 600 pictures and compares each with FFmpeg's. No sound"}},
         {"Network: where the time goes", Status::Idle, {"Name lookup, connection and request, each twice"}},
+        {"Network: download speed", Status::Idle, {"One connection, then four and eight at the same time"}},
+        {"MKV over HTTPS, our player", Status::Idle, {"The same pictures with E-AC-3 5.1 sound, mixed down to stereo"}},
         {"HTTPS: Cinemeta add-on", Status::Idle, {kCinemetaUrl}},
         {"HTTPS: Stremio account API", Status::Idle, {kApiUrl}},
         {"TLS: refuses bad certificates", Status::Idle, {"Self-signed, unknown CA, wrong host and expired must all be refused"}},
@@ -300,7 +289,8 @@ void App::run_controller() {
 }
 
 // Plays until the end or until it fails and records what happened in `run`.
-void App::play(player::VideoPlayer& player, const player::Source& source, player::Run& run, Playback& result) {
+void App::play(const player::Source& source, player::Run& run, Playback& result) {
+    player::Engine& player = player_;
     using State = player::VideoPlayer::State;
     const uint64_t opened_at = sceKernelGetProcessTime();
     player.open(source);
@@ -312,7 +302,13 @@ void App::play(player::VideoPlayer& player, const player::Source& source, player
     auto canvas = display_.canvas();
     const player::Rect area{0, 0, canvas.width(), canvas.height() - app::kPlayerBarHeight};
 
+    uint64_t awake_at = 0;
     while (player.state() == State::Opening || player.state() == State::Playing) {
+        // Without button presses the console would dim the screen and go to sleep.
+        if (const uint64_t now = sceKernelGetProcessTime(); now - awake_at > 1000 * 1000) {
+            awake_at = now;
+            sceSystemServicePowerTick();
+        }
         pad_.poll();
         const uint32_t pressed = pad_.pressed();
         bool redraw = false;
@@ -384,7 +380,7 @@ void App::play(player::VideoPlayer& player, const player::Source& source, player
         if (shown_at && now - shown_at > run.longest_gap_us) run.longest_gap_us = now - shown_at;
         shown_at = now;
         int64_t offset = 0;
-        if (player.sync_offset(offset)) run.sync.add(offset + result.picture_delay_us);
+        if (player.sync_offset(offset)) run.sync.add(offset);
     }
 
     run.finished = player.state() == State::Finished;
@@ -394,13 +390,8 @@ void App::play(player::VideoPlayer& player, const player::Source& source, player
     run.frames = s.video_frames;
     run.audio_blocks = s.audio_blocks;
     run.audio_errors = s.audio_errors;
-    run.failed_allocations = s.heap_failures;
-    run.bad_frees = s.heap_bad_frees;
     run.first_frame_ms = s.first_frame_ms;
     run.last_frame_ms = player.position_ms();
-    run.unfreed_bytes = s.heap_live;
-    run.stop_result = s.stop_result;
-    run.close_result = s.close_result;
     result.convert_ms = drawn ? static_cast<double>(convert_us) / drawn / 1000 : 0;
     result.present_ms = drawn ? static_cast<double>(present_us) / drawn / 1000 : 0;
 }
@@ -436,28 +427,10 @@ player::Run App::clip_run() {
     return run;
 }
 
-void App::run_video() {
-    player::Source source;
-    source.path = kVideoPath;
-    player::Run run = clip_run();
-    Playback playback;
-    playback.picture_delay_us = kAvPlayerDelayUs;
-    play(av_player_, source, run, playback);
-    const auto& s = playback.stats;
-    report_video(kVideo, run, playback,
-                 format("convert %.1f ms, present %.1f ms, memory peak %.1f MB, not freed %.1f MB, "
-                        "warning 0x%08X",
-                        playback.convert_ms, playback.present_ms,
-                        static_cast<double>(s.heap_peak) / (1 << 20),
-                        static_cast<double>(s.heap_live) / (1 << 20), static_cast<unsigned>(s.warning)));
-}
-
 // Plays a clip from the network once and describes how the network did.
-std::string App::play_stream(Card card, const char* server, const char* file, player::Run& run,
+std::string App::play_stream(const char* server, const char* file, player::Run& run,
                              Playback& playback) {
     const std::string url = std::string(server) + file;
-    const uint64_t start = sceKernelGetProcessTime();
-    const auto opened_ms = [&] { return static_cast<uint32_t>((sceKernelGetProcessTime() - start) / 1000); };
     const auto describe_failure = [&](const network::HttpResult& e) {
         return format("%s: %s, HTTP %d, %s", e.step, network::cause_text(e.cause()), e.status, describe(e).c_str());
     };
@@ -465,41 +438,24 @@ std::string App::play_stream(Card card, const char* server, const char* file, pl
         run.error = format("%s failed 0x%08X", http_.failed_step(), static_cast<unsigned>(rc));
         return "";
     }
+    network::NetworkIo io(http_);
     player::Source source;
-    network::NetworkIo::Stats net;
-    std::string more;
-    if (card == kReader) {
-        network::RemoteFile remote(http_, url);
-        if (!remote.open()) {
-            run.error = describe_failure(remote.last_error());
-            return "";
-        }
-        // AvPlayer refuses addresses (0x806A0002); the name only tells the format.
-        source.path = std::string("/stream/") + file;
-        source.bytes = &remote;
-        const uint32_t before = opened_ms();
-        play(av_player_, source, run, playback);
-        playback.first_picture_ms += before;
-        const auto s = remote.stats();
-        net = {s.requests, s.failures, s.bytes, s.busy_ms, s.slowest_ms};
-    } else {
-        network::NetworkIo io(http_);
-        source.path = url;
-        source.io = &io;
-        source.open_timeout_ms = 30000;
-        play(engine_, source, run, playback);
-        net = io.stats();
-        const auto& e = io.last_error();
-        if (*e.step || e.status) {
-            app::logf("stream: last failed request: %s", describe_failure(e).c_str());
-            if (!run.error.empty()) run.error += ", " + describe_failure(e);
-        }
-        more = format(", %u dropped, %u stalls", playback.stats.dropped_frames, playback.stats.stalls);
+    source.path = url;
+    source.io = &io;
+    source.open_timeout_ms = 30000;
+    play(source, run, playback);
+    const auto net = io.stats();
+    const auto& e = io.last_error();
+    if (*e.step || e.status) {
+        app::logf("stream: last failed request: %s", describe_failure(e).c_str());
+        if (!run.error.empty()) run.error += ", " + describe_failure(e);
     }
     app::logf("stream: %s: %u frames, error '%s'", url.c_str(), run.frames, run.error.c_str());
-    return format("first picture after %u ms, %u requests (%u failed), %.1f MB in %u ms, slowest %u ms%s",
+    return format("first picture after %u ms, %u requests (%u failed), %.1f MB, slowest %u ms, convert %.1f ms, "
+                  "%u dropped, %u stalls",
                   playback.first_picture_ms, net.requests, net.failures,
-                  static_cast<double>(net.bytes) / (1 << 20), net.busy_ms, net.slowest_ms, more.c_str());
+                  static_cast<double>(net.bytes) / (1 << 20), net.slowest_ms, playback.convert_ms,
+                  playback.stats.dropped_frames, playback.stats.stalls);
 }
 
 // Tries the second server only while no picture has appeared, so that one
@@ -511,8 +467,7 @@ void App::run_stream(Card card, const char* file) {
         draw();
         player::Run run = clip_run();
         Playback playback;
-        if (card == kReader) playback.picture_delay_us = kAvPlayerDelayUs;
-        const std::string network = play_stream(card, server, file, run, playback);
+        const std::string network = play_stream(server, file, run, playback);
         if (run.frames > 0 || run.interrupted) {
             report_video(card, run, playback, network);
             return;
@@ -530,7 +485,7 @@ void App::run_seek() {
     Playback playback;
     playback.seeks = {{3000, 12500}, {15500, 5000}, {8000, 17000}};
     playback.stop_ms = 19000;
-    const std::string network = play_stream(kSeek, kMediaServer, "clip.mp4", run, playback);
+    const std::string network = play_stream(kMediaServer, "clip.mp4", run, playback);
     std::string problem = run.error;
     if (problem.empty() && playback.seeks_done < playback.seeks.size()) problem = "not all jumps were made";
     if (problem.empty() && std::llabs(playback.worst_landing_ms) > 50) problem = "a jump landed in the wrong place";
@@ -552,10 +507,10 @@ void App::run_seek() {
 void App::run_speed() {
     cards_[kSpeed].lines = {"Measuring..."};
     draw();
-    const std::string url = std::string(kMediaServer) + "clip.mp4";
+    const std::string url = std::string(kMediaServer) + "hevc.mkv";
     std::vector<std::string> lines;
     bool pass = true;
-    for (const int connections : {1, 4}) {
+    for (const int connections : {1, 4, 8}) {
         const network::Speed s = network::measure_speed(http_, url, connections);
         pass = pass && s.failures == 0;
         lines.push_back(format("%d connection%s: %.1f MB in %u ms, %.1f Mbit/s, %u failed", connections,
@@ -697,7 +652,7 @@ void App::run_decode(Card card, const DecodeTest& test) {
             held[decoded] = frame;
             order.add(frame.pts, static_cast<int>(decoded++));
             most_held = std::max(most_held, order.held());
-            for (int id = 0; order.next(id, flushing);) {
+            for (int id = 0; order.next(id);) {
                 if (visible) show(held[static_cast<size_t>(id)]);
                 decoder.release(held[static_cast<size_t>(id)]);
             }
@@ -742,6 +697,7 @@ void App::run_selected() {
     cards_[card].status = Status::Running;
     draw();
     switch (card) {
+        case kFull: run_stream(card, "hevc.mkv"); break;
         case kHls: run_stream(card, "hls/clip.m3u8"); break;
         case kMkv: run_stream(card, "clip.mkv"); break;
         case kSeek: run_seek(); break;
@@ -749,7 +705,6 @@ void App::run_selected() {
             run_decode(card, {"/app0/assets/m0/hevc.h265", "/app0/assets/m0/hevc.index", player::VideoCodec::Hevc, 90});
             break;
         case kSpeed: run_speed(); break;
-        case kReader: run_stream(card, "clip.mp4"); break;
         case kDecode:
             run_decode(card, {"/app0/assets/m0/test.h264", "/app0/assets/m0/test.index", player::VideoCodec::H264, kClipFrames});
             break;
@@ -759,7 +714,6 @@ void App::run_selected() {
         case kTls: run_tls(); break;
         case kJson: run_json(); break;
         case kController: run_controller(); break;
-        case kVideo: run_video(); break;
     }
 }
 

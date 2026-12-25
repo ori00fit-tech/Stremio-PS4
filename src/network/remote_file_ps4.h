@@ -1,4 +1,5 @@
-// Reads a file over HTTPS in ranges, ahead of the reader, on its own thread.
+// Reads a file over HTTPS in ranges, ahead of the reader, over several connections:
+// on the console one carried 3.3 Mbit/s and four together 23.4.
 #pragma once
 
 #include <orbis/libkernel.h>
@@ -22,7 +23,9 @@ public:
         uint32_t longest_wait_ms = 0;  // of a reader
     };
 
-    RemoteFile(HttpClient& client, std::string url);
+    static constexpr int kConnections = 4;
+
+    RemoteFile(ConnectionPool& pool, std::string url);
     ~RemoteFile() override;
 
     // Fetches the first block. On failure last_error() explains.
@@ -31,27 +34,32 @@ public:
     int32_t read(uint64_t position, uint8_t* out, uint32_t size) override;
     void cancel() override;
 
-    // Valid after open() failed or once the thread has ended.
-    const HttpResult& last_error() const { return error_; }
+    HttpResult last_error() const;
     Stats stats() const;
 
 private:
-    static void* thread_main(void* self);
-    void run();
+    struct Fetcher {
+        RemoteFile* file = nullptr;
+        std::unique_ptr<RangeConnection> connection;
+        OrbisPthread thread = {};
+        bool started = false;
+    };
+    static void* thread_main(void* fetcher);
+    void run(RangeConnection& connection);
 
+    ConnectionPool& pool_;
     std::string url_;
-    RangeConnection connection_;
+    Fetcher fetchers_[kConnections];
     std::atomic<uint64_t> size_{0};
     std::atomic<bool> stop_{false};
-    OrbisPthread thread_ = {};
-    bool running_ = false;
 
     mutable OrbisPthreadMutex mutex_ = {};  // guards everything below
     OrbisPthreadCond changed_ = {};
     BlockCache cache_;
     Stats stats_;
     HttpResult error_;
-    bool failed_ = false;
+    int running_ = 0;      // fetchers that have not given up
+    bool failed_ = false;  // all have
 };
 
 }  // namespace network

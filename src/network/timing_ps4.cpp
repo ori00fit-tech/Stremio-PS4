@@ -10,8 +10,6 @@
 namespace network {
 namespace {
 
-constexpr int kTimeoutUs = 15 * 1000 * 1000, kRetries = 1;
-
 template <typename F>
 int timed(uint32_t& ms, F f) {
     const uint64_t start = sceKernelGetProcessTime();
@@ -43,7 +41,7 @@ HostTiming measure_host(const char* host) {
             break;
         }
         const int rc = timed(*ms, [&] {
-            return sceNetResolverStartNtoa(resolver, host, &address, kTimeoutUs, kRetries, 0);
+            return sceNetResolverStartNtoa(resolver, host, &address, kResolveTimeoutUs, kResolveRetries, 0);
         });
         if (rc < 0) fail("DNS", rc);
         sceNetResolverDestroy(resolver);
@@ -89,7 +87,7 @@ void* download(void* argument) {
 }  // namespace
 
 Speed measure_speed(HttpClient& client, const std::string& url, int connections) {
-    constexpr int kMax = 4;
+    constexpr int kMax = 8;
     Speed speed;
     if (client.init() < 0 || connections > kMax) {
         speed.failures = connections;

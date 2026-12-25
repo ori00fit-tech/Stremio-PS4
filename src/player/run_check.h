@@ -25,7 +25,7 @@ private:
 };
 
 struct Run {
-    bool finished = false;     // the library became inactive; also happens on its own errors
+    bool finished = false;     // played to the end
     // Times of the first and last frame shown and length of the clip: proof of the
     // end. HLS timestamps do not start at zero.
     uint64_t first_frame_ms = 0, last_frame_ms = 0, length_ms = 0;
@@ -36,9 +36,6 @@ struct Run {
     uint32_t audio_errors = 0;
     uint64_t longest_gap_us = 0;  // between two displayed frames
     SyncMeter sync;
-    size_t failed_allocations = 0, bad_frees = 0;
-    size_t unfreed_bytes = 0;  // after closing
-    int32_t stop_result = 0, close_result = 0;
 };
 
 enum class Verdict { Pass, Fail, Incomplete };

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stremio-ps4 VERSION 0.3.0 LANGUAGES CXX)
+project(stremio-ps4 VERSION 0.3.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,7 +16,6 @@ set(CORE_SOURCES
   src/network/http_error.cpp
   src/player/frame_order.cpp
   src/player/h264.cpp
-  src/player/media_heap.cpp
   src/player/run_check.cpp
   src/player/yuv.cpp
   src/stremio/addons/manifest.cpp

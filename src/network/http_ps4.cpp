@@ -15,6 +15,8 @@
 // The SDK declares these without parameters.
 extern "C" int32_t http_set_recv_timeout(int32_t id, uint32_t usec)
     __asm__("sceHttpSetRecvTimeOut");
+extern "C" int32_t http_set_resolve_retry(int32_t id, int32_t retries)
+    __asm__("sceHttpSetResolveRetry");
 extern "C" int32_t https_get_ssl_error(int32_t id, int32_t* error, uint32_t* detail)
     __asm__("sceHttpsGetSslError");
 extern "C" int32_t https_enable_option(int32_t id, uint32_t flags)
@@ -81,7 +83,7 @@ int HttpClient::init() {
 
 int HttpClient::create_template(const char*& step) {
     step = "sceHttpCreateTemplate";
-    const int id = sceHttpCreateTemplate(context_, "StremioPS4/0.2", ORBIS_HTTP_VERSION_1_1, 1);
+    const int id = sceHttpCreateTemplate(context_, "StremioPS4/0.3", ORBIS_HTTP_VERSION_1_1, 1);
     if (id < 0) return id;
     // Never connect with weaker checks than requested.
     step = "sceHttpsEnableOption";
@@ -90,7 +92,8 @@ int HttpClient::create_template(const char*& step) {
         sceHttpDeleteTemplate(id);
         return rc;
     }
-    sceHttpSetResolveTimeOut(id, 10 * kSecond);
+    sceHttpSetResolveTimeOut(id, kResolveTimeoutUs);
+    http_set_resolve_retry(id, kResolveRetries);
     sceHttpSetConnectTimeOut(id, 10 * kSecond);
     sceHttpSetSendTimeOut(id, 10 * kSecond);
     http_set_recv_timeout(id, 15 * kSecond);
@@ -155,8 +158,15 @@ HttpResult HttpClient::get(const std::string& url, size_t max_bytes, std::atomic
 }
 
 HttpResult RangeConnection::open(const std::string& url) {
-    close();
     HttpResult r;
+    // "https://host:port" ends at the third slash.
+    const auto server = [](const std::string& u) { return u.substr(0, u.find('/', u.find("//") + 2)); };
+    if (connection_ >= 0 && server(url) == server(url_)) {
+        url_ = url;
+        r.ok = true;
+        return r;
+    }
+    close();
     url_ = url;
     r.error = client_.init();
     r.step = client_.failed_step();
@@ -229,6 +239,29 @@ HttpResult RangeConnection::get(uint64_t first, uint64_t last, uint8_t* out, uin
     }
     r.ok = true;
     return done("", 0);
+}
+
+ConnectionPool::ConnectionPool(HttpClient& client) : client_(client) {
+    scePthreadMutexInit(&mutex_, nullptr, "connections");
+}
+
+ConnectionPool::~ConnectionPool() { scePthreadMutexDestroy(&mutex_); }
+
+std::unique_ptr<RangeConnection> ConnectionPool::take() {
+    std::unique_ptr<RangeConnection> connection;
+    scePthreadMutexLock(&mutex_);
+    if (!idle_.empty()) {
+        connection = std::move(idle_.back());
+        idle_.pop_back();
+    }
+    scePthreadMutexUnlock(&mutex_);
+    return connection ? std::move(connection) : std::make_unique<RangeConnection>(client_);
+}
+
+void ConnectionPool::give(std::unique_ptr<RangeConnection> connection) {
+    scePthreadMutexLock(&mutex_);
+    idle_.push_back(std::move(connection));
+    scePthreadMutexUnlock(&mutex_);
 }
 
 }  // namespace network

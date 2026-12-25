@@ -22,9 +22,8 @@ public:
 };
 
 struct Source {
-    std::string path;             // local path or address; its extension selects the format
-    ByteSource* bytes = nullptr;  // AvPlayer reads through it when set; must outlive close()
-    MediaIo* io = nullptr;        // our engine reads through it; must outlive close()
+    std::string path;
+    MediaIo* io = nullptr;  // must outlive close()
     uint32_t open_timeout_ms = 15000;
 };
 
@@ -39,15 +38,9 @@ public:
         uint32_t dropped_frames = 0;  // decoded too late to be shown
         uint32_t stalls = 0;          // times playback stopped to wait for data
         uint64_t first_frame_ms = 0;
-        uint32_t reads = 0, largest_read = 0;  // through Source::bytes
         uint32_t audio_blocks = 0;  // 1024-sample blocks accepted by the audio port
         uint32_t audio_errors = 0;
         int32_t warning = 0;        // last warning code reported by the library
-        // Media heap. `heap_live` after close() is memory the library never freed.
-        size_t heap_peak = 0, heap_live = 0, heap_failures = 0, heap_allocations = 0,
-               heap_bad_frees = 0;
-        size_t heap_largest = 0;
-        int32_t stop_result = 0, close_result = 0;
     };
 
     virtual ~VideoPlayer() = default;

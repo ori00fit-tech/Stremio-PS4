@@ -14,7 +14,6 @@
 #include "network/http_error.h"
 #include "player/frame_order.h"
 #include "player/h264.h"
-#include "player/media_heap.h"
 #include "player/run_check.h"
 #include "player/yuv.h"
 #include "stremio/addons/manifest.h"
@@ -54,44 +53,6 @@ void test_manifest() {
         R"({"id":"a","name":"b","version":"1","resources":[1,null,{}],"types":[2],"catalogs":[3,{"id":4}]})",
         m, error));
     CHECK(m.resources.empty() && m.types.empty() && m.catalogs.size() == 1);
-}
-
-void test_heap() {
-    constexpr size_t kSize = 1 << 20;
-    void* memory = std::aligned_alloc(4096, kSize);
-    player::MediaHeap heap;
-    heap.init(memory, kSize);
-
-    struct Live { uint8_t* p; size_t size; uint8_t tag; };
-    std::vector<Live> live;
-    std::mt19937 rng(1);
-    for (int i = 0; i < 20000; ++i) {
-        if (live.empty() || rng() % 5 < 3) {
-            const size_t align = size_t{1} << (rng() % 13), size = rng() % 20000;
-            auto* p = static_cast<uint8_t*>(heap.allocate(align, size));
-            if (!p) continue;
-            CHECK(reinterpret_cast<uintptr_t>(p) % align == 0);
-            CHECK(p >= memory && p + size <= static_cast<uint8_t*>(memory) + kSize);
-            std::memset(p, i & 0xFF, size);
-            live.push_back({p, size, static_cast<uint8_t>(i)});
-        } else {
-            const size_t k = rng() % live.size();
-            const Live b = live[k];
-            for (size_t j = 0; j < b.size; ++j) CHECK(b.p[j] == b.tag);  // no overlap
-            CHECK(heap.release(b.p));
-            live[k] = live.back();
-            live.pop_back();
-        }
-    }
-    CHECK(heap.failures() > 0);  // the test did reach a full heap
-    for (const Live& b : live) CHECK(heap.release(b.p));
-    CHECK(heap.used() == 0);
-    // All free blocks merged back into one.
-    void* all = heap.allocate(0, kSize - player::MediaHeap::kUnit);
-    CHECK(all && !heap.allocate(0, 1));
-    CHECK(heap.release(all) && !heap.release(all));
-    CHECK(!heap.allocate(3, 16) && !heap.allocate(0, ~size_t{0}) && !heap.release(&heap));
-    std::free(memory);
 }
 
 void test_yuv() {
@@ -203,13 +164,8 @@ void test_run_check() {
     CHECK(fails([](auto& x) { x.finished = false; x.error = "sceAvPlayerInit"; }));
     CHECK(fails([](auto& x) { x.frames = 560; }));
     CHECK(fails([](auto& x) { x.audio_blocks = 0; }));
-    CHECK(fails([](auto& x) { x.failed_allocations = 1; }));
-    CHECK(fails([](auto& x) { x.bad_frees = 1; }));
-    CHECK(fails([](auto& x) { x.close_result = -1; }));
     // Inactive too early, although enough frames were counted.
     CHECK(fails([](auto& x) { x.last_frame_ms = 19700; }));
-    CHECK(fails([](auto& x) { x.unfreed_bytes = 1; }));
-    CHECK(fails([](auto& x) { x.stop_result = -1; }));
     CHECK(fails([](auto& x) { x.longest_gap_us = 300000; }));
     CHECK(fails([](auto& x) { x.sync = {}; }));
     CHECK(fails([&](auto& x) { x.sync = good(150000).sync; }));
@@ -399,7 +355,6 @@ void test_screens(const char* preview_dir) {
 
 int main(int argc, char** argv) {
     test_manifest();
-    test_heap();
     test_yuv();
     test_scaling();
     test_http_errors();

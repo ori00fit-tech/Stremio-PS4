@@ -46,7 +46,7 @@ struct FileIo : player::MediaIo {
     void cancel() override {}
 };
 
-void test_clip(FileIo& io, const std::string& name) {
+void test_clip(FileIo& io, const std::string& name, bool hevc = false) {
     using Read = player::Demuxer::Read;
     player::Demuxer demuxer;
     if (!demuxer.open(io, "https://test/" + name)) {
@@ -54,7 +54,8 @@ void test_clip(FileIo& io, const std::string& name) {
         return;
     }
     const auto& info = demuxer.info();
-    check(info.codec == player::VideoCodec::H264 && info.width == 1280 && info.height == 720, name + ": video format");
+    check(info.codec == (hevc ? player::VideoCodec::Hevc : player::VideoCodec::H264) &&
+              info.width == (hevc ? 1920 : 1280) && info.height == (hevc ? 1080 : 720), name + ": video format");
     check(info.has_audio && std::llabs(int64_t(info.duration_us) - 20000000) < 100000, name + ": sound, duration");
 
     const auto read_all = [&](int64_t& first_us, int64_t& beep_us, size_t& samples) {
@@ -72,7 +73,7 @@ void test_clip(FileIo& io, const std::string& name) {
             if (r == Read::Video) {
                 ++pictures;
                 first_us = std::min(first_us, packet.time_us);
-                const uint8_t delimiter[] = {0, 0, 0, 1, 9};
+                const uint8_t delimiter[] = {0, 0, 0, 1, static_cast<uint8_t>(hevc ? 35 << 1 : 9)};
                 check(packet.data.size() > 5 && !std::memcmp(packet.data.data(), delimiter, 5), name + ": delimiter");
             } else if (r == Read::Audio) {
                 for (size_t i = 0; i < chunk.samples.size() && beep_us < 0; i += 2) {
@@ -101,6 +102,7 @@ int main(int, char** argv) {
     FileIo io;
     io.folder = argv[1];
     for (const char* name : {"clip.mp4", "hls/clip.m3u8", "clip.mkv"}) test_clip(io, name);
+    test_clip(io, "hevc.mkv", true);
     player::Demuxer missing;
     check(!missing.open(io, "https://test/none.mp4") && !missing.error().empty(), "missing file");
     std::puts(g_failures ? "demuxer tests FAILED" : "demuxer tests passed");

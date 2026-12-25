@@ -3,7 +3,11 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <vector>
+
+#include <orbis/libkernel.h>
 
 #include "network/http_error.h"
 
@@ -21,6 +25,11 @@ struct HttpResult {
     uint32_t milliseconds = 0;
     Cause cause() const { return ok ? Cause::None : classify(error, ssl_error, ssl_detail); }
 };
+
+// A lost DNS packet is only sent again after the timeout. With 15 s the console once
+// needed 15.1 s for a name that otherwise takes 0.1 s.
+constexpr uint32_t kResolveTimeoutUs = 1500 * 1000;
+constexpr int kResolveRetries = 6;
 
 class HttpClient {
 public:
@@ -47,7 +56,8 @@ public:
     RangeConnection(const RangeConnection&) = delete;
     RangeConnection& operator=(const RangeConnection&) = delete;
 
-    // Prepares requests to `url`; the network is first used by get().
+    // Prepares requests to `url`; the network is first used by get(). Keeps a
+    // connection to the same server.
     HttpResult open(const std::string& url);
     void close();
     // Reads bytes first..last into `out`. `total` is the size of the whole file.
@@ -60,6 +70,24 @@ private:
     std::string url_;
     int template_ = -1, connection_ = -1;
     std::atomic<int> request_{-1};
+};
+
+// Connections waiting to be used again, so that the parts of a stream do not each
+// start with a new TLS handshake. Thread-safe.
+class ConnectionPool {
+public:
+    explicit ConnectionPool(HttpClient& client);
+    ~ConnectionPool();
+    ConnectionPool(const ConnectionPool&) = delete;
+    ConnectionPool& operator=(const ConnectionPool&) = delete;
+
+    std::unique_ptr<RangeConnection> take();
+    void give(std::unique_ptr<RangeConnection> connection);
+
+private:
+    HttpClient& client_;
+    OrbisPthreadMutex mutex_ = {};
+    std::vector<std::unique_ptr<RangeConnection>> idle_;
 };
 
 }  // namespace network
