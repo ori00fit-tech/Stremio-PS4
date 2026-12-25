@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Generates the clips in testdata/ that the app plays from the network: the same
+# 20 s, 1280x720, 30 fps H.264 + AAC as MP4 and as HLS. Entirely synthetic: a
+# flash and a beep start together every second. Run it only to change them; the
+# app refers to them by commit.
+set -euo pipefail
+OUT="${1:-testdata}"
+mkdir -p "$OUT/hls"
+ffmpeg -hide_banner -loglevel error -y \
+  -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=20" \
+  -f lavfi -i "aevalsrc='0.3*sin(2*PI*880*t)*lt(mod(t,1),0.1)|0.3*sin(2*PI*880*t)*lt(mod(t,1),0.1)':s=48000:d=20" \
+  -vf "drawbox=x=1000:y=460:w=220:h=220:color=black:t=fill,drawbox=x=1000:y=460:w=220:h=220:color=white:t=fill:enable='lt(mod(t,1),0.1)',format=yuv420p" \
+  -c:v libx264 -profile:v high -level 4.0 -preset slow -b:v 1200k -maxrate 2M -bufsize 2M \
+  -g 60 -keyint_min 60 -sc_threshold 0 \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
+  -c:a aac -b:a 96k -movflags +faststart "$OUT/clip.mp4"
+ffmpeg -hide_banner -loglevel error -y -i "$OUT/clip.mp4" -c copy \
+  -f hls -hls_time 4 -hls_playlist_type vod \
+  -hls_segment_filename "$OUT/hls/clip%d.ts" "$OUT/hls/clip.m3u8"
