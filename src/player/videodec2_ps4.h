@@ -76,7 +76,7 @@ private:
     uint64_t calls_ = 0;
     std::deque<uint64_t> inputs_;  // timestamps of the pictures inside the decoder
     uint32_t own_timestamps_ = 0;
-    bool info_logged_ = false;
+    bool info_logged_ = false, layout_logged_ = false;
 };
 
 }  // namespace player

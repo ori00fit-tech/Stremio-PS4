@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "app/log.h"
+#include "player/decoder_config.h"
 
 namespace player {
 namespace {
@@ -171,7 +172,7 @@ int Videodec2::open(VideoCodec codec, uint32_t profile, uint32_t level) {
     close();
     memory_bytes_ = 0;
     own_timestamps_ = 0;
-    info_logged_ = false;
+    info_logged_ = layout_logged_ = false;
     int rc = load();
     if (rc < 0) return rc;
 
@@ -201,8 +202,6 @@ int Videodec2::open(VideoCodec codec, uint32_t profile, uint32_t level) {
     config.size = sizeof config;
     config.resource_type = 1;
     config.codec = codec == VideoCodec::H264 ? kCodecAvc : kCodecHevc;
-    config.profile = profile;
-    config.level = level;
     config.max_width = kMaxWidth;
     config.max_height = kMaxHeight;
     config.max_dpb_frames = 16;
@@ -213,7 +212,14 @@ int Videodec2::open(VideoCodec codec, uint32_t profile, uint32_t level) {
     config.optimize_progressive = true;
     DecoderMemory memory = {};
     memory.size = sizeof memory;
-    rc = g_api.query_decoder(&config, &memory);
+    for (const DecoderLimits& limits : decoder_limits(codec, profile, level)) {
+        config.profile = limits.profile;
+        config.level = limits.level;
+        rc = g_api.query_decoder(&config, &memory);
+        app::logf("videodec2: film has profile %u level %u, asked for %u and %u -> 0x%08X", profile, level,
+                  limits.profile, limits.level, static_cast<unsigned>(rc));
+        if (rc >= 0) break;
+    }
     if (rc < 0) return fail("QueryDecoderMemoryInfo", rc);
     app::logf("videodec2: needs compute %lu KB, cpu %lu KB, gpu %lu KB, shared %lu KB, "
               "%lu KB per frame, alignment %u",
@@ -236,7 +242,7 @@ int Videodec2::open(VideoCodec codec, uint32_t profile, uint32_t level) {
         return fail("CreateDecoder", rc);
     }
     app::logf("videodec2: %s decoder created, profile %u level %u, %lu MB in total",
-              codec == VideoCodec::H264 ? "H.264" : "HEVC", profile, level,
+              codec == VideoCodec::H264 ? "H.264" : "HEVC", config.profile, config.level,
               memory_bytes_ >> 20);
     return 0;
 }
@@ -281,6 +287,12 @@ int Videodec2::run(const void* input, Frame& frame) {
         return fail("unexpected frame layout", 0);
     }
 
+    if (!layout_logged_) {
+        layout_logged_ = true;
+        app::logf("videodec2: output format %u, %ux%u, pitch %u or %u bytes, %lu bytes", output.format, output.width,
+                  output.height, output.pitch, output.pitch_bytes, output.bytes);
+    }
+
     // The decoder hands the timestamp back. It is trusted only when it is one we gave.
     PictureInfo info = {};
     int info_rc = -1;
@@ -296,8 +308,6 @@ int Videodec2::run(const void* input, Frame& frame) {
         info_logged_ = true;
         app::logf("videodec2: picture info 0x%08X valid %d, timestamp %lu, expected %lu", static_cast<unsigned>(info_rc),
                   info.valid, info.pts, inputs_.empty() ? 0 : inputs_.front());
-        app::logf("videodec2: output format %u, %ux%u, pitch %u or %u bytes", output.format, output.width,
-                  output.height, output.pitch, output.pitch_bytes);
     }
     if (own != inputs_.end()) {
         frame.pts = info.pts;

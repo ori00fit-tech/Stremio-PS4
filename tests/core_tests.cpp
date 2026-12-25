@@ -19,6 +19,7 @@
 #include "network/http_error.h"
 #include "network/web.h"
 #include "platform/files.h"
+#include "player/decoder_config.h"
 #include "player/frame_order.h"
 #include "player/run_check.h"
 #include "player/subtitles.h"
@@ -162,6 +163,22 @@ void test_drawing_in_parts() {
             for (int i = 0; i < 4; ++i) player::draw_nv12(image, parts.data(), 650, r, r.h * i / 4, r.h * (i + 1) / 4);
             CHECK(whole == parts);
         }
+}
+
+// Every first choice must have room for 1920x1088 pictures, or the console refuses it.
+void test_decoder_limits() {
+    using player::VideoCodec;
+    const auto first = [](VideoCodec codec, uint32_t profile, uint32_t level) {
+        const auto l = player::decoder_limits(codec, profile, level).at(0);
+        return std::pair{l.profile, l.level};
+    };
+    // The open films: refused on the console as 77/30 and 77/31.
+    for (const auto& [profile, level] : {std::pair{77, 30}, {77, 31}, {66, 30}, {100, 31}, {100, 40}, {66, 9}})
+        CHECK(first(VideoCodec::H264, profile, level) == std::pair(100u, 40u));
+    CHECK(first(VideoCodec::H264, 100, 51) == std::pair(100u, 51u));
+    CHECK(player::decoder_limits(VideoCodec::H264, 100, 51).back().level == 40);
+    CHECK(first(VideoCodec::Hevc, 1, 93) == std::pair(1u, 120u) && first(VideoCodec::Hevc, 2, 120) == std::pair(2u, 120u));
+    CHECK(first(VideoCodec::Hevc, 2, 150) == std::pair(2u, 150u));
 }
 
 void test_subtitles() {
@@ -689,6 +706,7 @@ int main(int argc, char** argv) {
     test_scaling();
     test_deep_colours();
     test_drawing_in_parts();
+    test_decoder_limits();
     test_subtitles();
     test_utf8();
     test_http_errors();
