@@ -56,6 +56,8 @@ void test_clip(FileIo& io, const std::string& name, bool hevc = false) {
     const auto& info = demuxer.info();
     check(info.codec == (hevc ? player::VideoCodec::Hevc : player::VideoCodec::H264) &&
               info.width == (hevc ? 1920 : 1280) && info.height == (hevc ? 1080 : 720), name + ": video format");
+    // The console's decoder refuses zeros.
+    check(info.profile == (hevc ? 1u : 100u) && info.level == (hevc ? 120u : 40u), name + ": profile and level");
     check(info.has_audio && std::llabs(int64_t(info.duration_us) - 20000000) < 100000, name + ": sound, duration");
 
     const auto read_all = [&](int64_t& first_us, int64_t& beep_us, size_t& samples) {

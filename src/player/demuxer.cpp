@@ -146,7 +146,7 @@ struct Demuxer::Impl {
     }
 
     bool open(MediaIo& media_io, const std::string& address);
-    int find_picture_size(const AVCodecParameters* p, int& width, int& height, int& profile, int& level);
+    int find_picture_format(const AVCodecParameters* p, int& width, int& height, int& profile, int& level);
     void drop_kept();
     bool open_video();
     bool open_audio();
@@ -201,13 +201,13 @@ bool Demuxer::Impl::open(MediaIo& media_io, const std::string& address) {
 
 // MPEG-TS says nothing about the pictures, so look into the first ones. What is
 // read on the way is kept for read().
-int Demuxer::Impl::find_picture_size(const AVCodecParameters* p, int& width, int& height, int& profile,
-                                     int& level) {
+int Demuxer::Impl::find_picture_format(const AVCodecParameters* p, int& width, int& height, int& profile,
+                                       int& level) {
     AVCodecParserContext* parser = av_parser_init(p->codec_id);
     AVCodecContext* context = avcodec_alloc_context3(nullptr);
     int rc = parser && context ? avcodec_parameters_to_context(context, p) : AVERROR(ENOMEM);
     if (parser) parser->flags |= PARSER_FLAG_COMPLETE_FRAMES;
-    while (rc >= 0 && width <= 0) {
+    for (bool found = false; rc >= 0 && !found;) {
         if (kept.size() >= kMaxKept) {
             rc = AVERROR_INVALIDDATA;
             break;
@@ -224,6 +224,7 @@ int Demuxer::Impl::find_picture_size(const AVCodecParameters* p, int& width, int
                 height = parser->height;
                 profile = context->profile;
                 level = context->level;
+                found = true;
             }
         }
         AVPacket* copy = av_packet_alloc();
@@ -251,9 +252,15 @@ bool Demuxer::Impl::open_video() {
         return false;
     }
     int width = p->width, height = p->height, profile = p->profile, level = p->level;
-    if (width <= 0 || height <= 0) {
-        const int rc = find_picture_size(p, width, height, profile, level);
-        if (rc < 0) return fail("picture size", rc);
+    // FFmpeg leaves the HEVC profile to its decoder, which we do not have. MP4 and
+    // MKV carry it in a fixed place of the "hvcC" record.
+    if (p->codec_id == AV_CODEC_ID_HEVC && profile <= 0 && p->extradata_size >= 23 && p->extradata[0] == 1) {
+        profile = p->extradata[1] & 0x1F;
+        level = p->extradata[12];
+    }
+    if (width <= 0 || height <= 0 || profile <= 0 || level <= 0) {
+        const int rc = find_picture_format(p, width, height, profile, level);
+        if (rc < 0 && (width <= 0 || height <= 0)) return fail("picture size", rc);
     }
     info.width = static_cast<uint32_t>(width);
     info.height = static_cast<uint32_t>(height);

@@ -310,8 +310,8 @@ bool Engine::start_playing() {
               info_.codec == VideoCodec::H264 ? "H.264" : "HEVC", info_.width, info_.height, info_.profile,
               info_.level, info_.has_audio ? info_.audio_codec.c_str() : "none", info_.channels,
               info_.sample_rate, (sceKernelGetProcessTime() - opened_at_) / 1000);
-    // High 10 and Main 10: the decoder would return 16-bit samples.
-    if (info_.codec == VideoCodec::Hevc ? info_.profile == 2 : info_.profile == 110)
+    // From High 10 and Main 10 on, the decoder would return 16-bit samples.
+    if (info_.codec == VideoCodec::Hevc ? info_.profile > 1 : info_.profile >= 110)
         return fail("10-bit video is not supported yet");
     if (info_.width > Videodec2::kMaxWidth || info_.height > Videodec2::kMaxHeight)
         return fail("pictures larger than 1920x1088 are not supported");
