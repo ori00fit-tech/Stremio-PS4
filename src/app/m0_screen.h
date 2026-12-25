@@ -8,7 +8,8 @@
 
 namespace app {
 
-enum class Status { Idle, Running, Pass, Fail };
+// Incomplete: nothing failed, but the run does not prove the whole test.
+enum class Status { Idle, Running, Pass, Fail, Incomplete };
 
 struct TestCard {
     std::string title;

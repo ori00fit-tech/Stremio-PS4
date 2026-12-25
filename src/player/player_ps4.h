@@ -24,7 +24,11 @@ public:
         uint32_t audio_blocks = 0;  // 1024-sample blocks accepted by the audio port
         uint32_t audio_errors = 0;
         int32_t warning = 0;        // last warning code reported by the library
-        size_t heap_peak = 0, heap_failures = 0;
+        // Media heap. `heap_live` after close() is memory the library never freed.
+        size_t heap_peak = 0, heap_live = 0, heap_failures = 0, heap_allocations = 0,
+               heap_bad_frees = 0;
+        size_t heap_largest = 0;
+        int32_t stop_result = 0, close_result = 0;
     };
 
     ~Player() { close(); }
@@ -44,6 +48,10 @@ public:
     uint64_t position_ms() const { return position_; }
     uint64_t duration_ms() const { return duration_; }
     Stats stats() const;
+    // Difference between the frame on screen now and the sound playing now.
+    // Positive: the picture is late. False until sound is playing. Excludes
+    // delays added by the TV.
+    bool sync_offset(int64_t& us) const;
 
 private:
     bool fail(const char* step, int code);
@@ -68,11 +76,18 @@ private:
     std::atomic<int32_t> warning_{0};
     std::atomic<uint32_t> channels_{0}, sample_rate_{0}, audio_blocks_{0}, audio_errors_{0};
     std::atomic<int32_t> audio_error_{0};
+    std::atomic<uint32_t> audio_overrun_{0};
+    std::atomic<int64_t> audio_start_{0};  // process time at which media time 0 was heard
+    static constexpr uint32_t kEventLog = 16;
+    std::atomic<int32_t> events_[kEventLog] = {};
+    std::atomic<uint32_t> event_count_{0};
 
     OrbisPthread audio_thread_ = {};
     bool audio_running_ = false;
-    OrbisPthreadMutex heap_mutex_ = {};
+    // Guards heap_ and the counters below it.
+    mutable OrbisPthreadMutex heap_mutex_ = {};
     MediaHeap heap_;
+    size_t allocations_ = 0, largest_ = 0, bad_frees_ = 0;
     void* heap_memory_ = nullptr;
     int16_t pcm_[3][1024 * 2] = {};
 };

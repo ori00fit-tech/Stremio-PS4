@@ -15,6 +15,8 @@ void log_open() {
     g_path = new std::string("Log: kernel log only (no writable folder)");
     // /data needs the homebrew enabler to lift the sandbox; /download0 may not.
     for (const char* path : {"/data/stremio-ps4-m0.log", "/download0/stremio-ps4-m0.log"}) {
+        // Keep the previous run: after a crash it is the one that matters.
+        std::rename(path, (std::string(path) + ".old").c_str());
         g_file = std::fopen(path, "w");
         if (g_file) {
             *g_path = std::string("Log: ") + path;
@@ -36,6 +38,16 @@ void logf(const char* format, ...) {
     if (g_file) {
         std::fprintf(g_file, "%8lu ms  %s\n", ms, line);
         std::fflush(g_file);  // keep the last lines if the app crashes
+    }
+}
+
+void log_hex(const char* label, const void* data, size_t size) {
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    for (size_t at = 0; at < size; at += 32) {
+        char text[3 * 32 + 1] = "";
+        for (size_t i = 0; i < 32 && at + i < size; ++i)
+            std::snprintf(text + i * 3, 4, "%02x ", bytes[at + i]);
+        logf("%s +%03lu: %s", label, static_cast<unsigned long>(at), text);
     }
 }
 

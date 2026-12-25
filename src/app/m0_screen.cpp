@@ -17,7 +17,8 @@ ui::Color status_color(Status s) {
     switch (s) {
         case Status::Pass: return kPass;
         case Status::Fail: return kFail;
-        case Status::Running: return kRunning;
+        case Status::Running:
+        case Status::Incomplete: return kRunning;
         case Status::Idle: break;
     }
     return kMuted;
@@ -28,6 +29,7 @@ const char* status_text(Status s) {
         case Status::Pass: return "PASS";
         case Status::Fail: return "FAIL";
         case Status::Running: return "RUNNING";
+        case Status::Incomplete: return "INCOMPLETE";
         case Status::Idle: break;
     }
     return "NOT RUN";
@@ -60,7 +62,7 @@ void draw_home(ui::Canvas& c, const ui::Font& font, const std::vector<TestCard>&
     c.text(font, kMargin, 122, 60, kText, "Stremio PS4");
     c.text(font, kMargin, 172, 32, kMuted, "M0 hardware feasibility tests");
 
-    constexpr int kTop = 212, kHeight = 140, kGap = 14;
+    constexpr int kTop = 200, kHeight = 122, kGap = 8;
     for (size_t i = 0; i < cards.size(); ++i) {
         const TestCard& card = cards[i];
         const int y = kTop + static_cast<int>(i) * (kHeight + kGap);
@@ -69,11 +71,11 @@ void draw_home(ui::Canvas& c, const ui::Font& font, const std::vector<TestCard>&
         if (focus) c.rect(kMargin, y, 8, kHeight, kAccent);
 
         const char* label = status_text(card.status);
-        const int label_x = right - 32 - ui::Canvas::measure(font, 34, label);
-        c.text(font, label_x, y + 46, 34, status_color(card.status), label);
-        c.text(font, kMargin + 36, y + 46, 38, kText, card.title, label_x - 24);
+        const int label_x = right - 32 - ui::Canvas::measure(font, 32, label);
+        c.text(font, label_x, y + 40, 32, status_color(card.status), label);
+        c.text(font, kMargin + 36, y + 40, 34, kText, card.title, label_x - 24);
         for (size_t k = 0; k < card.lines.size() && k < 3; ++k)
-            c.text(font, kMargin + 36, y + 78 + static_cast<int>(k) * 27, 25, kMuted,
+            c.text(font, kMargin + 36, y + 66 + static_cast<int>(k) * 24, 22, kMuted,
                    card.lines[k], right - 32);
     }
     const int y = c.height() - 62;

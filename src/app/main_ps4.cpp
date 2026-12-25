@@ -6,6 +6,8 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <ctime>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -15,6 +17,7 @@
 #include "input/pad_ps4.h"
 #include "network/http_ps4.h"
 #include "player/player_ps4.h"
+#include "player/run_check.h"
 #include "stremio/addons/manifest.h"
 #include "ui/display_ps4.h"
 
@@ -24,6 +27,15 @@ using app::Status;
 
 constexpr char kCinemetaUrl[] = "https://v3-cinemeta.strem.io/manifest.json";
 constexpr char kApiUrl[] = "https://api.strem.io/";
+// Public test hosts whose certificates must be refused.
+constexpr struct { const char* url; const char* fault; } kBadHosts[] = {
+    {"https://self-signed.badssl.com/", "self-signed"},
+    {"https://untrusted-root.badssl.com/", "unknown CA"},
+    {"https://wrong.host.badssl.com/", "wrong host"},
+    {"https://expired.badssl.com/", "expired"},
+};
+// What scripts/make-test-clip.sh produces: 20 s, 30 fps, 48 kHz.
+constexpr uint32_t kClipFrames = 20 * 30, kClipAudioBlocks = 20 * 48000 / 1024;
 constexpr char kVideoPath[] = "/app0/assets/m0/test.mp4";
 constexpr char kManifestPath[] = "/app0/assets/m0/manifest.json";
 constexpr char kFontPath[] = "/app0/assets/fonts/Gontserrat-Regular.ttf";
@@ -36,6 +48,14 @@ std::string format(const char* f, ...) {
     std::vsnprintf(buffer, sizeof buffer, f, args);
     va_end(args);
     return buffer;
+}
+
+std::string describe(const network::HttpResult& r) {
+    std::string text = format("0x%08X, TLS 0x%08X/0x%X, net 0x%X", static_cast<unsigned>(r.error),
+                              static_cast<unsigned>(r.ssl_error), r.ssl_detail,
+                              static_cast<unsigned>(r.net_error));
+    const std::string detail = network::certificate_detail(r.ssl_detail);
+    return detail.empty() ? text : text + " (" + detail + ")";
 }
 
 bool read_file(const char* path, std::vector<uint8_t>& out) {
@@ -55,20 +75,22 @@ public:
     int run();
 
 private:
-    enum Card { kHttps, kApi, kJson, kController, kVideo };
+    enum Card { kHttps, kApi, kTls, kJson, kController, kVideo };
 
     void draw() {
         auto canvas = display_.canvas();
         app::draw_home(canvas, font_, cards_, selected_, app::log_path());
         display_.present();
     }
-    void finish(Card card, bool pass) {
-        cards_[card].status = pass ? Status::Pass : Status::Fail;
-        app::logf("== %s: %s", cards_[card].title.c_str(), pass ? "PASS" : "FAIL");
+    void finish(Card card, Status status) {
+        cards_[card].status = status;
+        app::logf("== %s: %s", cards_[card].title.c_str(),
+                  status == Status::Pass ? "PASS" : status == Status::Fail ? "FAIL" : "INCOMPLETE");
         for (const auto& line : cards_[card].lines) app::logf("   %s", line.c_str());
     }
     void run_selected();
     void run_http(Card card, const char* url);
+    void run_tls();
     void run_json();
     void run_controller();
     void run_video();
@@ -84,6 +106,7 @@ private:
     std::vector<app::TestCard> cards_{
         {"HTTPS: Cinemeta add-on", Status::Idle, {kCinemetaUrl}},
         {"HTTPS: Stremio account API", Status::Idle, {kApiUrl}},
+        {"TLS: refuses bad certificates", Status::Idle, {"Self-signed, unknown CA, wrong host and expired must all be refused"}},
         {"JSON: add-on manifest", Status::Idle, {"Parses the bundled manifest and the downloaded one"}},
         {"DualShock 4", Status::Idle, {"Press all direction and shape buttons"}},
         {"Video: H.264 1080p + AAC", Status::Idle, {"Plays a bundled 20 s clip: one beep and one flash every second"}},
@@ -99,14 +122,43 @@ void App::run_http(Card card, const char* url) {
                                static_cast<unsigned long>(r.body.size()), r.milliseconds));
         if (card == kHttps && r.status == 200) downloaded_manifest_ = r.body;
     } else {
-        lines.push_back(format("%s failed: 0x%08X after %u ms", r.step,
-                               static_cast<unsigned>(r.error), r.milliseconds));
-        if (r.ssl_error || r.ssl_detail)
-            lines.push_back(format("TLS error 0x%08X, detail 0x%08X",
-                                   static_cast<unsigned>(r.ssl_error), r.ssl_detail));
+        lines.push_back(std::string(network::cause_text(r.cause())) + "  " + describe(r));
+        const std::time_t now = std::time(nullptr);
+        char date[32] = "?";
+        if (const std::tm* utc = std::gmtime(&now))
+            std::strftime(date, sizeof date, "%Y-%m-%d %H:%M", utc);
+        // A wrong clock makes valid certificates look expired.
+        lines.push_back(format("%s after %u ms, console clock %s UTC", r.step, r.milliseconds, date));
     }
     // For the API any answer proves the TLS connection; the root has no page.
-    finish(card, r.ok && (card == kApi || r.status == 200));
+    finish(card, r.ok && (card == kApi || r.status == 200) ? Status::Pass : Status::Fail);
+}
+
+// Refusing bad certificates only means something if good ones are accepted, and
+// only when the certificate is the reason: a timeout proves nothing.
+void App::run_tls() {
+    auto& lines = cards_[kTls].lines;
+    const network::HttpResult good = http_.get(kCinemetaUrl);
+    lines = {good.ok ? "Good certificate: accepted"
+                     : std::string("Good certificate: ") + network::cause_text(good.cause()) + "  " +
+                           describe(good)};
+    int refused = 0;
+    std::string accepted, unclear;
+    for (const auto& host : kBadHosts) {
+        const network::HttpResult r = http_.get(host.url);
+        app::logf("tls: %s -> %s %s", host.url, r.ok ? "ACCEPTED" : network::cause_text(r.cause()),
+                  describe(r).c_str());
+        if (r.ok) accepted += std::string(accepted.empty() ? "" : ", ") + host.fault;
+        else if (r.cause() == network::Cause::Certificate) ++refused;
+        else unclear += std::string(unclear.empty() ? "" : ", ") + host.fault;
+    }
+    lines.push_back(format("Refused because of the certificate: %d of %d", refused,
+                           static_cast<int>(std::size(kBadHosts))));
+    if (!accepted.empty()) lines.push_back("ACCEPTED, must not be: " + accepted);
+    else if (!unclear.empty()) lines.push_back("Failed for another reason, see log: " + unclear);
+    finish(kTls, !accepted.empty()                ? Status::Fail
+                 : good.ok && unclear.empty()     ? Status::Pass
+                                                  : Status::Incomplete);
 }
 
 void App::run_json() {
@@ -117,11 +169,11 @@ void App::run_json() {
         stremio::Manifest m;
         std::string error;
         if (stremio::parse_manifest(text, m, error)) {
-            lines.push_back(format("%s: %s %s, %lu resources, %lu catalogs", label, m.name.c_str(),
+            lines.push_back(format("%s: PASS, %s %s, %lu resources, %lu catalogs", label, m.name.c_str(),
                                    m.version.c_str(), static_cast<unsigned long>(m.resources.size()),
                                    static_cast<unsigned long>(m.catalogs.size())));
         } else {
-            lines.push_back(format("%s: %s", label, error.c_str()));
+            lines.push_back(format("%s: FAIL, %s", label, error.c_str()));
             pass = false;
         }
     };
@@ -129,12 +181,14 @@ void App::run_json() {
     if (read_file(kManifestPath, file)) {
         check("Bundled", std::string(file.begin(), file.end()));
     } else {
-        lines.push_back(format("cannot read %s", kManifestPath));
+        lines.push_back(format("Bundled: FAIL, cannot read %s", kManifestPath));
         pass = false;
     }
-    if (downloaded_manifest_.empty()) lines.push_back("Downloaded: not tested, run HTTPS first");
+    if (downloaded_manifest_.empty()) lines.push_back("Downloaded: NOT RUN, run the Cinemeta test first");
     else check("Downloaded", downloaded_manifest_);
-    finish(kJson, pass);
+    finish(kJson, !pass                          ? Status::Fail
+                  : downloaded_manifest_.empty() ? Status::Incomplete
+                                                 : Status::Pass);
 }
 
 void App::run_controller() {
@@ -152,7 +206,7 @@ void App::run_controller() {
             if (!(seen & b.bit)) missing += (missing.empty() ? "" : ", ") + std::string(b.name);
         if (missing.empty()) {
             lines = {"All direction and shape buttons work"};
-            finish(kController, true);
+            finish(kController, Status::Pass);
             return;
         }
         lines = {"Press: " + missing, "Options stops the test"};
@@ -160,7 +214,7 @@ void App::run_controller() {
         pad_.poll();
         if (pad_.pressed() & ORBIS_PAD_BUTTON_OPTIONS) {
             lines = {"Stopped. Not seen: " + missing};
-            finish(kController, false);
+            finish(kController, Status::Fail);
             return;
         }
         seen |= pad_.pressed();
@@ -174,7 +228,11 @@ void App::run_video() {
 
     uint64_t convert_us = 0, present_us = 0;
     uint32_t drawn = 0;
-    bool first = true, stopped = false;
+    bool first = true;
+    player::Run run;
+    run.expected_frames = kClipFrames;
+    run.expected_audio_blocks = kClipAudioBlocks;
+    uint64_t shown_at = 0;
     auto canvas = display_.canvas();
     const player::Rect area{0, 0, canvas.width(), canvas.height() - app::kPlayerBarHeight};
 
@@ -183,20 +241,23 @@ void App::run_video() {
         const uint32_t pressed = pad_.pressed();
         bool redraw = false;
         if (pressed & ORBIS_PAD_BUTTON_CIRCLE) {
-            stopped = true;
+            run.interrupted = true;
             break;
         }
         if (pressed & ORBIS_PAD_BUTTON_CROSS) {
             player_.set_paused(!player_.paused());
+            run.interrupted = true;
             redraw = true;
         }
         const uint64_t position = player_.position_ms();
+        if (pressed & (ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT)) run.interrupted = true;
         if (pressed & ORBIS_PAD_BUTTON_LEFT) player_.seek(position > 5000 ? position - 5000 : 0);
         if ((pressed & ORBIS_PAD_BUTTON_RIGHT) && position + 5000 < player_.duration_ms())
             player_.seek(position + 5000);
 
         player::Nv12Image image;
-        if (player_.update(image)) {
+        const bool new_frame = player_.update(image);
+        if (new_frame) {
             const uint64_t start = sceKernelGetProcessTime();
             if (first) canvas.rect(0, 0, canvas.width(), canvas.height(), 0);
             first = false;
@@ -213,29 +274,54 @@ void App::run_video() {
         const auto s = player_.stats();
         app::draw_player_bar(canvas, font_, player_.position_ms(), player_.duration_ms(),
                              player_.paused(),
-                             format("%ux%u  frame %u  audio %u  convert %.1f ms", s.width, s.height,
-                                    s.video_frames, s.audio_blocks,
+                             format("%ux%u  frame %u  audio %u  sync %+.0f ms  convert %.1f ms", s.width,
+                                    s.height, s.video_frames, s.audio_blocks,
+                                    run.sync.smoothed_ms(),
                                     drawn ? static_cast<double>(convert_us) / drawn / 1000 : 0.0));
         const uint64_t start = sceKernelGetProcessTime();
         display_.present();
-        present_us += sceKernelGetProcessTime() - start;
+        const uint64_t now = sceKernelGetProcessTime();
+        present_us += now - start;
+        if (!new_frame) continue;
+        if (shown_at && now - shown_at > run.longest_gap_us) run.longest_gap_us = now - shown_at;
+        shown_at = now;
+        int64_t offset = 0;
+        if (player_.sync_offset(offset)) run.sync.add(offset);
     }
 
-    const bool failed = player_.state() == State::Failed;
+    run.finished = player_.state() == State::Finished;
+    if (player_.state() == State::Failed) run.error = player_.error();
+    player_.close();  // first: closing can fail too, and settles the memory counters
     const auto s = player_.stats();
-    player_.close();
+    run.frames = s.video_frames;
+    run.audio_blocks = s.audio_blocks;
+    run.audio_errors = s.audio_errors;
+    run.failed_allocations = s.heap_failures;
+    run.bad_frees = s.heap_bad_frees;
+    run.close_result = s.close_result;
 
-    lines = {format("%s: %u video frames %ux%u, %u audio blocks, %u audio errors",
-                    failed ? player_.error().c_str() : stopped ? "Stopped" : "Played to the end",
-                    s.video_frames, s.width, s.height, s.audio_blocks, s.audio_errors),
-             format("convert %.1f ms, present %.1f ms per frame, memory %lu MB, warning 0x%08X",
+    std::vector<std::string> problems;
+    const player::Verdict verdict = player::judge(run, problems);
+    std::string summary;
+    for (const auto& p : problems) summary += (summary.empty() ? "" : "; ") + p;
+    if (summary.empty())
+        summary = verdict == player::Verdict::Pass
+                      ? "Measurements are good. Confirm by eye and ear: colours, motion, beep with flash"
+                      : "Stopped, paused or seeked: play it once untouched to finish the test";
+    lines = {summary,
+             format("%u/%u frames %ux%u, %u/%u audio blocks, sync worst %+.0f ms, longest gap %lu ms",
+                    run.frames, run.expected_frames, s.width, s.height, run.audio_blocks,
+                    run.expected_audio_blocks, run.sync.worst_ms(),
+                    static_cast<unsigned long>(run.longest_gap_us / 1000)),
+             format("convert %.1f ms, present %.1f ms, memory peak %.1f MB, not freed %.1f MB, "
+                    "warning 0x%08X",
                     drawn ? static_cast<double>(convert_us) / drawn / 1000 : 0.0,
                     drawn ? static_cast<double>(present_us) / drawn / 1000 : 0.0,
-                    static_cast<unsigned long>(s.heap_peak >> 20), static_cast<unsigned>(s.warning)),
-             "Also confirm by eye and ear: right colours, smooth motion, beep and flash together"};
-    if (s.heap_failures)
-        app::logf("player: %lu allocation(s) failed", static_cast<unsigned long>(s.heap_failures));
-    finish(kVideo, !failed && s.video_frames >= 60 && s.audio_blocks > 0 && s.audio_errors == 0);
+                    static_cast<double>(s.heap_peak) / (1 << 20),
+                    static_cast<double>(s.heap_live) / (1 << 20), static_cast<unsigned>(s.warning))};
+    finish(kVideo, verdict == player::Verdict::Pass   ? Status::Pass
+                   : verdict == player::Verdict::Fail ? Status::Fail
+                                                      : Status::Incomplete);
 }
 
 void App::run_selected() {
@@ -245,6 +331,7 @@ void App::run_selected() {
     switch (card) {
         case kHttps: run_http(card, kCinemetaUrl); break;
         case kApi: run_http(card, kApiUrl); break;
+        case kTls: run_tls(); break;
         case kJson: run_json(); break;
         case kController: run_controller(); break;
         case kVideo: run_video(); break;

@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace player::abi {
 
@@ -116,6 +117,21 @@ struct VideoFrame {  // the "Ex" layout
 };
 static_assert(offsetof(VideoFrame, width) == 24 && offsetof(VideoFrame, pitch) == 60);
 static_assert(offsetof(VideoFrame, guard) == 104);
+
+// Clears a structure before the library fills it and marks the guard area.
+template <typename T>
+void prepare(T& t) {
+    std::memset(static_cast<void*>(&t), 0, offsetof(T, guard));
+    std::memset(t.guard, 0xA5, sizeof t.guard);
+}
+// Bytes the library wrote past the size we believe the structure has.
+// Anything but 0 means our layout is wrong for this firmware.
+template <typename T>
+uint32_t overrun(const T& t) {
+    uint32_t n = sizeof t.guard;
+    while (n > 0 && t.guard[n - 1] == 0xA5) --n;
+    return n;
+}
 
 extern "C" {
 Handle* av_init(InitData*) __asm__("sceAvPlayerInit");
