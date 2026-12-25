@@ -169,6 +169,7 @@ HttpResult HttpClient::get(const std::string& url, size_t max_bytes, Canceller* 
     rc = sceHttpGetStatusCode(request.id(), &result.status);
     if (rc < 0) return fail("sceHttpGetStatusCode", rc);
     if (result.status / 100 == 3) result.location = header_value(response_headers(request.id()), "Location");
+    result.retry_after = retry_after(response_headers(request.id()));
 
     std::vector<char> chunk(64 * 1024);
     for (;;) {
@@ -214,55 +215,76 @@ void RangeConnection::close() {
     connection_ = template_ = -1;
 }
 
-HttpResult RangeConnection::get(uint64_t first, uint64_t last, uint8_t* out, uint32_t& received,
-                                uint64_t& total) {
-    HttpResult r;
-    received = 0;
-    const uint64_t start = sceKernelGetProcessTime();
-    const int id = sceHttpCreateRequestWithURL(connection_, ORBIS_METHOD_GET, url_.c_str(), 0);
+HttpResult RangeConnection::begin(uint64_t first, uint64_t last, uint64_t& total) {
+    answer_ = {};
+    HttpResult& r = answer_;
+    started_ = sceKernelGetProcessTime();
     const auto done = [&](const char* step, int error) {
         r.step = step;
         r.error = error;
-        r.milliseconds = static_cast<uint32_t>((sceKernelGetProcessTime() - start) / 1000);
-        if (id >= 0) {
-            canceller_.end();
-            sceHttpDeleteRequest(id);
-        }
+        r.milliseconds = static_cast<uint32_t>((sceKernelGetProcessTime() - started_) / 1000);
         return r;
     };
-    if (id < 0) return done("sceHttpCreateRequestWithURL", id);
-    if (!canceller_.begin(id)) return done("cancelled", 0);
+    id_ = sceHttpCreateRequestWithURL(connection_, ORBIS_METHOD_GET, url_.c_str(), 0);
+    if (id_ < 0) return done("sceHttpCreateRequestWithURL", id_);
+    if (!canceller_.begin(id_)) return done("cancelled", 0);
     char range[64];
     std::snprintf(range, sizeof range, "bytes=%lu-%lu", static_cast<unsigned long>(first),
                   static_cast<unsigned long>(last));
-    int rc = sceHttpAddRequestHeader(id, "Range", range, 0);
+    int rc = sceHttpAddRequestHeader(id_, "Range", range, 0);
     if (rc < 0) return done("sceHttpAddRequestHeader", rc);
-    rc = sceHttpSendRequest(id, nullptr, 0);
+    rc = sceHttpSendRequest(id_, nullptr, 0);
     if (rc < 0) {
-        https_get_ssl_error(id, &r.ssl_error, &r.ssl_detail);
-        sceHttpGetLastErrno(id, &r.net_error);
+        https_get_ssl_error(id_, &r.ssl_error, &r.ssl_detail);
+        sceHttpGetLastErrno(id_, &r.net_error);
         return done("sceHttpSendRequest", rc);
     }
-    rc = sceHttpGetStatusCode(id, &r.status);
+    rc = sceHttpGetStatusCode(id_, &r.status);
     if (rc < 0) return done("sceHttpGetStatusCode", rc);
-    // 200 would mean the server ignored the range and sends the whole file.
-    const std::string headers = response_headers(id);
+    const std::string headers = response_headers(id_);
     if (r.status / 100 == 3) r.location = header_value(headers, "Location");
+    r.retry_after = retry_after(headers);
+    // 200 would mean the server ignored the range and sends the whole file.
     if (r.status != 206) return done("no partial content", 0);
     ContentRange got;
     if (!parse_content_range(headers.data(), headers.size(), got)) return done("no file size", 0);
     total = got.total;
     if (got.first != first || got.last != std::min(last, total - 1)) return done("another part than asked for", 0);
-
-    const uint64_t want = last - first + 1;
-    while (received < want) {
-        rc = sceHttpReadData(id, out + received, static_cast<uint32_t>(want - received));
-        if (rc < 0) return done("sceHttpReadData", rc);
-        if (rc == 0) break;
-        received += static_cast<uint32_t>(rc);
-    }
     r.ok = true;
     return done("", 0);
+}
+
+HttpResult RangeConnection::read(uint8_t* out, uint32_t size, uint32_t& received) {
+    received = 0;
+    HttpResult& r = answer_;
+    while (r.ok && received < size) {
+        const int rc = sceHttpReadData(id_, out + received, size - received);
+        if (rc == 0) break;
+        if (rc < 0) {
+            r.ok = false;
+            r.step = "sceHttpReadData";
+            r.error = rc;
+        } else {
+            received += static_cast<uint32_t>(rc);
+        }
+    }
+    r.milliseconds = static_cast<uint32_t>((sceKernelGetProcessTime() - started_) / 1000);
+    return r;
+}
+
+void RangeConnection::end() {
+    canceller_.end();
+    if (id_ >= 0) sceHttpDeleteRequest(id_);
+    id_ = -1;
+}
+
+HttpResult RangeConnection::get(uint64_t first, uint64_t last, uint8_t* out, uint32_t& received,
+                                uint64_t& total) {
+    received = 0;
+    HttpResult r = begin(first, last, total);
+    if (r.ok) r = read(out, static_cast<uint32_t>(last - first + 1), received);
+    end();
+    return r;
 }
 
 ConnectionPool::ConnectionPool(HttpClient& client) : client_(client) {

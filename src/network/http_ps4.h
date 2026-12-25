@@ -25,6 +25,7 @@ struct HttpResult {
     uint32_t ssl_detail = 0;
     int net_error = 0;         // from sceHttpGetLastErrno
     uint32_t milliseconds = 0;
+    uint32_t retry_after = 0;  // seconds, from a busy server
     Cause cause() const { return ok ? Cause::None : classify(error, ssl_error, ssl_detail); }
 };
 
@@ -84,6 +85,12 @@ public:
     // Reads bytes first..last into `out`. `total` is the size of the whole file.
     HttpResult get(uint64_t first, uint64_t last, uint8_t* out, uint32_t& received,
                    uint64_t& total);
+    // The same step by step. After a successful begin(), read() gives the next bytes:
+    // fewer than `size` only at the end or on failure. end() is always due; when not
+    // everything was read, close() has to follow.
+    HttpResult begin(uint64_t first, uint64_t last, uint64_t& total);
+    HttpResult read(uint8_t* out, uint32_t size, uint32_t& received);
+    void end();
     // From any thread: ends a running get() early and refuses later ones until reset().
     void abort() { canceller_.cancel(); }
     void reset() { canceller_.reset(); }
@@ -92,6 +99,9 @@ private:
     HttpClient& client_;
     std::string url_;
     int template_ = -1, connection_ = -1;
+    int id_ = -1;  // the request between begin() and end()
+    uint64_t started_ = 0;
+    HttpResult answer_;
     Canceller canceller_;
 };
 

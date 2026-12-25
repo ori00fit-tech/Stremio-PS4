@@ -141,16 +141,20 @@ std::unique_ptr<player::ByteSource> NetworkIo::open_whole(const std::string& add
         if (ok && url != address && is_playlist(address)) r.body = absolute_playlist(r.body, url);
         if (ok) {
             worked_ = true;
+            playlist_busy_ = false;
             return std::make_unique<MemoryFile>(std::move(r.body));
         }
         // Without it FFmpeg would leave the part out and jump on in the film.
-        const uint32_t wait = patience.failed(sceKernelGetProcessTime() / 1000);
+        playlist_busy_ = is_busy(r.status);
+        const uint32_t pause_ms = patience.failed(sceKernelGetProcessTime() / 1000);
+        const uint32_t wait = playlist_busy_ ? busy_pause_ms(r.retry_after) : pause_ms;
         if (!may_pass(r.status, r.error, r.cause()) ||
             patience.failing_ms(sceKernelGetProcessTime() / 1000) + wait > opening_limit_ms(worked_, r.status))
             break;
         const uint64_t until = sceKernelGetProcessTime() + uint64_t{wait} * 1000;
         while (!canceller_.cancelled() && sceKernelGetProcessTime() < until) sceKernelUsleep(50 * 1000);
     }
+    playlist_busy_ = false;
     return nullptr;
 }
 
@@ -170,6 +174,14 @@ HttpResult NetworkIo::last_error() const {
     for (const auto& file : files)
         if (const HttpResult f = file->last_error(); f.status != 0 || f.error != 0) e = f;
     return e;
+}
+
+bool NetworkIo::server_busy() const {
+    if (playlist_busy_) return true;
+    scePthreadMutexLock(&mutex_);
+    const bool busy = std::any_of(files_.begin(), files_.end(), [](const auto& f) { return f->server_busy(); });
+    scePthreadMutexUnlock(&mutex_);
+    return busy;
 }
 
 NetworkIo::Stats NetworkIo::stats() const {

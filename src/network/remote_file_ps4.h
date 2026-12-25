@@ -37,6 +37,7 @@ public:
     void cancel() override;
 
     HttpResult last_error() const;
+    bool server_busy() const { return busy_; }  // and the reader may have to wait
     Stats stats() const;
 
 private:
@@ -54,7 +55,7 @@ private:
     std::string url_;
     Fetcher fetchers_[kConnections];
     std::atomic<uint64_t> size_{0};
-    std::atomic<bool> stop_{false};
+    std::atomic<bool> stop_{false}, busy_{false};
 
     mutable OrbisPthreadMutex mutex_ = {};  // guards everything below
     OrbisPthreadCond changed_ = {};
@@ -62,6 +63,8 @@ private:
     Stats stats_;
     HttpResult error_;
     Patience lost_;        // of all fetchers together
+    bool probing_ = false;  // one asks a busy server, the others wait
+    uint64_t ask_at_ms_ = 0;
     int running_ = 0;      // fetchers that have not given up
     bool failed_ = false;  // all have
 };

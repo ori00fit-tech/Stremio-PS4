@@ -297,12 +297,16 @@ void test_block_cache() {
     int fetched = 0;
     const auto fetch = [&](bool ok = true) {
         uint64_t block = 0;
-        if (!cache.next(block)) return false;
-        uint8_t* to = cache.begin(block);
-        CHECK(to && cache.length(block) > 0);
-        std::memcpy(to, &file[block * 1000], cache.length(block));
-        cache.finish(block, ok);
-        ++fetched;
+        uint32_t count = 0;
+        if (!cache.next(block, count)) return false;
+        CHECK(count > 0);
+        for (; count > 0; --count, ++block) {
+            uint8_t* to = cache.begin(block);
+            CHECK(to && cache.length(block) > 0 && cache.wanted(block));
+            std::memcpy(to, &file[block * 1000], cache.length(block));
+            cache.finish(block, ok);
+            ++fetched;
+        }
         return true;
     };
     uint8_t byte = 0;
@@ -333,6 +337,42 @@ void test_block_cache() {
     }
     CHECK(fetched == 100 && !fetch());
     CHECK(cache.read(file.size(), out.data(), 1) == 0);
+
+    // As in RemoteFile: a film read from the start to its end needs few requests, and a
+    // reader that only looks at a place far away does not cause much to be fetched.
+    network::BlockCache film(10, 48, 32);
+    film.set_file_size(14200);  // 1420 blocks
+    int requests = 0, blocks = 0;
+    const auto fill = [&] {
+        uint64_t block = 0;
+        for (uint32_t count = 0; film.next(block, count); ++requests)
+            for (; count > 0; --count, ++block, ++blocks) {
+                CHECK(film.begin(block));
+                film.finish(block, true);
+            }
+    };
+    uint8_t ten[10];
+    CHECK(film.read(14000, ten, 10) == 0);
+    fill();
+    CHECK(blocks <= 6 && film.read(14000, ten, 10) == 10);
+    requests = blocks = 0;
+    for (uint64_t at = 0; at < 14200; at += 10)
+        while (film.read(at, ten, 10) == 0) fill();
+    CHECK(blocks >= 1415 && blocks <= 1425 && requests < 200);
+    // The usual case: it is filled up again after every block.
+    film = network::BlockCache(10, 48, 32);
+    film.set_file_size(14200);
+    requests = blocks = 0;
+    for (uint64_t at = 0; at < 14200; at += 10) {
+        while (film.read(at, ten, 10) == 0) fill();
+        fill();
+    }
+    CHECK(blocks == 1420 && requests < 200);
+    // Every place is being filled: no memory is given away twice.
+    film = network::BlockCache(10, 4, 2);
+    film.set_file_size(14200);
+    for (uint64_t b = 0; b < 4; ++b) CHECK(film.begin(b));
+    CHECK(!film.begin(4));
 
     network::ContentRange r;
     const auto range = [&](const char* text) {
@@ -458,6 +498,11 @@ void test_patience() {
     CHECK(!p.failing() && p.failed(now) == 0 && p.failing_ms(now + 7) == 7);
     CHECK(network::opening_limit_ms(false, 0) < network::opening_limit_ms(false, 429));
     CHECK(network::opening_limit_ms(true, 0) == network::kLostNetworkMs);
+    CHECK(network::is_busy(429) && network::is_busy(503) && !network::is_busy(500) && !network::is_busy(0));
+    CHECK(network::busy_pause_ms(0) == 3000 && network::busy_pause_ms(5) == 5000 && network::busy_pause_ms(60) == 10000);
+    CHECK(network::retry_after("HTTP/1.1 429 x\r\nRetry-After: 60\r\n") == 60 && network::retry_after("X: 1") == 0);
+    CHECK(network::retry_after("Retry-After: Fri, 25 Dec 2026 20:35:57 GMT") == 0);
+    CHECK(network::retry_after("Retry-After: 99999999999999") == 86400);
 }
 
 void test_files() {

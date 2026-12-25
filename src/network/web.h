@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -28,6 +29,8 @@ using WebFactory = std::function<std::unique_ptr<Web>()>;
 
 // The value of a header in the raw text of an answer, "" when it is missing.
 std::string header_value(const std::string& headers, const std::string& name);
+// Seconds a busy server wants to be left alone, 0 when it does not say.
+uint32_t retry_after(const std::string& headers);
 // The address a redirect leads to, "" when it must not be followed: only https, or
 // from http to http.
 std::string redirect_target(const std::string& from, const std::string& location);

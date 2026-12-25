@@ -5,10 +5,14 @@
 #include <string>
 
 namespace network {
+namespace {
+constexpr uint32_t kFirstAhead = 4, kLongestRun = 8;
+}
 
 BlockCache::BlockCache(uint32_t block_size, uint32_t slots, uint32_t read_ahead)
     : block_size_(block_size),
       read_ahead_(std::min(read_ahead, slots - 2)),  // the block being read, one to replace
+      ahead_(std::min(read_ahead_, kFirstAhead)),
       slots_(slots),
       data_(size_t{block_size} * slots) {}
 
@@ -33,6 +37,8 @@ uint32_t BlockCache::read(uint64_t position, uint8_t* out, uint32_t size) {
     if (position >= file_size_) return 0;
     const uint64_t block = position / block_size_;
     auto* slot = const_cast<Slot*>(find(block));
+    if (block > position_ + ahead_ + 1 || block + kFirstAhead < position_) ahead_ = std::min(read_ahead_, kFirstAhead);
+    else if (block > position_) ahead_ = std::min(read_ahead_, ahead_ * 2);
     position_ = demand_ = block;
     if (!slot || slot->state != State::Ready) return 0;
     slot->used = ++tick_;
@@ -42,16 +48,17 @@ uint32_t BlockCache::read(uint64_t position, uint8_t* out, uint32_t size) {
     return n;
 }
 
-bool BlockCache::next(uint64_t& block) const {
-    if (!find(demand_)) {
-        block = demand_;
-        return true;
+bool BlockCache::next(uint64_t& block, uint32_t& count) const {
+    const uint32_t longest = std::clamp(ahead_ / 2, 1u, kLongestRun);
+    const uint64_t end = position_ + ahead_;
+    for (uint64_t b = position_; b <= end; ++b) {  // demand_ is the same block
+        if (length(b) == 0) return false;
+        if (find(b)) continue;
+        block = b;
+        for (count = 1; count < longest && b + count <= end && length(b + count) > 0 && !find(b + count);) ++count;
+        // Far away a short run may grow, unless the file ends there.
+        return count == longest || b <= position_ + ahead_ / 2 || length(b + count) == 0;
     }
-    for (uint64_t b = position_; b <= position_ + read_ahead_; ++b)
-        if (length(b) > 0 && !find(b)) {
-            block = b;
-            return true;
-        }
     return false;
 }
 

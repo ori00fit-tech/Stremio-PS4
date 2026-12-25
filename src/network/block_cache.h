@@ -22,9 +22,14 @@ public:
     // Returns 0 when it is not in memory, and asks for it to be fetched first.
     uint32_t read(uint64_t position, uint8_t* out, uint32_t size);
 
-    // Fetcher. The next block worth fetching, or false when there is none.
-    bool next(uint64_t& block) const;
-    // Memory to fetch `block` into; readers do not touch it until finish().
+    // Fetcher. The next blocks worth fetching with one request, `count` from `block` on,
+    // or false when there are none. Servers count requests, so these are as long as
+    // possible: single blocks at the far end wait until there are more of them.
+    bool next(uint64_t& block, uint32_t& count) const;
+    // Whether a reader may still need `block` soon.
+    bool wanted(uint64_t block) const;
+    // Memory to fetch `block` into; readers do not touch it until finish(). Null when
+    // every place is being filled.
     uint8_t* begin(uint64_t block);
     void finish(uint64_t block, bool ok);
 
@@ -35,9 +40,10 @@ private:
         uint64_t block = 0, used = 0;
     };
     const Slot* find(uint64_t block) const;
-    bool wanted(uint64_t block) const;
 
-    uint32_t block_size_, read_ahead_;
+    // How far to read ahead grows while the reader goes on and starts again after a
+    // jump: containers are opened with a few reads far apart.
+    uint32_t block_size_, read_ahead_, ahead_;
     uint64_t file_size_ = 0, position_ = 0, demand_ = 0, tick_ = 0;
     std::vector<Slot> slots_;
     std::vector<uint8_t> data_;

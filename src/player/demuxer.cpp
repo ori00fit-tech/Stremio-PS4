@@ -453,6 +453,11 @@ Demuxer::Read Demuxer::Impl::read(VideoPacket& out, AudioChunk& pcm, Cue& cue) {
     int rc = 0;
     if (kept.empty()) {
         rc = av_read_frame(format, packet);
+        // Reading failed or was ended in the middle of a packet: that is no damaged picture.
+        if (rc >= 0 && (packet->flags & AV_PKT_FLAG_CORRUPT) && format->pb && format->pb->error < 0) {
+            rc = format->pb->error;
+            av_packet_unref(packet);
+        }
     } else {
         av_packet_move_ref(packet, kept.front());
         av_packet_free(&kept.front());

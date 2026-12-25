@@ -31,6 +31,8 @@ public:
     void cancel() override;
 
     Stats stats() const;
+    // The film waits for a server that wants fewer requests.
+    bool server_busy() const;
     // The last failure. Read it once the player is closed.
     HttpResult last_error() const;
 
@@ -43,6 +45,7 @@ private:
     ConnectionPool pool_;
     bool playlist_ = false, no_ranges_ = false, worked_ = false;  // only the player's thread
     Canceller canceller_;
+    std::atomic<bool> playlist_busy_{false};
     mutable OrbisPthreadMutex mutex_ = {};  // guards what follows
     std::vector<std::shared_ptr<RemoteFile>> files_;  // in use by the player
     Stats stats_;

@@ -58,8 +58,11 @@ bool RemoteFile::open(bool worked_before) {
         // Redirects and whole answers are dealt with by the caller.
         if (r.status != 200 && r.status / 100 != 3) ++stats_.failures;
         scePthreadMutexUnlock(&mutex_);
-        const uint32_t wait = patience.failed(now_ms());
+        busy_ = is_busy(r.status);
+        const uint32_t pause_ms = patience.failed(now_ms());
+        const uint32_t wait = busy_ ? busy_pause_ms(r.retry_after) : pause_ms;
         if (stop_ || !passing || patience.failing_ms(now_ms()) + wait > opening_limit_ms(worked_before, r.status)) {
+            busy_ = false;
             cache_.finish(0, false);
             return false;
         }
@@ -68,6 +71,7 @@ bool RemoteFile::open(bool worked_before) {
                       static_cast<unsigned>(r.error), wait);
         pause(wait);
     }
+    busy_ = false;
     cache_.set_file_size(total);
     cache_.finish(0, true);
     size_ = total;
@@ -125,7 +129,8 @@ int32_t RemoteFile::read(uint64_t position, uint8_t* out, uint32_t size) {
             waiting_since = now_ms();
             ++stats_.waits;
         }
-        if (lost_.failing_ms(now_ms()) > kLostNetworkMs && now_ms() - waiting_since > kLostNetworkMs) {
+        const uint32_t limit = busy_ ? kBusyServerMs : kLostNetworkMs;
+        if (lost_.failing_ms(now_ms()) > limit && now_ms() - waiting_since > limit) {
             failed_ = true;
             break;
         }
@@ -155,62 +160,98 @@ void RemoteFile::pause(uint32_t ms) const {
 void RemoteFile::run(RangeConnection& connection) {
     int attempts = 0;
     Patience patience;
-    connection.open(url_);  // a failure shows in get()
+    std::vector<uint8_t*> places;
+    connection.open(url_);  // a failure shows in begin()
     scePthreadMutexLock(&mutex_);
     while (!stop_ && !failed_) {
         uint64_t block = 0;
-        if (!cache_.next(block)) {
+        uint32_t count = 0;
+        if ((busy_ && (probing_ || now_ms() < ask_at_ms_)) || !cache_.next(block, count)) {
             scePthreadCondTimedwait(&changed_, &mutex_, kPollUs);
             continue;
         }
-        uint8_t* data = cache_.begin(block);
-        const uint32_t want = cache_.length(block);
+        places.clear();
+        while (places.size() < count) {
+            uint8_t* place = cache_.begin(block + places.size());
+            if (!place) break;
+            places.push_back(place);
+        }
+        count = static_cast<uint32_t>(places.size());
+        if (count == 0) {  // after a jump, until the others have noticed it
+            scePthreadCondTimedwait(&changed_, &mutex_, kPollUs);
+            continue;
+        }
+        const bool probe = busy_;
+        if (probe) probing_ = true;
+        const uint64_t first = block * kBlock, end = first + (count - 1) * uint64_t{kBlock} + cache_.length(block + count - 1);
         scePthreadMutexUnlock(&mutex_);
 
-        uint64_t total = 0;
-        uint32_t received = 0;
-        const uint64_t first = block * kBlock;
-        const HttpResult r = connection.get(first, first + want - 1, data, received, total);
-        const bool ok = r.ok && received == want && total == size_;
-        // A lost network or a busy server: read() decides how long that may take.
-        const bool passing = r.ok ? received != want : may_pass(r.status, r.error, r.cause());
-
+        uint64_t total = 0, received = 0, lost_ms = 0;
+        HttpResult r = connection.begin(first, end - 1, total);
+        bool ok = r.ok && total == size_, cut = false, dropped = false;
+        const bool other_file = r.ok && !ok;
         scePthreadMutexLock(&mutex_);
-        cache_.finish(block, ok);  // before waiting: another connection may be luckier
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint64_t b = block + i;
+            if (ok && i > 0 && !cache_.wanted(b)) dropped = true;  // the reader has jumped away
+            if (ok && !dropped) {
+                const uint32_t want = cache_.length(b);
+                uint32_t n = 0;
+                scePthreadMutexUnlock(&mutex_);
+                r = connection.read(places[i], want, n);
+                scePthreadMutexLock(&mutex_);
+                received += n;
+                ok = r.ok && n == want;
+                cut = r.ok && !ok;
+                if (ok) {
+                    lost_ms = std::max(lost_ms, lost_.failing_ms(now_ms()));
+                    lost_.worked();
+                    busy_ = false;
+                }
+            }
+            cache_.finish(b, ok && !dropped);
+            scePthreadCondBroadcast(&changed_);
+        }
+        if (probe) probing_ = false;
         ++stats_.requests;
         stats_.bytes += received;
         stats_.busy_ms += r.milliseconds;
         if (r.milliseconds > stats_.slowest_ms) stats_.slowest_ms = r.milliseconds;
-        scePthreadCondBroadcast(&changed_);
-        if (stop_) break;
+        // A lost network or a busy server: read() decides how long that may take.
+        const bool passing = cut || (!other_file && may_pass(r.status, r.error, r.cause()));
+        bool first_failure = false, give_up = false;
+        uint32_t wait = 0;
         if (ok) {
-            const uint64_t lost_ms = lost_.failing_ms(now_ms());
-            lost_.worked();
             patience.worked();
             attempts = 0;
-            if (lost_ms < 1000) continue;
-            scePthreadMutexUnlock(&mutex_);
-            app::logf("remote file: goes on after %lu ms", lost_ms);
-            scePthreadMutexLock(&mutex_);
-            continue;
-        }
-        ++stats_.failures;
-        error_ = r;
-        const bool first_failure = !lost_.failing();
-        lost_.failed(now_ms());
-        // A server may allow fewer connections; the others go on.
-        if (!passing && ++attempts == kAttempts) {
-            failed_ = --running_ == 0;
-            break;
+        } else if (!stop_) {
+            ++stats_.failures;
+            error_ = r;
+            first_failure = !lost_.failing();
+            lost_.failed(now_ms());
+            wait = patience.failed(now_ms());
+            if (is_busy(r.status)) {
+                busy_ = true;
+                ask_at_ms_ = now_ms() + busy_pause_ms(r.retry_after);
+                wait = 0;
+            }
+            // A server may allow fewer connections; the others go on.
+            if (!passing && ++attempts == kAttempts) {
+                give_up = true;
+                failed_ = --running_ == 0;
+            }
         }
         scePthreadMutexUnlock(&mutex_);
+        connection.end();
+        if (!ok || dropped) connection.close();  // broken, or something is left unread
+        if (lost_ms >= 1000) app::logf("remote file: goes on after %lu ms", lost_ms);
         if (first_failure)
-            app::logf("remote file: HTTP %d, %s, %s 0x%08X after %u ms", r.status, cause_text(r.cause()), r.step,
-                      static_cast<unsigned>(r.error), r.milliseconds);
-        connection.close();  // a broken connection does not recover
-        pause(patience.failed(now_ms()));
-        if (!stop_) connection.open(url_);
+            app::logf("remote file: HTTP %d, %s, %s 0x%08X after %u ms, retry after %u s", r.status, cause_text(r.cause()),
+                      r.step, static_cast<unsigned>(r.error), r.milliseconds, r.retry_after);
+        if (!ok) pause(wait);
+        if (!stop_ && !give_up && (!ok || dropped)) connection.open(url_);
         scePthreadMutexLock(&mutex_);
+        if (give_up) break;
     }
     scePthreadCondBroadcast(&changed_);
     scePthreadMutexUnlock(&mutex_);

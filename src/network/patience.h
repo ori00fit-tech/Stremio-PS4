@@ -17,12 +17,19 @@ inline bool may_pass(int status, int error, Cause cause) {
     return status == 408 || status == 429 || status >= 500;
 }
 
-constexpr uint32_t kLostNetworkMs = 60 * 1000;
+// The server is there but answers later. Some close for a minute after too many requests.
+inline bool is_busy(int status) { return status == 429 || status == 503; }
+
+constexpr uint32_t kLostNetworkMs = 60 * 1000, kBusyServerMs = 100 * 1000;
+
+// For how long a busy server is left alone. It may open earlier than it says, so it is
+// asked now and then.
+inline uint32_t busy_pause_ms(uint32_t retry_after) { return std::clamp(retry_after, 3u, 10u) * 1000; }
 
 // For how long opening an address is tried. A wrong address should be reported soon,
 // but once the film has played the network is known to work and worth waiting for.
 inline uint32_t opening_limit_ms(bool worked_before, int status) {
-    return worked_before ? kLostNetworkMs : status == 0 ? 10 * 1000 : 40 * 1000;
+    return is_busy(status) ? kBusyServerMs : worked_before ? kLostNetworkMs : status == 0 ? 10 * 1000 : 40 * 1000;
 }
 
 // Counts failures in a row.

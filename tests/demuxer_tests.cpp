@@ -148,6 +148,39 @@ void test_damaged_pictures(FileIo& io) {
               std::to_string(broken.damaged) + " counted");
 }
 
+// Reading ends in the middle of the film, as when the viewer leaves: an error, no damage.
+void test_reading_fails(FileIo& io) {
+    struct Failing : FileIo {
+        struct Source : FileSource {
+            uint64_t end = 0;
+            int32_t read(uint64_t position, uint8_t* out, uint32_t n) override {
+                return position < end && position + n > end ? -1 : position >= end && position < end * 3 / 2 ? -1 : FileSource::read(position, out, n);
+            }
+        };
+        std::unique_ptr<player::ByteSource> open(const std::string& address) override {
+            auto whole = FileIo::open(address);
+            auto source = std::make_unique<Source>();
+            source->data = std::move(static_cast<FileSource*>(whole.get())->data);
+            source->end = source->data.size() / 5 * 2;
+            return source;
+        }
+    } failing;
+    failing.folder = io.folder;
+    player::Demuxer demuxer;
+    check(demuxer.open(failing, "https://test/clip.mp4"), "failing: open");
+    int pictures = 0;
+    player::Demuxer::Read r;
+    do {
+        player::VideoPacket video;
+        player::AudioChunk audio;
+        player::Cue cue;
+        r = demuxer.read(video, audio, cue);
+        pictures += r == player::Demuxer::Read::Video;
+    } while (r != player::Demuxer::Read::End && r != player::Demuxer::Read::Error);
+    check(r == player::Demuxer::Read::Error && pictures > 100 && demuxer.damaged_pictures() == 0,
+          "failing: " + std::to_string(pictures) + " pictures, " + std::to_string(demuxer.damaged_pictures()) + " damaged");
+}
+
 void test_tracks(FileIo& io) {
     using Read = player::Demuxer::Read;
     player::Demuxer demuxer;
@@ -204,6 +237,7 @@ int main(int, char** argv) {
     for (const char* name : {"clip.mp4", "hls/clip.m3u8", "clip.mkv"}) test_clip(io, name);
     test_clip(io, "hevc.mkv", true);
     test_damaged_pictures(io);
+    test_reading_fails(io);
     io.folder = argv[2];
     test_tracks(io);
     player::Demuxer missing;

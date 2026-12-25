@@ -9,6 +9,7 @@
 
 #include "app/log.h"
 #include "network/network_io_ps4.h"
+#include "network/patience.h"
 #include "ui/theme.h"
 
 namespace app {
@@ -47,12 +48,12 @@ void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title)
     player::Source source;
     source.path = stream.url;
     source.io = &io;
-    source.open_timeout_ms = 45000;
+    source.open_timeout_ms = 120000;  // the network code gives up earlier
     const uint64_t opened_at = platform::now_us();
     player_.open(source);
 
     player::Rect rect{};
-    bool started = false, bar_shown = false;
+    bool started = false, bar_shown = false, opening_busy = false;
     uint64_t awake_at = 0, picture_at = 0, bar_drawn_at = 0;
     while (!stop_ && (player_.state() == State::Opening || player_.state() == State::Playing)) {
         const uint64_t now = platform::now_us();
@@ -63,6 +64,11 @@ void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title)
         pad_.poll();
         press(pad_.pressed(), stream);
         manage_download(stream);
+        if (!started && io.server_busy() != opening_busy) {
+            opening_busy = !opening_busy;
+            draw_player_page(canvas, font_, title, "Opening...", opening_busy ? "The server is busy, trying again..." : "", false);
+            display_.present();
+        }
         if (target_ms_ >= 0 && now > target_set_us_ + kSeekDelay) {
             player_.seek(static_cast<uint64_t>(target_ms_));
             target_ms_ = -1;
@@ -109,7 +115,7 @@ void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title)
             b.paused = player_.paused();
             b.sound = sound_name();
             b.subtitles = subtitles_name(stream);
-            b.note = waiting ? "Waiting for the network..." : note_;
+            b.note = !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : "Waiting for the network...";
             draw_player_bar(canvas, font_, b);
             bar_drawn_at = now;
         }
@@ -202,10 +208,17 @@ void PlayerScreen::next_subtitles(const stremio::Stream& stream) {
 
 void PlayerScreen::Download::run(const std::string& url, const std::string& language) {
     network::Reply reply;
-    for (int attempt = 0; attempt < 3 && !cancelled; ++attempt) {  // it competes with the film for a busy server
-        for (int n = 0; n < 30 && attempt > 0 && !cancelled; ++n) platform::sleep_us(50 * 1000);
+    network::Patience patience;
+    while (!cancelled) {
         reply = web.get(url, 8 * 1024 * 1024);
-        if (reply.status == 200 || reply.status == 404) break;
+        const auto now_ms = [] { return platform::now_us() / 1000; };
+        const uint32_t pause_ms = patience.failed(now_ms());
+        // It competes with the film for a busy server.
+        const uint32_t wait = network::is_busy(reply.status) ? 10 * 1000 : pause_ms;
+        if (reply.status == 200 || (reply.status != 0 && !network::may_pass(reply.status, 0, network::Cause::None)) ||
+            patience.failing_ms(now_ms()) + wait > network::opening_limit_ms(false, reply.status))
+            break;
+        for (uint32_t slept = 0; slept < wait && !cancelled; slept += 50) platform::sleep_us(50 * 1000);
     }
     if (!cancelled) {
         if (reply.status == 200) cues = player::parse_subtitles(reply.body, is_arabic_script(language));

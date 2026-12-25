@@ -26,6 +26,15 @@ std::string header_value(const std::string& headers, const std::string& name) {
     return "";
 }
 
+uint32_t retry_after(const std::string& headers) {
+    uint32_t seconds = 0;
+    for (const char c : header_value(headers, "Retry-After")) {
+        if (c < '0' || c > '9') return 0;  // a date; servers that limit requests send a number
+        seconds = std::min(seconds * 10 + static_cast<uint32_t>(c - '0'), 86400u);
+    }
+    return seconds;
+}
+
 std::string server_of(const std::string& url) {
     const size_t scheme = url.find("://");
     if (scheme == std::string::npos) return "";
