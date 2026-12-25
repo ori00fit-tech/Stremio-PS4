@@ -61,9 +61,9 @@ std::string probe_videodec2() {
             else app::logf("videodec2: %s missing, 0x%08X", name, static_cast<unsigned>(rc));
         }
         const int total = static_cast<int>(std::size(kFunctions));
-        std::snprintf(text, sizeof text, "Videodec2: %s (%d of %d functions, via %s)",
+        std::snprintf(text, sizeof text, "Videodec2: %s (%d/%d functions, sysmodule 0x%08X, file 0x%08X)",
                       found == total ? "can be loaded" : "INCOMPLETE", found, total,
-                      sysmodule < 0 ? "file" : "sysmodule");
+                      static_cast<unsigned>(sysmodule), static_cast<unsigned>(module));
     }
     app::logf("%s", text);
     return text;

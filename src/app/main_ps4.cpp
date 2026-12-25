@@ -36,6 +36,7 @@ constexpr struct { const char* url; const char* fault; } kBadHosts[] = {
     {"https://expired.badssl.com/", "expired"},
 };
 // What scripts/make-test-clip.sh produces: 20 s, 30 fps, 48 kHz.
+constexpr uint64_t kClipMs = 20 * 1000;
 constexpr uint32_t kClipFrames = 20 * 30, kClipAudioBlocks = 20 * 48000 / 1024;
 constexpr char kVideoPath[] = "/app0/assets/m0/test.mp4";
 constexpr char kManifestPath[] = "/app0/assets/m0/manifest.json";
@@ -233,6 +234,7 @@ void App::run_video() {
     uint32_t drawn = 0;
     bool first = true;
     player::Run run;
+    run.length_ms = kClipMs;
     run.expected_frames = kClipFrames;
     run.expected_audio_blocks = kClipAudioBlocks;
     uint64_t shown_at = 0;
@@ -301,6 +303,10 @@ void App::run_video() {
     run.audio_errors = s.audio_errors;
     run.failed_allocations = s.heap_failures;
     run.bad_frees = s.heap_bad_frees;
+    run.last_frame_ms = player_.position_ms();
+    run.unfreed_bytes = s.heap_live;
+    run.stopped_itself = s.stopped_itself;
+    run.stop_result = s.stop_result;
     run.close_result = s.close_result;
 
     std::vector<std::string> problems;
