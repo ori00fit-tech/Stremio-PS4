@@ -25,6 +25,7 @@ constexpr int64_t kTimeJumpUs = 10 * 1000 * 1000;    // the file's clock was res
 // The decoder takes unsigned times, and sound may begin before the pictures.
 constexpr int64_t kPtsOffset = 1000 * 1000;
 constexpr size_t kMaxCues = 200;
+constexpr int64_t kShortestRestUs = 10 * 1000 * 1000;  // worth starting for
 constexpr int kMaxBadPictures = 30;                  // in a row
 constexpr size_t kReaderStack = 1024 * 1024;
 constexpr int kAudioUser = 0xFF;  // system user
@@ -70,7 +71,8 @@ bool Engine::open(const Source& source) {
     bad_pictures_ = 0;
     opened_ = end_ = read_failed_ = sound_started_ = full_ = false;
     stalled_ = true;
-    clock_start_us_ = seek_target_us_ = 0;
+    clock_start_us_ = 0;
+    seek_target_us_ = static_cast<int64_t>(source.start_ms) * 1000;
     stalls_ = logged_stalls_ = 0;
     serial_ = 0;
     audio_choice_ = subtitle_choice_ = want_audio_ = want_subtitles_ = -1;
@@ -144,8 +146,15 @@ void Engine::reader_loop() {
     if (!demuxer_.open(*io_, address_)) return give_up(demuxer_.error());
     bool has_audio = demuxer_.info().has_audio;
     int audio = demuxer_.info().audio_track, subtitles = -1;
+    int64_t start = seek_target_us_;  // the other threads do not use it before opened_
+    if (start > 0) {
+        if (start > static_cast<int64_t>(demuxer_.info().duration_us) - kShortestRestUs) start = 0;
+        else if (!demuxer_.seek(start)) return give_up(demuxer_.error());
+        app::logf("engine: starting at %ld ms", start / 1000);
+    }
     {
         Lock lock(*this);
+        seek_target_us_ = start;
         opened_ = true;
     }
     uint32_t serial = 0;

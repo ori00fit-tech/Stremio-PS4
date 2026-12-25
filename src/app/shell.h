@@ -22,6 +22,7 @@ public:
         enum class Kind { None, AskSearch, Play, Tests, Exit } kind = Kind::None;
         stremio::Stream stream;  // Play
         std::string title;       // Play: for the player's screen
+        uint64_t start_ms = 0;   // Play
     };
 
     Shell(stremio::Library& library, ui::Images& images, const ui::Font& font, std::string version)
@@ -40,7 +41,7 @@ public:
     void draw(ui::Canvas& canvas);
 
 private:
-    enum class Screen { Home, Search, Title };
+    enum class Screen { Home, Search, History, Title };
     // A list of rows with posters: where the focus is and what is in view.
     struct Rows {
         std::shared_ptr<const stremio::Catalogs> content;
@@ -61,6 +62,11 @@ private:
     void ask_for_rows();
     void press_rows(Rows& rows, Button button);
     void press_title(Button button);
+    void play(bool from_start);
+    void name_episode();
+    Rows& rows() { return screen_ == Screen::Search ? search_ : screen_ == Screen::History ? history_ : home_; }
+    bool focus_unfinished() const;  // on a title of the row "Continue watching"
+    uint64_t resume_ms() const;     // of what the title page would play
     void press_menu(Button button);
     void open_title(const stremio::Item& item);
     void close_title();
@@ -85,7 +91,7 @@ private:
     const std::string version_;
 
     Screen screen_ = Screen::Home, came_from_ = Screen::Home;
-    Rows home_, search_;
+    Rows home_, search_, history_;
     std::string query_;
     bool searching_ = false;
     uint32_t version_seen_ = 0;
@@ -98,6 +104,7 @@ private:
     std::vector<int> seasons_;
     size_t season_ = 0;
     int episode_at_ = 0, stream_at_ = 0;
+    bool stream_chosen_ = false;  // by the user; until then the one played last time
 
     bool menu_ = false;
     int menu_at_ = 0;

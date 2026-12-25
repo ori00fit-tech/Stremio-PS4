@@ -3,6 +3,8 @@
 //   up down left right cross circle triangle square l1 r1 options   press a button
 //   search=<text>   what the console's keyboard would return
 //   wait            until nothing has changed for a second, at most 20
+//   watch=<min>/<min>   what the player would tell of the stream chosen last: where it
+//                   was left, and how long it is
 //   shot=<name>     write <folder>/<name>.ppm
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -102,11 +104,20 @@ int main(int argc, char** argv) {
         {"up", app::Button::Up}, {"down", app::Button::Down}, {"left", app::Button::Left}, {"right", app::Button::Right},
         {"cross", app::Button::Cross}, {"circle", app::Button::Circle}, {"triangle", app::Button::Triangle},
         {"square", app::Button::Square}, {"l1", app::Button::L1}, {"r1", app::Button::R1}, {"options", app::Button::Options}};
+    std::string playing;
+    uint64_t playing_from = 0;
     for (int i = 2; i < argc; ++i) {
         const std::string step = argv[i];
         for (const auto& [name, button] : buttons)
             if (step == name) shell.press(button);
         if (step.compare(0, 7, "search=") == 0) shell.search(step.substr(7));
+        unsigned at = 0, length = 0;
+        if (std::sscanf(step.c_str(), "watch=%u/%u", &at, &length) == 2) {
+            service.play_started(playing);
+            for (uint64_t ms = playing_from; ms < at * 60000ull; ms += 60000) service.play_at(ms, length * 60000ull, false);
+            service.play_at(at * 60000ull, length * 60000ull, false);
+            service.play_ended(false);
+        }
         if (step == "wait") {
             int quiet = 0;
             for (int n = 0; n < 1250 && quiet < 62; ++n) {
@@ -128,8 +139,12 @@ int main(int argc, char** argv) {
         }
         const auto action = shell.take_action();
         using Kind = app::Shell::Action::Kind;
-        if (action.kind == Kind::Play)
-            std::printf("PLAY '%s' %s, %zu subtitles\n", action.title.c_str(), action.stream.url.c_str(), action.stream.subtitles.size());
+        if (action.kind == Kind::Play) {
+            playing = action.stream.url;
+            playing_from = action.start_ms;
+            std::printf("PLAY '%s' %s, %zu subtitles, from %lu ms on\n", action.title.c_str(), playing.c_str(),
+                        action.stream.subtitles.size(), static_cast<unsigned long>(playing_from));
+        }
         if (action.kind == Kind::AskSearch) std::puts("KEYBOARD");
         if (action.kind == Kind::Tests) std::puts("TESTS");
         if (action.kind == Kind::Exit) std::puts("EXIT");

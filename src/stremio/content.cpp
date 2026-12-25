@@ -43,7 +43,8 @@ bool parse(const std::string& source, Catalogs& out) {
         row.error = text(r, "error");
         row.progress = progress(text(r, "progress"));
         for (const Json& i : list(r, "items"))
-            row.items.push_back({text(i, "id"), text(i, "type"), text(i, "name"), text(i, "year"), text(i, "poster")});
+            row.items.push_back({text(i, "id"), text(i, "type"), text(i, "name"), text(i, "year"), text(i, "poster"),
+                                 text(i, "note"), text(i, "video"), number(i, "progress")});
         out.rows.push_back(std::move(row));
     }
     return true;
@@ -59,6 +60,7 @@ bool parse(const std::string& source, Details& out) {
     out.meta_loading = flag(json, "meta_loading");
     out.streams_loading = flag(json, "streams_loading");
     out.meta_error = text(json, "meta_error");
+    if (const auto at = json.find("resume_ms"); at != json.end() && at->is_number_unsigned()) out.resume_ms = at->get<uint64_t>();
     out.name = text(json, "name");
     out.year = text(json, "year");
     out.runtime = text(json, "runtime");
@@ -73,7 +75,7 @@ bool parse(const std::string& source, Details& out) {
     for (const Json& v : list(json, "videos"))
         out.videos.push_back({text(v, "id"), text(v, "title"), text(v, "released"), number(v, "season"), number(v, "episode")});
     for (const Json& s : list(json, "streams")) {
-        Stream stream{text(s, "addon"), text(s, "name"), text(s, "description"), text(s, "url"), text(s, "reason"), {}};
+        Stream stream{text(s, "addon"), text(s, "name"), text(s, "description"), text(s, "url"), text(s, "reason"), {}, flag(s, "last")};
         for (const Json& t : list(s, "subtitles")) stream.subtitles.push_back({text(t, "language"), text(t, "url")});
         out.streams.push_back(std::move(stream));
     }

@@ -22,9 +22,19 @@ public:
     virtual void close_details() = 0;
     virtual void retry() = 0;
 
+    // The film of the open title that is being played; `url` is that of its stream.
+    // Nothing is kept of one that never showed a picture.
+    virtual void play_started(const std::string& url) = 0;
+    virtual void play_at(uint64_t ms, uint64_t length_ms, bool jumped) = 0;  // about once a second
+    virtual void play_ended(bool failed) = 0;
+    // Takes a title out of the row of unfinished ones, or out of the history.
+    virtual void stop_watching(const std::string& id) = 0;
+    virtual void forget(const std::string& id) = 0;
+
     // The newest content, never null. `version` grows with every change.
     virtual std::shared_ptr<const Catalogs> board() const = 0;
     virtual std::shared_ptr<const Catalogs> search_results() const = 0;
+    virtual std::shared_ptr<const Catalogs> history() const = 0;  // the last played first
     virtual std::shared_ptr<const Details> details() const = 0;
     virtual uint32_t version() const = 0;
 };

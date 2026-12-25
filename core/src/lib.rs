@@ -14,9 +14,12 @@ use futures::{select, StreamExt};
 use serde::Deserialize;
 use stremio_core::constants::*;
 use stremio_core::models::catalogs_with_extra::{CatalogsWithExtra, Selected as CatalogsSelected};
+use stremio_core::models::continue_watching_preview::ContinueWatchingPreview;
+use stremio_core::models::common::Loadable;
 use stremio_core::models::ctx::Ctx;
 use stremio_core::models::meta_details::{MetaDetails, Selected as MetaSelected};
-use stremio_core::runtime::msg::{Action, ActionCatalogsWithExtra, ActionLoad, Event};
+use stremio_core::models::player::{Player, Selected as PlayerSelected};
+use stremio_core::runtime::msg::{Action, ActionCatalogsWithExtra, ActionCtx, ActionLoad, ActionPlayer, Event};
 use stremio_core::runtime::{Env, Runtime, RuntimeAction, RuntimeEvent};
 use stremio_core::types::addon::{Descriptor, ExtraValue, ResourcePath};
 use stremio_core::types::content_settings::ContentSettingsBucket;
@@ -28,6 +31,7 @@ use stremio_core::types::search_history::SearchHistoryBucket;
 use stremio_core::types::server_urls::ServerUrlsBucket;
 use stremio_core::types::stream_presets::StreamPresetsBucket;
 use stremio_core::types::streams::StreamsBucket;
+use stremio_core::types::resource::StreamSource;
 use stremio_core::Model;
 
 #[derive(Model, Clone)]
@@ -37,6 +41,9 @@ struct App {
     board: CatalogsWithExtra,
     search: CatalogsWithExtra,
     meta_details: MetaDetails,
+    continue_watching: ContinueWatchingPreview,
+    /// Only keeps the library up to date; the console plays the film itself.
+    player: Player,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +59,15 @@ enum Command {
     CloseDetails,
     /// Asks again for what failed.
     Retry,
+    /// The first picture of a stream of the open title is there.
+    PlayStarted { url: String },
+    /// Where the film is, in ms. `jumped`: the viewer went there.
+    PlayAt { time: u64, duration: u64, jumped: bool },
+    PlayEnded { failed: bool },
+    /// Takes a title out of the row of unfinished ones.
+    StopWatching { id: String },
+    /// Takes a title out of the history.
+    Forget { id: String },
     Stop,
 }
 
@@ -144,7 +160,78 @@ fn load_rows(core: &Core, field: AppField, from: usize, to: usize) {
 /// How many rows of a search are loaded; the default add-ons have two or three.
 const SEARCH_ROWS: usize = 12;
 
-fn execute(core: &Core, command: Command) {
+/// What the player model needs to know, from the streams of the open title.
+fn playing(details: &MetaDetails, url: &str) -> Option<PlayerSelected> {
+    let meta = details.meta_items.iter().find(|m| matches!(m.content, Some(Loadable::Ready(_))))?;
+    let (request, stream) = details.meta_streams.iter().chain(&details.streams).find_map(|source| match &source.content {
+        Some(Loadable::Ready(streams)) => streams
+            .iter()
+            .find(|s| matches!(&s.source, StreamSource::Url { url: u } if u.as_str() == url))
+            .map(|s| (source.request.clone(), s.clone())),
+        _ => None,
+    })?;
+    Some(PlayerSelected {
+        stream,
+        stream_request: Some(request),
+        meta_request: Some(meta.request.clone()),
+        subtitles_path: None,
+    })
+}
+
+/// The film that is being played, as far as the library has been told.
+#[derive(Default)]
+struct Watching {
+    /// The library knows where this film was started. Until then it would compare with
+    /// where the last one ended.
+    placed: bool,
+    /// Time and duration that could not be passed on yet: its description is on the way.
+    waiting: Option<(u64, u64)>,
+    /// `failed`, when it ended before that.
+    ended: Option<bool>,
+}
+
+fn send_time(core: &Core, time: u64, duration: u64, jumped: bool) {
+    let device = "ps4".to_owned();
+    let action = if jumped {
+        ActionPlayer::Seek { time, duration, device }
+    } else {
+        ActionPlayer::TimeChanged { time, duration, device }
+    };
+    dispatch(core, AppField::Player, Action::Player(action));
+}
+
+fn end(core: &Core, failed: bool) {
+    if failed {
+        dispatch(core, AppField::Player, Action::Player(ActionPlayer::PlaybackFailed));
+    }
+    dispatch(core, AppField::Player, Action::Unload);
+}
+
+/// Passes on what has been waiting for the description of the film.
+fn catch_up(core: &Core, watching: &mut Watching) {
+    let (known, loading) = {
+        let player = &core.model().expect("model").player;
+        let content = player.meta_item.as_ref().and_then(|m| m.content.as_ref());
+        (player.library_item.is_some(), matches!(content, Some(Loadable::Loading)))
+    };
+    // When the description arrives, the player starts again with what the library knows.
+    if loading {
+        return;
+    }
+    if let (true, Some((time, duration))) = (known, watching.waiting) {
+        watching.waiting = None;
+        watching.placed = true;
+        env::log(&format!("core: following the film from {time} ms on"));
+        send_time(core, time, duration, true);
+        // Says which episode it is, which a jump does not.
+        send_time(core, time, duration, false);
+    }
+    if let Some(failed) = watching.ended.take() {
+        end(core, failed);
+    }
+}
+
+fn execute(core: &Core, command: Command, watching: &mut Watching) {
     match command {
         Command::Board => load_catalogs(core, || AppField::Board, vec![]),
         Command::BoardRows { from, to } => load_rows(core, AppField::Board, from, to),
@@ -172,6 +259,31 @@ fn execute(core: &Core, command: Command) {
             dispatch(core, AppField::Board, Action::Unload);
             load_catalogs(core, || AppField::Board, vec![]);
         }
+        Command::PlayStarted { url } => {
+            if let Some(failed) = watching.ended {
+                end(core, failed);
+            }
+            *watching = Watching::default();
+            let selected = playing(&core.model().expect("model").meta_details, &url);
+            match selected {
+                Some(selected) => dispatch(core, AppField::Player, Action::Load(ActionLoad::Player(Box::new(selected)))),
+                None => env::log("core: this film cannot be kept in the history"),
+            }
+        }
+        Command::PlayAt { time, duration, jumped } => {
+            if watching.placed {
+                send_time(core, time, duration, jumped);
+            } else {
+                watching.waiting = Some((time, duration));
+                catch_up(core, watching);
+            }
+        }
+        Command::PlayEnded { failed } => {
+            watching.ended = Some(failed);
+            catch_up(core, watching);
+        }
+        Command::StopWatching { id } => dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::RewindLibraryItem(id))),
+        Command::Forget { id } => dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::RemoveFromLibrary(id))),
         Command::Stop => {}
     }
 }
@@ -179,10 +291,16 @@ fn execute(core: &Core, command: Command) {
 fn publish(core: &Core, field: &AppField) {
     let model = core.model().expect("model");
     let (part, json) = match field {
-        AppField::Board => ("board", serde_json::to_string(&view::catalogs(&model.board, &model.ctx))),
+        AppField::Board | AppField::ContinueWatching => {
+            let mut board = view::catalogs(&model.board, &model.ctx);
+            // Always there, so that the other rows keep their places; empty ones are hidden.
+            board.rows.insert(0, view::continue_watching(&model.continue_watching));
+            ("board", serde_json::to_string(&board))
+        }
         AppField::Search => ("search", serde_json::to_string(&view::catalogs(&model.search, &model.ctx))),
         AppField::MetaDetails => ("details", serde_json::to_string(&view::details(&model.meta_details, &model.ctx))),
-        AppField::Ctx => return,
+        AppField::Ctx => ("history", serde_json::to_string(&view::history(&model.ctx))),
+        AppField::Player => return,
     };
     match json {
         Ok(json) => env::publish(part, &json),
@@ -197,8 +315,12 @@ async fn run(mut commands: UnboundedReceiver<Command>) {
         ctx.profile.addons.len(),
         ctx.profile.addons.iter().map(|a| a.manifest.name.as_str()).collect::<Vec<_>>().join(", ")
     ));
+    let (continue_watching, _) = ContinueWatchingPreview::new(&ctx.library, &ctx.notifications);
+    env::log(&format!("core: {} titles in the library, {} unfinished", ctx.library.items.len(), continue_watching.items.len()));
     let model = App {
         ctx,
+        continue_watching,
+        player: Default::default(),
         board: Default::default(),
         search: Default::default(),
         meta_details: Default::default(),
@@ -206,11 +328,13 @@ async fn run(mut commands: UnboundedReceiver<Command>) {
     let (core, events) = Core::new(model, vec![], 1000);
     // Several changes often come at once; each part is only sent on once then.
     let mut events = events.ready_chunks(64).fuse();
+    let mut watching = Watching::default();
+    publish(&core, &AppField::Ctx);
     loop {
         select! {
             command = commands.next() => match command {
                 None | Some(Command::Stop) => return,
-                Some(command) => execute(&core, command),
+                Some(command) => execute(&core, command, &mut watching),
             },
             batch = events.next() => {
                 let mut changed: Vec<AppField> = vec![];
@@ -226,6 +350,13 @@ async fn run(mut commands: UnboundedReceiver<Command>) {
                         RuntimeEvent::CoreEvent(Event::Error { error, .. }) => env::log(&format!("core: {}", serde_json::to_string(&error).unwrap_or_default())),
                         RuntimeEvent::CoreEvent(_) => {}
                     }
+                }
+                if changed.contains(&AppField::Player) {
+                    catch_up(&core, &mut watching);
+                }
+                // The page of a title says where its film was left.
+                if changed.contains(&AppField::Ctx) && !changed.contains(&AppField::MetaDetails) {
+                    changed.push(AppField::MetaDetails);
                 }
                 changed.iter().for_each(|field| publish(&core, field));
             },
@@ -333,7 +464,18 @@ mod tests {
         true
     }
     extern "C" fn log(user: *mut c_void, line: *const u8, n: usize) {
-        unsafe { console(user).logs.push(text(line, n).to_owned()) };
+        let (console, line) = unsafe { (console(user), text(line, n)) };
+        console.logs.push(line.to_owned());
+        // The film goes on once the library follows it.
+        let on: &[(u64, bool)] = match (line.starts_with("core: following"), console.step) {
+            (true, 3) => &[(1_200_000, false), (3_000_000, true), (3_060_000, false)],
+            (true, 4) => &[(5_300_000, false)],
+            _ => return,
+        };
+        for (time, jumped) in on {
+            command(&format!(r#"{{"command":"play_at","time":{time},"duration":5400000,"jumped":{jumped}}}"#));
+        }
+        command(r#"{"command":"play_ended","failed":false}"#);
     }
     fn command(json: &str) {
         unsafe { core_command(json.as_ptr(), json.len()) };
@@ -343,9 +485,13 @@ mod tests {
         let (console, part) = unsafe { (console(user), text(part, n)) };
         let json: serde_json::Value = serde_json::from_str(unsafe { text(json, size) }).unwrap();
         let done = match console.step {
-            0 => part == "board" && json["rows"].as_array().is_some_and(|r| r.len() > 3),
-            1 => part == "board" && json["rows"][1]["progress"] == "ready",
+            0 => part == "board" && json["rows"].as_array().is_some_and(|r| r.len() > 4),
+            1 => part == "board" && json["rows"][2]["progress"] == "ready",
             2 => part == "details" && json["meta_loading"] == false && json["streams_loading"] == false,
+            3 => part == "details" && json["resume_ms"] == 3_060_000,
+            4 => part == "history" && json["rows"][0]["items"][0]["progress"] == 0,
+            5 => part == "history" && json["rows"][0]["items"][0]["progress"] == 1,
+            6 => part == "history" && json["rows"].as_array().is_some_and(|r| r.is_empty()),
             _ => false,
         };
         console.states.push((part.to_owned(), json));
@@ -353,6 +499,18 @@ mod tests {
             match console.step {
                 0 => command(r#"{"command":"board_rows","from":0,"to":2}"#),
                 1 => command(r#"{"command":"details","type":"movie","id":"tt2285752"}"#),
+                // Until 51 minutes; then again from the beginning, nearly to the end; then a
+                // moment only, over before its description is there. See log().
+                2 | 3 => {
+                    command(r#"{"command":"play_started","url":"https://films/a.mp4"}"#);
+                    command(r#"{"command":"play_at","time":5000,"duration":5400000,"jumped":false}"#);
+                }
+                4 => {
+                    command(r#"{"command":"play_started","url":"https://films/a.mp4"}"#);
+                    command(r#"{"command":"play_at","time":54000,"duration":5400000,"jumped":false}"#);
+                    command(r#"{"command":"play_ended","failed":false}"#);
+                }
+                5 => command(r#"{"command":"forget","id":"tt2285752"}"#),
                 _ => core_stop(),
             }
             console.step += 1;
@@ -369,19 +527,29 @@ mod tests {
         command(r#"{"command":"board"}"#);
         unsafe { core_run(&host) };
 
-        assert_eq!(console.step, 3);
+        assert_eq!(console.step, 7, "{:?}", console.logs);
         let board = &console.states.iter().filter(|s| s.0 == "board").last().unwrap().1;
-        let row = &board["rows"][1];
+        let row = &board["rows"][2];
         assert_eq!((&row["addon"], &row["index"]), (&"Cinemeta".into(), &1.into()));
         assert_eq!(row["items"][0]["poster"], "https://pictures/1");
         assert_eq!(row["items"][0]["year"], "1999");
         assert!(board["rows"].as_array().unwrap().iter().all(|r| r["addon"] != "Local Files (without catalog support)"));
         // The last row asked for is loaded too, and none after it: the screen counts on it.
-        assert_ne!(board["rows"][2]["progress"], "waiting");
-        assert_eq!(board["rows"][3]["progress"], "waiting");
-        assert_eq!(board["rows"][0]["progress"], "failed"); // its server says 404
+        assert_ne!(board["rows"][3]["progress"], "waiting");
+        assert_eq!(board["rows"][4]["progress"], "waiting");
+        assert_eq!(board["rows"][1]["progress"], "failed"); // its server says 404
 
-        let details = &console.states.last().unwrap().1;
+        // The film was in the first row while it was unfinished.
+        let unfinished = console.states.iter().filter(|s| s.0 == "board").map(|s| &s.1["rows"][0]);
+        let film = unfinished.clone().find(|r| r["items"][0]["progress"] == 56).expect("unfinished film");
+        assert_eq!((&film["type"], &film["items"][0]["note"]), (&"continue".into(), &"39 min left".into()));
+        assert_eq!(unfinished.last().unwrap()["items"], serde_json::json!([]));
+        let library: serde_json::Value = serde_json::from_slice(&console.stored["library_recent"]).unwrap();
+        assert_eq!(library["items"]["tt2285752"]["removed"], true);
+        assert!(console.stored["streams"].len() > 100);
+
+        let details = &console.states.iter().filter(|s| s.0 == "details").last().unwrap().1;
+        assert_eq!((&details["resume_ms"], &details["streams"][0]["last"]), (&0.into(), &true.into()));
         assert_eq!((&details["rating"], &details["genres"][0]), (&"7.5".into(), &"Drama".into()));
         let streams = details["streams"].as_array().unwrap();
         assert_eq!(streams.len(), 4);

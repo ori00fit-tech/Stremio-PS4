@@ -25,6 +25,7 @@ struct Source {
     std::string path;
     MediaIo* io = nullptr;  // must outlive close()
     uint32_t open_timeout_ms = 15000;
+    uint64_t start_ms = 0;  // from the beginning when the film is not that long
 };
 
 class VideoPlayer {

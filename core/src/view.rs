@@ -4,14 +4,18 @@ use serde::Serialize;
 use stremio_core::constants::{GENRES_LINK_CATEGORY, IMDB_LINK_CATEGORY};
 use stremio_core::models::catalogs_with_extra::CatalogsWithExtra;
 use stremio_core::models::common::{Loadable, ResourceError};
+use stremio_core::models::continue_watching_preview::ContinueWatchingPreview;
 use stremio_core::models::ctx::Ctx;
 use stremio_core::models::meta_details::MetaDetails;
 use stremio_core::runtime::EnvError;
 use stremio_core::types::addon::Descriptor;
+use stremio_core::types::library::LibraryItem;
 use stremio_core::types::resource::{MetaItem, MetaItemPreview, Stream, StreamSource};
 use url::Url;
 
 const ITEMS_PER_ROW: usize = 60;
+/// Films left earlier than this start again.
+const WORTH_RESUMING_MS: u64 = 10_000;
 /// Stremio's server on the same machine: there is none.
 const LOCAL_SERVER: &str = "127.0.0.1";
 
@@ -27,11 +31,11 @@ enum Progress {
 #[derive(Serialize)]
 pub struct Catalogs<'a> {
     query: Option<&'a str>,
-    rows: Vec<Row<'a>>,
+    pub rows: Vec<Row<'a>>,
 }
 
 #[derive(Serialize)]
-struct Row<'a> {
+pub struct Row<'a> {
     /// Its number for `board_rows`.
     index: usize,
     title: String,
@@ -42,13 +46,19 @@ struct Row<'a> {
     items: Vec<Item<'a>>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 struct Item<'a> {
     id: &'a str,
     r#type: &'a str,
     name: &'a str,
     year: Option<&'a str>,
     poster: Option<&'a Url>,
+    /// Percent of it that was seen.
+    progress: u32,
+    /// Shown instead of the year.
+    note: String,
+    /// The episode to go on with.
+    video: Option<&'a str>,
 }
 
 #[derive(Serialize, Default)]
@@ -72,6 +82,8 @@ pub struct Details<'a> {
     /// Add-ons that did not answer.
     streams_failed: Vec<&'a str>,
     streams: Vec<StreamView<'a>>,
+    /// Where `video` was left, 0: nowhere.
+    resume_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -93,6 +105,8 @@ struct StreamView<'a> {
     url: &'a str,
     reason: &'static str,
     subtitles: Vec<SubtitlesView<'a>>,
+    /// Played last time.
+    last: bool,
 }
 
 #[derive(Serialize)]
@@ -122,8 +136,86 @@ impl<'a> Item<'a> {
             name: &meta.name,
             year: meta.release_info.as_deref(),
             poster: meta.poster.as_ref(),
+            ..Default::default()
         }
     }
+
+    fn kept(item: &'a LibraryItem, note: String) -> Self {
+        Item {
+            id: &item.id,
+            r#type: &item.r#type,
+            name: &item.name,
+            poster: item.poster.as_ref(),
+            progress: item.progress().min(100.0) as u32,
+            note,
+            video: item.state.video_id.as_deref().filter(|v| *v != item.id),
+            ..Default::default()
+        }
+    }
+}
+
+/// "2x5" from "tt0123456:2:5".
+fn episode(video: &str) -> Option<String> {
+    let mut parts = video.rsplit(':');
+    let (episode, season) = (parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?);
+    parts.next()?;
+    Some(format!("{season}x{episode}"))
+}
+
+/// `r#type` "continue" tells the screen which row it is.
+pub fn continue_watching(model: &ContinueWatchingPreview) -> Row<'_> {
+    let items = model.items.iter().map(|item| {
+        let item = &item.library_item;
+        let left = item.state.duration.saturating_sub(item.state.time_offset) / 60_000;
+        // stremio-core puts 1 ms when an episode is over and the next one is due.
+        let state = if item.state.time_offset <= 1 { "next".to_owned() } else { format!("{} min left", left.max(1)) };
+        let episode = item.state.video_id.as_deref().filter(|v| *v != item.id).and_then(episode);
+        let note = episode.map_or_else(|| state.clone(), |e| format!("{e}, {state}"));
+        Item::kept(item, note)
+    });
+    Row {
+        index: 0,
+        title: "Continue watching".to_owned(),
+        r#type: "continue",
+        addon: "",
+        progress: Progress::Ready,
+        error: None,
+        items: items.collect(),
+    }
+}
+
+/// Everything that was played, the last first, films and series apart.
+pub fn history(ctx: &Ctx) -> Catalogs<'_> {
+    let mut seen: Vec<_> = ctx
+        .library
+        .items
+        .values()
+        .filter(|item| !item.removed || item.temp)
+        .filter_map(|item| item.state.last_watched.map(|at| (at, item)))
+        .collect();
+    seen.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut rows: Vec<Row> = vec![];
+    for (at, item) in seen {
+        let row = match rows.iter().position(|r| r.r#type == item.r#type) {
+            Some(row) => row,
+            None => {
+                rows.push(Row {
+                    index: rows.len(),
+                    title: "Watched".to_owned(),
+                    r#type: &item.r#type,
+                    addon: "",
+                    progress: Progress::Ready,
+                    error: None,
+                    items: vec![],
+                });
+                rows.len() - 1
+            }
+        };
+        if rows[row].items.len() < ITEMS_PER_ROW {
+            rows[row].items.push(Item::kept(item, at.format("%-d %b %Y").to_string()));
+        }
+    }
+    Catalogs { query: None, rows }
 }
 
 pub fn catalogs<'a>(model: &'a CatalogsWithExtra, ctx: &'a Ctx) -> Catalogs<'a> {
@@ -194,6 +286,7 @@ fn stream<'a>(addon: &'a str, stream: &'a Stream) -> StreamView<'a> {
             .iter()
             .map(|s| SubtitlesView { language: &s.lang, url: s.url.as_str() })
             .collect(),
+        last: false,
     }
 }
 
@@ -232,12 +325,24 @@ pub fn details<'a>(model: &'a MetaDetails, ctx: &'a Ctx) -> Details<'a> {
         }
     }
 
+    let state = ctx.library.items.get(view.id).filter(|item| !item.removed || item.temp).map(|item| &item.state);
+    if let Some(state) = state.filter(|s| s.video_id.as_deref() == view.video && s.time_offset >= WORTH_RESUMING_MS) {
+        view.resume_ms = state.time_offset;
+    }
+    let last = model.last_used_stream.as_ref().and_then(|l| match &l.content {
+        Some(Loadable::Ready(Some(stream))) => Some((&l.request.base, stream)),
+        _ => None,
+    });
+
     for source in model.meta_streams.iter().chain(&model.streams) {
         match &source.content {
             Some(Loadable::Loading) => view.streams_loading = true,
             Some(Loadable::Ready(streams)) => {
                 let name = addon_name(ctx, &source.request.base);
-                view.streams.extend(streams.iter().map(|s| stream(name, s)));
+                view.streams.extend(streams.iter().map(|s| StreamView {
+                    last: last == Some((&source.request.base, s)),
+                    ..stream(name, s)
+                }));
             }
             Some(Loadable::Err(ResourceError::Env(error)))
                 if source.request.base.host_str() != Some(LOCAL_SERVER) && !is_missing(error) =>

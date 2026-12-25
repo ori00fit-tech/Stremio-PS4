@@ -102,7 +102,18 @@ void App::act(const app::Shell::Action& action) {
             if (result == input::KeyboardResult::Failed) shell_->show_message(error);
             break;
         }
-        case Kind::Play: player_->play(action.stream, action.title); break;
+        case Kind::Play: {
+            struct Keeper : app::PlayerScreen::Listener {
+                stremio::Library& library;
+                const std::string& url;
+                Keeper(stremio::Library& l, const std::string& u) : library(l), url(u) {}
+                void started() override { library.play_started(url); }
+                void at(uint64_t ms, uint64_t length_ms, bool jumped) override { library.play_at(ms, length_ms, jumped); }
+                void ended(bool failed) override { library.play_ended(failed); }
+            } keeper(*service_, action.stream.url);
+            player_->play(action.stream, action.title, action.start_ms, keeper);
+            break;
+        }
         case Kind::Tests: app::run_tests(display_, font_, pad_, http_, crash_report_); break;
         case Kind::Exit: exit_ = true; break;
     }

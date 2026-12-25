@@ -4,7 +4,9 @@ set -euo pipefail
 
 TITLE="Stremio PS4" TITLE_ID="STRM00001"
 CONTENT_ID="IV0000-${TITLE_ID}_00-STREMIOPS4000000"
-APP_VER="00.53"   # increase for every release
+# Has to increase with every release, or the console may refuse to install it over the
+# last one. 0.6.0 is 01.60: up to 0.5.3 VERSION was always 01.00.
+APP_VER="01.60"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="$1" ELF="$2" OUT="$3"
@@ -55,7 +57,7 @@ sfo DOWNLOAD_DATA_SIZE Integer 4 0
 sfo SYSTEM_VER Integer 4 0
 sfo TITLE Utf8 128 "$TITLE"
 sfo TITLE_ID Utf8 12 "$TITLE_ID"
-sfo VERSION Utf8 8 "01.00"
+sfo VERSION Utf8 8 "$APP_VER"
 
 FILES="$(find . -type f -printf '%P ' | sed 's/ $//')"
 "$BIN/create-gp4" -out pkg.gp4 --content-id="$CONTENT_ID" --files "$FILES"

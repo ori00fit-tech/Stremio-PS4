@@ -17,6 +17,7 @@
 #include "network/block_cache.h"
 #include "network/disk_cache.h"
 #include "network/http_error.h"
+#include "ui/theme.h"
 #include "network/patience.h"
 #include "network/web.h"
 #include "platform/files.h"
@@ -560,7 +561,7 @@ void test_images() {
 // Answers at once, with content of every kind.
 class FakeLibrary : public stremio::Library {
 public:
-    FakeLibrary() : board_(std::make_shared<stremio::Catalogs>()), found_(board_), details_(std::make_shared<stremio::Details>()) {}
+    FakeLibrary() : board_(std::make_shared<stremio::Catalogs>()), found_(board_), history_(board_), details_(std::make_shared<stremio::Details>()) {}
     void load_board() override { fill(5, 0); }
     void load_board_rows(int from, int to) override {
         asked.push_back({from, to});
@@ -586,11 +587,40 @@ public:
             d->streams = {{"Add-on", "720p", "a\nb", "https://a/film.mp4", "", {}}, {"Add-on", "", "", "", "torrent", {}}};
             d->streams_failed = {"Other"};
         }
+        d->resume_ms = d->streams.empty() ? 0 : resume;
+        if (resume && d->streams.size() > 1) {
+            d->streams[1] = d->streams[0];
+            d->streams[1].url = "https://a/second.mp4";
+            d->streams[1].last = true;
+        }
         details_ = d;
         ++version_;
     }
     void close_details() override {}
     void retry() override { load_board(); }
+    void play_started(const std::string&) override {}
+    void play_at(uint64_t, uint64_t, bool) override {}
+    void play_ended(bool) override {}
+    void stop_watching(const std::string& id) override { drop(board_, id); }
+    void forget(const std::string& id) override { drop(history_, id); }
+    std::shared_ptr<const stremio::Catalogs> history() const override { return history_; }
+
+    // Unfinished titles in the first row, the same in the history.
+    void watch(const std::vector<stremio::Item>& items) {
+        auto b = std::make_shared<stremio::Catalogs>(*board_), h = std::make_shared<stremio::Catalogs>();
+        stremio::Row row;
+        row.progress = stremio::Progress::Ready;
+        row.type = stremio::kContinue;
+        row.items = items;
+        if (!b->rows.empty() && b->rows[0].type == stremio::kContinue) b->rows[0] = row;
+        else b->rows.insert(b->rows.begin(), row);
+        row.type = "movie";
+        h->rows = {row};
+        board_ = b;
+        history_ = h;
+        ++version_;
+    }
+    uint64_t resume = 0;
     std::shared_ptr<const stremio::Catalogs> board() const override { return board_; }
     std::shared_ptr<const stremio::Catalogs> search_results() const override { return found_; }
     std::shared_ptr<const stremio::Details> details() const override { return details_; }
@@ -608,13 +638,23 @@ private:
             row.progress = r >= ready ? stremio::Progress::Waiting : r == 2 ? stremio::Progress::Failed : stremio::Progress::Ready;
             if (row.progress == stremio::Progress::Ready && r != 1)  // the second row is empty
                 for (int i = 0; i < 20; ++i)
-                    row.items.push_back({"id" + std::to_string(i), i % 3 == 0 ? "movie" : i % 3 == 1 ? "series" : "tv", "Name " + std::to_string(i), "2000", i % 2 ? "https://a/" : ""});
+                    row.items.push_back({"id" + std::to_string(i), i % 3 == 0 ? "movie" : i % 3 == 1 ? "series" : "tv", "Name " + std::to_string(i), "2000", i % 2 ? "https://a/" : "", "", "", 0});
             c->rows.push_back(row);
         }
+        if (!board_->rows.empty() && board_->rows[0].type == stremio::kContinue) c->rows.insert(c->rows.begin(), board_->rows[0]);
         board_ = c;
         ++version_;
     }
-    std::shared_ptr<const stremio::Catalogs> board_, found_;
+    void drop(std::shared_ptr<const stremio::Catalogs>& from, const std::string& id) {
+        auto c = std::make_shared<stremio::Catalogs>(*from);
+        if (c->rows.empty()) return;
+        auto& items = c->rows[0].items;
+        items.erase(std::remove_if(items.begin(), items.end(), [&](const auto& i) { return i.id == id; }), items.end());
+        from = c;
+        ++version_;
+    }
+
+    std::shared_ptr<const stremio::Catalogs> board_, found_, history_;
     std::shared_ptr<const stremio::Details> details_;
     uint32_t version_ = 1;
 };
@@ -684,6 +724,61 @@ void test_shell(const ui::Font& font) {
         for (const Button b : {Button::Options, Button::Up, Button::Cross}) shell.press(b);
         CHECK(shell.take_action().kind == Kind::Exit);
     }
+    {
+        // Unfinished titles: a film, and a series at its second episode.
+        FakeLibrary library;
+        library.resume = 3725000;
+        app::Shell shell(library, images, font, "test");
+        shell.start();
+        library.watch({{"film", "movie", "Film", "", "", "39 min left", "", 56}, {"show", "series", "Show", "", "", "2x3, next", "v12", 0}});
+        settle(shell);
+        shell.draw(c);
+        CHECK((c.row(128 + 58 + 295)[96 + 50] & 0xFFFFFF) == ui::kAccent);
+        shell.press(Button::Cross);
+        settle(shell);
+        shell.draw(c);
+        // Goes on where it was left, with the stream of last time; or starts again.
+        shell.press(Button::Cross);
+        auto action = shell.take_action();
+        CHECK(action.kind == Kind::Play && action.start_ms == 3725000 && action.stream.url == "https://a/second.mp4");
+        shell.press(Button::Square);
+        action = shell.take_action();
+        CHECK(action.kind == Kind::Play && action.start_ms == 0);
+        for (const Button b : {Button::Up, Button::Cross}) shell.press(b);
+        CHECK(shell.take_action().stream.url == "https://a/film.mp4");
+        // The series opens at its episode; Circle leads to the list of episodes, there.
+        for (const Button b : {Button::Circle, Button::Right, Button::Cross}) shell.press(b);
+        settle(shell);
+        CHECK(library.details()->video == "v12");
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().title.find("2x3") != std::string::npos);
+        for (const Button b : {Button::Circle, Button::Down, Button::Cross}) shell.press(b);
+        CHECK(library.details()->video == "v13");
+        for (const Button b : {Button::Circle, Button::Circle}) shell.press(b);
+        // It was played last and comes first now: the focus stays on it.
+        library.watch({{"show", "series", "Show", "", "", "", "v13", 0}, {"film", "movie", "Film", "", "", "", "", 56}});
+        settle(shell);
+        shell.press(Button::Square);
+        settle(shell);
+        CHECK(library.board()->rows[0].items.size() == 1 && library.board()->rows[0].items[0].id == "film");
+        shell.press(Button::Square);
+        settle(shell);
+        CHECK(library.board()->rows[0].items.empty());
+        shell.press(Button::Square);  // an ordinary row
+        CHECK(shell.take_action().kind == Kind::None);
+        // The history, from the menu.
+        for (const Button b : {Button::Options, Button::Cross}) shell.press(b);
+        settle(shell);
+        shell.draw(c);
+        for (const Button b : {Button::Square, Button::Square, Button::Square}) {
+            shell.press(b);
+            settle(shell);
+        }
+        CHECK(library.history()->rows[0].items.empty());
+        shell.draw(c);
+        shell.press(Button::Circle);
+        CHECK(!library.asked.empty());
+    }
     // Any buttons in any order, with content changing in between.
     std::mt19937 random(5);
     FakeLibrary library;
@@ -693,6 +788,7 @@ void test_shell(const ui::Font& font) {
         shell.press(static_cast<Button>(random() % 11));
         if (random() % 4 == 0) shell.update(now += random() % 100000);
         if (random() % 200 == 0) library.load_board();
+        if (random() % 150 == 0) library.watch({{"film", "movie", "Film", "", "", "", "", 56}, {"show", "series", "S", "", "", "", "v" + std::to_string(random() % 30), 0}});
         if (random() % 100 == 0) shell.search(random() % 2 ? "nothing" : "some");
         if (random() % 60 == 0) shell.draw(c);
         shell.take_action();

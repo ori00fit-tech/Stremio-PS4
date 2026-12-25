@@ -68,6 +68,7 @@ struct Service::Callbacks {
         const std::string name(part, part_size), text(json, json_size);
         if (name == "board") replace(s, s.board_, text);
         if (name == "search") replace(s, s.search_, text);
+        if (name == "history") replace(s, s.history_, text);
         if (name == "details") replace(s, s.details_, text);
     }
 
@@ -79,6 +80,7 @@ Service::Service(Options options)
       cache_(options_.cache, kCachePlaces),
       board_(std::make_shared<Catalogs>()),
       search_(std::make_shared<Catalogs>()),
+      history_(std::make_shared<Catalogs>()),
       details_(std::make_shared<Details>()) {}
 
 Service::~Service() {
@@ -175,6 +177,13 @@ void Service::open_details(const std::string& type, const std::string& id, const
 }
 void Service::close_details() { send({{"command", "close_details"}}); }
 void Service::retry() { send({{"command", "retry"}}); }
+void Service::play_started(const std::string& url) { send({{"command", "play_started"}, {"url", url}}); }
+void Service::play_at(uint64_t ms, uint64_t length_ms, bool jumped) {
+    send({{"command", "play_at"}, {"time", ms}, {"duration", length_ms}, {"jumped", jumped}});
+}
+void Service::play_ended(bool failed) { send({{"command", "play_ended"}, {"failed", failed}}); }
+void Service::stop_watching(const std::string& id) { send({{"command", "stop_watching"}, {"id", id}}); }
+void Service::forget(const std::string& id) { send({{"command", "forget"}, {"id", id}}); }
 
 std::shared_ptr<const Catalogs> Service::board() const {
     const platform::Lock lock(mutex_);
@@ -183,6 +192,10 @@ std::shared_ptr<const Catalogs> Service::board() const {
 std::shared_ptr<const Catalogs> Service::search_results() const {
     const platform::Lock lock(mutex_);
     return search_;
+}
+std::shared_ptr<const Catalogs> Service::history() const {
+    const platform::Lock lock(mutex_);
+    return history_;
 }
 std::shared_ptr<const Details> Service::details() const {
     const platform::Lock lock(mutex_);

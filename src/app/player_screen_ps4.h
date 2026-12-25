@@ -23,8 +23,17 @@ public:
     PlayerScreen(ui::Display& display, const ui::Font& font, input::Pad& pad, network::HttpClient& http)
         : display_(display), font_(font), pad_(pad), http_(http) {}
 
+    // Is told what becomes of the film. Nothing is, when it never shows a picture.
+    class Listener {
+    public:
+        virtual ~Listener() = default;
+        virtual void started() = 0;
+        virtual void at(uint64_t ms, uint64_t length_ms, bool jumped) = 0;  // about once a second
+        virtual void ended(bool failed) = 0;
+    };
+
     // Returns when the user stops it or it ends.
-    void play(const stremio::Stream& stream, const std::string& title);
+    void play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms, Listener& listener);
 
 private:
     // A subtitle file of the add-on, fetched on a thread of its own.
@@ -41,7 +50,7 @@ private:
         platform::Thread thread;  // last: it ends before the others go
     };
 
-    void loop(const stremio::Stream& stream, const std::string& title);
+    void loop(const stremio::Stream& stream, const std::string& title, uint64_t start_ms, Listener& listener);
     void show_failure(const std::string& title, const std::string& error, const std::string& detail);
     void press(uint32_t pressed, const stremio::Stream& stream);
     void jump(int64_t ms);

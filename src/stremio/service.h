@@ -36,8 +36,14 @@ public:
     void open_details(const std::string& type, const std::string& id, const std::string& video) override;
     void close_details() override;
     void retry() override;
+    void play_started(const std::string& url) override;
+    void play_at(uint64_t ms, uint64_t length_ms, bool jumped) override;
+    void play_ended(bool failed) override;
+    void stop_watching(const std::string& id) override;
+    void forget(const std::string& id) override;
     std::shared_ptr<const Catalogs> board() const override;
     std::shared_ptr<const Catalogs> search_results() const override;
+    std::shared_ptr<const Catalogs> history() const override;
     std::shared_ptr<const Details> details() const override;
     uint32_t version() const override;
 
@@ -61,7 +67,7 @@ private:
     platform::Condition arrived_{"stremio"};
     std::deque<Request> requests_;
     bool stop_ = false;
-    std::shared_ptr<const Catalogs> board_, search_;
+    std::shared_ptr<const Catalogs> board_, search_, history_;
     std::shared_ptr<const Details> details_;
     uint32_t version_ = 0;
 };

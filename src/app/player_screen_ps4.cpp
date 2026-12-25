@@ -27,19 +27,21 @@ bool is_arabic_script(const std::string& language) {
 }
 }  // namespace
 
-void PlayerScreen::play(const stremio::Stream& stream, const std::string& title) {
+void PlayerScreen::play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms,
+                        Listener& listener) {
     stop_ = false;
     download_at_us_ = 0;
     file_subtitles_ = target_ms_ = -1;
     note_.clear();
     player_.set_subtitles({});
-    app::logf("play: '%s' from %s, %lu subtitle files", title.c_str(), network::server_of(stream.url).c_str(),
-              static_cast<unsigned long>(stream.subtitles.size()));
-    loop(stream, title);
+    app::logf("play: '%s' from %s, %lu subtitle files, from %lu ms on", title.c_str(),
+              network::server_of(stream.url).c_str(), static_cast<unsigned long>(stream.subtitles.size()), start_ms);
+    loop(stream, title, start_ms, listener);
     drop_download();
 }
 
-void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title) {
+void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title, uint64_t start_ms,
+                        Listener& listener) {
     auto canvas = display_.canvas();
     draw_player_page(canvas, font_, title, "Opening...", "", false);
     display_.present();
@@ -49,12 +51,13 @@ void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title)
     source.path = stream.url;
     source.io = &io;
     source.open_timeout_ms = 120000;  // the network code gives up earlier
+    source.start_ms = start_ms;
     const uint64_t opened_at = platform::now_us();
     player_.open(source);
 
     player::Rect rect{};
-    bool started = false, bar_shown = false, opening_busy = false;
-    uint64_t awake_at = 0, picture_at = 0, bar_drawn_at = 0;
+    bool started = false, bar_shown = false, opening_busy = false, jumped = false;
+    uint64_t told_at = 0, awake_at = 0, picture_at = 0, bar_drawn_at = 0;
     while (!stop_ && (player_.state() == State::Opening || player_.state() == State::Playing)) {
         const uint64_t now = platform::now_us();
         if (now - awake_at > kSecond) {  // or the console would dim the screen
@@ -71,6 +74,7 @@ void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title)
         }
         if (target_ms_ >= 0 && now > target_set_us_ + kSeekDelay) {
             player_.seek(static_cast<uint64_t>(target_ms_));
+            jumped = true;
             target_ms_ = -1;
         }
 
@@ -85,6 +89,12 @@ void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title)
                           (now - opened_at) / 1000, i.format.c_str(), i.width, i.height, i.hdr ? " HDR" : "",
                           static_cast<unsigned long>(i.audio.size()), static_cast<unsigned long>(i.subtitles.size()));
                 canvas.rect(0, 0, canvas.width(), canvas.height(), 0);
+                listener.started();
+            }
+            if (jumped || now - told_at > kSecond) {
+                listener.at(player_.position_ms(), player_.duration_ms(), jumped);
+                told_at = now;
+                jumped = false;
             }
             picture_at = now;
             const player::Rect to = player::fit(image.width, image.height, canvas.width(), canvas.height());
@@ -127,6 +137,11 @@ void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title)
     const bool failed = player_.state() == State::Failed;
     const std::string error = player_.error();
     const uint64_t position = player_.position_ms();
+    if (started) {
+        const bool finished = player_.state() == State::Finished;
+        listener.at(finished ? player_.duration_ms() : position, player_.duration_ms(), jumped);
+        listener.ended(failed && !stop_);
+    }
     player_.close();
     const auto s = player_.stats();
     const auto net = io.stats();
