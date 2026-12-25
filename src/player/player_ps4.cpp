@@ -17,6 +17,7 @@ constexpr int kWriteBackOnion = 0;
 constexpr int kProtCpuGpuReadWrite = 0x33;
 constexpr uint64_t kOpenTimeoutUs = 15 * 1000 * 1000;
 constexpr uint64_t kStartTimeoutUs = 5 * 1000 * 1000;
+constexpr uint64_t kInactiveUs = 500 * 1000;  // a shorter pause is not the end
 constexpr int kBlock = 1024;  // samples per audio output call
 constexpr int kAudioUser = 0xFF;  // system user
 constexpr int kErrorAudioAlreadyInit = static_cast<int>(0x8026000E);
@@ -58,6 +59,7 @@ void Player::on_event(void* self, int32_t event, int32_t, void* data) {
     const uint32_t n = p->event_count_++;
     if (n < kEventLog) p->events_[n] = event;
     if (event == abi::kEventReady) p->ready_ = true;
+    if (event == abi::kEventStop) p->stop_event_ = true;
     if (event == abi::kEventWarning && data) p->warning_ = *static_cast<int32_t*>(data);
 }
 
@@ -93,7 +95,8 @@ bool Player::open(const std::string& path) {
     paused_ = false;
     position_ = duration_ = 0;
     stats_ = {};
-    ready_ = false;
+    ready_ = stop_event_ = false;
+    inactive_since_ = 0;
     warning_ = 0;
     channels_ = sample_rate_ = audio_blocks_ = audio_errors_ = 0;
     audio_error_ = 0;
@@ -132,7 +135,9 @@ void Player::close() {
     }
     if (handle_) {
         // Logged one by one: these calls may block, and the log shows where.
-        app::logf("player: stopping");
+        stats_.stopped_itself = stop_event_;
+        app::logf("player: stopping at %lu ms, library %s", position_,
+                  stats_.stopped_itself ? "already announced a stop" : "announced no stop");
         stats_.stop_result = abi::av_stop(handle_);
         app::logf("player: stop -> 0x%08X", static_cast<unsigned>(stats_.stop_result));
         stats_.close_result = abi::av_close(handle_);
@@ -214,11 +219,21 @@ bool Player::update(Nv12Image& image) {
     }
     if (state_ != State::Playing) return false;
     if (!abi::av_is_active(handle_)) {
-        // The player may need a moment after Start before it reports activity.
-        if (stats_.video_frames > 0) state_ = State::Finished;
-        else if (sceKernelGetProcessTime() - started_at_ > kStartTimeoutUs)
-            fail("no video frame after start", warning_);
+        const uint64_t now = sceKernelGetProcessTime();
+        if (stats_.video_frames == 0) {
+            // It may need a moment after Start before it reports activity.
+            if (now - started_at_ > kStartTimeoutUs) fail("no video frame after start", warning_);
+        } else if (inactive_since_ == 0) {
+            inactive_since_ = now;
+            app::logf("player: inactive at %lu ms", position_);
+        } else if (now - inactive_since_ > kInactiveUs) {
+            state_ = State::Finished;  // or failed inside: callers compare the position
+        }
         return false;
+    }
+    if (inactive_since_ != 0) {
+        app::logf("player: active again");
+        inactive_since_ = 0;
     }
     abi::prepare(frame_);
     if (!abi::av_get_video(handle_, &frame_) || !frame_.data) return false;

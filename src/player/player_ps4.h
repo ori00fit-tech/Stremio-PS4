@@ -29,6 +29,7 @@ public:
                heap_bad_frees = 0;
         size_t heap_largest = 0;
         int32_t stop_result = 0, close_result = 0;
+        bool stopped_itself = false;  // a stop event came before our own stop call
     };
 
     ~Player() { close(); }
@@ -67,12 +68,12 @@ private:
     State state_ = State::Closed;
     std::string error_;
     bool paused_ = false;
-    uint64_t opened_at_ = 0, started_at_ = 0, position_ = 0, duration_ = 0;
+    uint64_t opened_at_ = 0, started_at_ = 0, inactive_since_ = 0, position_ = 0, duration_ = 0;
     abi::VideoFrame frame_ = {};
     Stats stats_;
 
     // Shared with the library's threads and the audio thread.
-    std::atomic<bool> ready_{false}, stop_audio_{false};
+    std::atomic<bool> ready_{false}, stop_audio_{false}, stop_event_{false};
     std::atomic<int32_t> warning_{0};
     std::atomic<uint32_t> channels_{0}, sample_rate_{0}, audio_blocks_{0}, audio_errors_{0};
     std::atomic<int32_t> audio_error_{0};

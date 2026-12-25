@@ -164,7 +164,9 @@ void test_run_check() {
     std::vector<std::string> problems;
     const auto good = [](int64_t offset_us = 10000, int64_t drift_us = 0) {
         player::Run r;
-        r.finished = true;
+        r.finished = r.stopped_itself = true;
+        r.length_ms = 20000;
+        r.last_frame_ms = 19967;
         r.frames = r.expected_frames = 600;
         r.audio_blocks = r.expected_audio_blocks = 937;
         r.longest_gap_us = 40000;
@@ -194,6 +196,13 @@ void test_run_check() {
     CHECK(fails([](auto& x) { x.failed_allocations = 1; }));
     CHECK(fails([](auto& x) { x.bad_frees = 1; }));
     CHECK(fails([](auto& x) { x.close_result = -1; }));
+    // Inactive too early, although enough frames were counted.
+    CHECK(fails([](auto& x) { x.last_frame_ms = 19500; }));
+    CHECK(fails([](auto& x) { x.unfreed_bytes = 1; }));
+    CHECK(fails([](auto& x) { x.stop_result = -1; x.stopped_itself = false; }));
+    r = good();
+    r.stop_result = -1;  // it had already stopped by itself
+    CHECK(player::judge(r, problems) == Verdict::Pass);
     CHECK(fails([](auto& x) { x.longest_gap_us = 300000; }));
     CHECK(fails([](auto& x) { x.sync = {}; }));
     CHECK(fails([&](auto& x) { x.sync = good(150000).sync; }));
@@ -238,7 +247,7 @@ void test_screens(const char* preview_dir) {
                     {"DualShock 4", Status::Idle, {"sample line"}},
                     {"Video: H.264 1080p + AAC", Status::Idle, {std::string(400, 'x')}}},
                    1, "Log: /data/stremio-ps4-m0.log",
-                   "Videodec2: NOT AVAILABLE (sysmodule 0x80020002, file 0x80020002)");
+                   "Videodec2: can be loaded (9/9 functions, sysmodule 0x80020002, file 0x00000042)");
     if (preview_dir) write_ppm(std::string(preview_dir) + "/home.ppm", c);
 
     app::draw_player_bar(c, font, 65000, 130000, true, "1920x1080  frame 42  audio 40");
