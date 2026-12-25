@@ -237,7 +237,8 @@ void test_screens(const char* preview_dir) {
                     {"JSON: add-on manifest", Status::Running, {"sample line"}},
                     {"DualShock 4", Status::Idle, {"sample line"}},
                     {"Video: H.264 1080p + AAC", Status::Idle, {std::string(400, 'x')}}},
-                   1, "Log: /data/stremio-ps4-m0.log");
+                   1, "Log: /data/stremio-ps4-m0.log",
+                   "Videodec2: NOT AVAILABLE (sysmodule 0x80020002, file 0x80020002)");
     if (preview_dir) write_ppm(std::string(preview_dir) + "/home.ppm", c);
 
     app::draw_player_bar(c, font, 65000, 130000, true, "1920x1080  frame 42  audio 40");

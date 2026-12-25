@@ -6,6 +6,7 @@ add_executable(app
   src/input/pad_ps4.cpp
   src/network/http_ps4.cpp
   src/player/player_ps4.cpp
+  src/player/videodec2_probe_ps4.cpp
   src/ui/display_ps4.cpp)
 set_target_properties(app PROPERTIES OUTPUT_NAME stremio-ps4 SUFFIX .elf)
 target_include_directories(app PRIVATE src)

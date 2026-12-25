@@ -18,6 +18,7 @@
 #include "network/http_ps4.h"
 #include "player/player_ps4.h"
 #include "player/run_check.h"
+#include "player/videodec2_probe_ps4.h"
 #include "stremio/addons/manifest.h"
 #include "ui/display_ps4.h"
 
@@ -79,7 +80,7 @@ private:
 
     void draw() {
         auto canvas = display_.canvas();
-        app::draw_home(canvas, font_, cards_, selected_, app::log_path());
+        app::draw_home(canvas, font_, cards_, selected_, app::log_path(), videodec2_);
         display_.present();
     }
     void finish(Card card, Status status) {
@@ -102,6 +103,8 @@ private:
     network::HttpClient http_;
     player::Player player_;
     std::string downloaded_manifest_;
+    std::string videodec2_ = "Videodec2: checked after a full video run";
+    bool videodec2_checked_ = false;
     int selected_ = 0;
     std::vector<app::TestCard> cards_{
         {"HTTPS: Cinemeta add-on", Status::Idle, {kCinemetaUrl}},
@@ -322,6 +325,14 @@ void App::run_video() {
     finish(kVideo, verdict == player::Verdict::Pass   ? Status::Pass
                    : verdict == player::Verdict::Fail ? Status::Fail
                                                       : Status::Incomplete);
+    // Last, with the result above already in the log: loading another decoder
+    // must not be able to influence the AvPlayer test.
+    if (verdict != player::Verdict::Incomplete && !videodec2_checked_) {
+        videodec2_checked_ = true;
+        videodec2_ = "Videodec2: checking...";
+        draw();
+        videodec2_ = player::probe_videodec2();
+    }
 }
 
 void App::run_selected() {

@@ -56,11 +56,12 @@ std::string clock(uint64_t ms) {
 }  // namespace
 
 void draw_home(ui::Canvas& c, const ui::Font& font, const std::vector<TestCard>& cards,
-               int selected, const std::string& log_path) {
+               int selected, const std::string& log_path, const std::string& note) {
     const int width = c.width(), right = width - kMargin;
     c.rect(0, 0, width, c.height(), kBackground);
     c.text(font, kMargin, 122, 60, kText, "Stremio PS4");
     c.text(font, kMargin, 172, 32, kMuted, "M0 hardware feasibility tests");
+    c.text(font, right - ui::Canvas::measure(font, 24, note), 172, 24, kMuted, note, right);
 
     constexpr int kTop = 200, kHeight = 122, kGap = 8;
     for (size_t i = 0; i < cards.size(); ++i) {
