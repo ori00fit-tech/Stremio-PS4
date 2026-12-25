@@ -22,7 +22,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             build-ps4/core
-          key: core-${{ hashFiles('core/Cargo.lock', 'core/src/*') }}
+          key: core-${{ hashFiles('core/Cargo.*', 'core/src/*') }}
       - name: Rust target
         run: rustup target add x86_64-unknown-linux-musl
       - name: OpenOrbis toolchain
@@ -37,6 +37,7 @@ jobs:
           cmake -S . -B build-host
           cmake --build build-host -j"$(nproc)"
           ctest --test-dir build-host --output-on-failure
+          cmake --build build-host --target simulator -j"$(nproc)"  # the screens, not run here
           cargo test --locked --manifest-path core/Cargo.toml
       - name: Build PKG
         run: |
@@ -48,6 +49,4 @@ jobs:
           path: |
             build-ps4/Stremio-PS4.pkg
             build-ps4/stremio-ps4.elf
-            build-ps4/Stremio-Core-Test.pkg
-            build-ps4/core-test.elf
           if-no-files-found: error

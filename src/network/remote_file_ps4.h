@@ -46,6 +46,8 @@ private:
     };
     static void* thread_main(void* fetcher);
     void run(RangeConnection& connection);
+    // False when this was long enough: the server does not want us at all.
+    bool wait_for_busy_server(int& times);
 
     ConnectionPool& pool_;
     std::string url_;

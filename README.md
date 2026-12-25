@@ -3,14 +3,13 @@
 عميل غير رسمي لمنظومة Stremio على PS4، بواجهة أصلية مكتوبة بـ C++ وأدوات OpenOrbis.
 المشروع غير تابع لشركة Stremio.
 
-**الحالة: M0 (إثبات الجدوى) معتمدة على PS4 فعلي.** النتائج: [docs/M0-RESULTS.md](docs/M0-RESULTS.md).
-التطبيق الحالي شاشة اختبارات، وليس مشغّل Stremio بعد.
-طريقة التجربة على الجهاز: [docs/M0.md](docs/M0.md).
+**الحالة: المرحلة 2 (واجهة التلفاز مع stremio-core)، النسخة 0.5.0 مبنية وتنتظر التجربة على الجهاز:**
+[docs/PHASE-2.md](docs/PHASE-2.md).
 
-M0.2 (الشبكة وVideodec2): أُجيب عن أسئلتها على الجهاز. HLS عبر AvPlayer غير ممكن: [docs/M0.2.md](docs/M0.2.md).
+المراحل السابقة: M0 (إثبات الجدوى) معتمدة على PS4 فعلي، [النتائج](docs/M0-RESULTS.md) و[طريقة التجربة](docs/M0.md).
+[M0.2](docs/M0.2.md) الشبكة وVideodec2، [M0.3](docs/M0.3.md) محركنا الخاص،
+[M0.4](docs/M0.4.md) 10 بت والمسارات والترجمة ولوحة المفاتيح.
 
-M0.3 (محركنا الخاص: MP4 وHLS وMKV): قياسات 0.3.2 ناجحة على الجهاز عدا توقف قصير في HEVC من الشبكة، و0.3.3 تعالجه وتنتظر الجهاز. [docs/M0.3.md](docs/M0.3.md).
-M0.4 (‏10 بت، المسارات، الترجمة، لوحة المفاتيح، stremio-core): نجحت القياسات على الجهاز، وينقص تأكيد العين والأذن. [docs/M0.4.md](docs/M0.4.md).
 مقارنة مشاريع PS4 المفتوحة: [docs/PS4-HOMEBREW-RESEARCH-01.md](docs/PS4-HOMEBREW-RESEARCH-01.md).
 
 ## البناء (Linux)
@@ -34,15 +33,25 @@ cmake -S . -B build-host && cmake --build build-host && ctest --test-dir build-h
 لتشمل الاختبارات قراءة MP4 وHLS وMKV، شغّل قبلها
 `scripts/build-ffmpeg.sh host .toolchain/ffmpeg-host`.
 
+لرؤية الشاشات على الكمبيوتر مع الشبكة الحقيقية (يكتب صوراً بصيغة PPM):
+
+```bash
+cmake --build build-host --target simulator
+build-host/simulator <folder> wait shot=home cross wait shot=film
+```
+
 ## تنظيم الملفات
 
 | المسار | المحتوى |
 | --- | --- |
-| `src/app` | نقطة البداية، شاشة M0، السجل |
-| `src/ui` | الرسم والخطوط، والعرض عبر VideoOut |
+| `core` | stremio-core وربطه بالتطبيق (Rust) |
+| `addon` | إضافة Stremio ثابتة فيها أفلام مفتوحة |
+| `src/app` | نقطة البداية، الشاشات، المشغّل، شاشات الاختبار، السجل |
+| `src/ui` | الرسم والخطوط والعربية والصور، والعرض عبر VideoOut |
 | `src/input` | DualShock 4 |
-| `src/network` | HTTPS |
-| `src/stremio` | بروتوكول الإضافات (حالياً: Manifest) |
+| `src/network` | HTTPS، والتخزين على القرص |
+| `src/platform` | الخيوط والملفات، وما يحتاجه Rust على PS4 |
+| `src/stremio` | الصلة بين stremio-core والشاشات |
 | `src/player` | المشغّل، ذاكرة الفيديو، تحويل الألوان |
 | `packaging` | بناء `eboot.bin` وPKG |
 | `scripts`، `toolchain` | تجهيز OpenOrbis وإعداد CMake |
@@ -52,7 +61,8 @@ cmake -S . -B build-host && cmake --build build-host && ctest --test-dir build-h
 ## مكونات خارجية
 
 FFmpeg 7.1.1 (LGPL 2.1+، بلا أجزاء GPL، يُنزَّل عند البناء؛ تعديلنا الوحيد في `third_party/ffmpeg`
-والرخصة داخل الحزمة)، nlohmann/json (MIT)، stb_truetype (public domain)، خط Gontserrat (OFL)،
+والرخصة داخل الحزمة)، nlohmann/json (MIT)، stb_truetype وstb_image (public domain)،
+libwebp 1.5.0 (BSD، قارئ الصور فقط)، خط Gontserrat (OFL)، خط DejaVu Sans (رخصة Bitstream Vera)،
 وstremio-core (MIT)، وOpenOrbis PS4 Toolchain (GPL-3.0، يُنزَّل عند البناء ولا يُحفظ في المستودع).
 
 ملاحظات الجدولة والخيوط على PS4 استفدناها من [ps4-kit](https://github.com/iHaiDeeZ/ps4-kit) (MIT)، دون نسخ كود منه.

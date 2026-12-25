@@ -14,8 +14,9 @@ struct Cue {
 };
 
 // Reads a whole SRT or WebVTT file, in the order of the start times. Bytes that are
-// not UTF-8 are taken as Windows-1252. Broken entries are left out.
-std::vector<Cue> parse_subtitles(const std::string& file);
+// not UTF-8 are taken as Windows-1252, or as Windows-1256 for languages in Arabic
+// script. Broken entries are left out.
+std::vector<Cue> parse_subtitles(const std::string& file, bool arabic = false);
 
 // Removes <i>, {\an8} and the like, and blank lines.
 std::string plain_text(const std::string& marked);

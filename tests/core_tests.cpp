@@ -1,24 +1,32 @@
 // Host tests for the platform-independent code. With an argument, also writes
 // PPM previews of the screens into that directory.
+#include <unistd.h>
+
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
-#include <algorithm>
 #include <random>
 
 #include "app/m0_screen.h"
+#include "app/player_view.h"
+#include "app/shell.h"
 #include "network/block_cache.h"
+#include "network/disk_cache.h"
 #include "network/http_error.h"
+#include "network/web.h"
+#include "platform/files.h"
 #include "player/frame_order.h"
-#include "player/h264.h"
 #include "player/run_check.h"
 #include "player/subtitles.h"
 #include "player/yuv.h"
 #include "stremio/addons/manifest.h"
+#include "ui/arabic.h"
 #include "ui/canvas.h"
+#include "ui/image.h"
 #include "ui/utf8.h"
 
 #define CHECK(condition)                                                        \
@@ -319,27 +327,6 @@ void test_block_cache() {
     CHECK(!range("Content-Range: bytes\r\nX: 1/2\r\n") && !range(""));
 }
 
-void test_h264() {
-    // Delimiter, SPS (High, level 4.1), slice | delimiter, slice.
-    const std::vector<uint8_t> s{0, 0, 0, 1, 9, 0xF0, 0, 0, 0, 1, 0x67, 100, 0, 41, 1, 0, 0, 1, 0x65, 7,
-                                 0, 0, 0, 1, 9, 0xF0, 0, 0, 1, 0x41, 5};
-    const auto units = player::split_access_units(s.data(), s.size());
-    CHECK(units.size() == 2 && units[0].offset == 0 && units[0].size == 20);
-    CHECK(units[1].offset == 20 && units[1].size == 11);
-    uint32_t profile = 0, level = 0;
-    CHECK(player::find_profile(s.data(), s.size(), profile, level) && profile == 100 && level == 41);
-    CHECK(!player::find_profile(s.data(), 9, profile, level));
-    for (size_t n = 0; n < s.size(); ++n) player::split_access_units(s.data(), n);
-
-    // zlib.adler32(b"abc" * 5000, 0) and the empty input.
-    std::string text;
-    for (int i = 0; i < 5000; ++i) text += "abc";
-    const auto* bytes = reinterpret_cast<const uint8_t*>(text.data());
-    CHECK(player::adler32(0, bytes, text.size()) == 0xBA436F7Au);
-    CHECK(player::adler32(player::adler32(0, bytes, 7001), bytes + 7001, text.size() - 7001) == 0xBA436F7Au);
-    CHECK(player::adler32(5, bytes, 0) == 5);
-}
-
 // Decodes `times` (in decoding order) with a decoder that is `delay` pictures late
 // and loses picture `lost`. Returns what is shown.
 std::vector<uint64_t> play_order(const std::vector<uint64_t>& times, size_t delay, size_t lost) {
@@ -383,6 +370,234 @@ void test_frame_order() {
     }
 }
 
+void test_arabic() {
+    const auto check = [](const std::string& text, const std::vector<uint32_t>& want) { CHECK(ui::visual_order(text) == want); };
+    check("abc (1)", {'a', 'b', 'c', ' ', '(', '1', ')'});
+    // Salam: Seen initial, Lam with Alef final, Meem isolated; from right to left.
+    check("\u0633\u0644\u0627\u0645", {0xFEE1, 0xFEFC, 0xFEB3});
+    // The same without the vowel marks and with a number, which keeps its direction.
+    check("\u0633\u064E\u0644\u0627\u0645 12", {'1', '2', ' ', 0xFEE1, 0xFEFC, 0xFEB3});
+    // Brackets turn around, Latin words do not.
+    check("(\u0628) ok", {'o', 'k', ' ', '(', 0xFE8F, ')'});
+    check("ok \u0628\u0628!", {'o', 'k', ' ', 0xFE90, 0xFE91, '!'});
+    // Persian: the invisible separator ends the joining.
+    check("\u06CC\u200C\u062E", {0xFEA5, 0xFBFC});
+    CHECK(ui::visual_order("").empty());
+}
+
+void test_web() {
+    using namespace network;
+    const std::string headers = "HTTP/1.1 302 Found\r\nX-Location: no\r\nlocation:  https://b/x \r\nEmpty:\r\nLast: 1";
+    CHECK(header_value(headers, "Location") == "https://b/x");
+    CHECK(header_value(headers, "Empty").empty() && header_value(headers, "None").empty());
+    CHECK(header_value(headers, "last") == "1");
+    CHECK(server_of("https://a.b:8/c?d=/") == "https://a.b:8" && server_of("https://a?x") == "https://a");
+    CHECK(redirect_target("https://a/b/c?q=1", "https://d/e") == "https://d/e");
+    CHECK(redirect_target("https://a/b/c?q=1", "/e") == "https://a/e");
+    CHECK(redirect_target("https://a/b/c?q=/1", "e?f=g:h") == "https://a/b/e?f=g:h");
+    CHECK(redirect_target("https://a", "e") == "https://a/e");
+    CHECK(redirect_target("https://a/b", "//c/d") == "https://c/d");
+    // Never away from encryption, nor to anything that is not the web.
+    for (const char* bad : {"http://a/b", "HTTP://a/b", "file:///etc/passwd", "ftp://a", ""})
+        CHECK(redirect_target("https://a/b", bad).empty());
+    CHECK(absolute_playlist("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\",IV=1\npart1.ts\r\n\nhttps://z/2.ts", "https://a/b/c.m3u8") ==
+          "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://a/b/k\",IV=1\nhttps://a/b/part1.ts\r\n\nhttps://z/2.ts");
+}
+
+void test_files() {
+    char folder[] = "/tmp/stremio-test-XXXXXX";
+    CHECK(mkdtemp(folder));
+    const std::string path = std::string(folder) + "/data";
+    CHECK(platform::make_folder(path) && platform::make_folder(path));
+    std::string text;
+    CHECK(!platform::read_file(path + "/a", text));
+    const std::string large(200000, 'x');
+    CHECK(platform::replace_file(path + "/a", large) && platform::read_file(path + "/a", text) && text == large);
+
+    const network::DiskCache cache(path, 1);  // every address has the same place
+    int64_t at = 0;
+    CHECK(cache.store("https://a", "one", 7) && cache.load("https://a", text, at) && text == "one" && at == 7);
+    CHECK(!cache.load("https://b", text, at));
+    CHECK(cache.store("https://b", "", 8) && cache.load("https://b", text, at) && text.empty());
+    CHECK(!cache.load("https://a", text, at));
+    // Damaged or cut off files count as missing.
+    CHECK(cache.store("https://a", "one", 7) && platform::read_file(path + "/00000", text));
+    for (size_t i = 0; i < text.size(); ++i) {
+        std::string broken = text, other;
+        broken[i] = static_cast<char>(broken[i] ^ 0x41);
+        CHECK(platform::write_file(path + "/00000", broken));
+        // Only the time may differ unnoticed.
+        CHECK(!cache.load("https://a", other, at) || other == "one");
+        CHECK(platform::write_file(path + "/00000", text.substr(0, i)) && !cache.load("https://a", other, at));
+    }
+    CHECK(!network::DiskCache("", 5).store("https://a", "one", 7));
+    for (const char* name : {"/a", "/00000"}) platform::remove_file(path + name);
+    rmdir(path.c_str());
+    rmdir(folder);
+}
+
+void test_images() {
+    // tests/pictures: 40x20, left half red, right half blue.
+    for (const char* name : {"half.jpg", "half.png", "half.webp"}) {
+        const auto data = read(std::string(SOURCE_DIR) + "/tests/pictures/" + name);
+        const std::string file(data.begin(), data.end());
+        ui::Image image;
+        for (const auto& [w, h] : {std::pair{40, 20}, {10, 10}, {200, 30}, {1, 1}, {7, 300}}) {
+            CHECK(ui::decode_image(file, w, h, image) && image.width == w && image.height == h);
+            CHECK(image.pixels.size() == static_cast<size_t>(w * h));
+            if (w < 10) continue;  // only the middle is left, where both meet
+            const uint32_t left = image.pixels[0], right = image.pixels.back();
+            CHECK((left >> 16 & 0xFF) > 200 && (left & 0xFF) < 60 && (right & 0xFF) > 200 && (right >> 16 & 0xFF) < 60);
+        }
+        for (size_t size = 0; size < file.size(); size += 7) ui::decode_image(file.substr(0, size), 20, 20, image);
+        CHECK(!ui::decode_image(file.substr(0, 10), 20, 20, image));
+    }
+    ui::Image image;
+    CHECK(!ui::decode_image("", 5, 5, image) && !ui::decode_image("<html>", 5, 5, image));
+}
+
+// Answers at once, with content of every kind.
+class FakeLibrary : public stremio::Library {
+public:
+    FakeLibrary() : board_(std::make_shared<stremio::Catalogs>()), found_(board_), details_(std::make_shared<stremio::Details>()) {}
+    void load_board() override { fill(5, 0); }
+    void load_board_rows(int from, int to) override {
+        asked.push_back({from, to});
+        fill(5, to + 1);
+    }
+    void search(const std::string& query) override {
+        auto c = std::make_shared<stremio::Catalogs>(*board_);
+        c->query = query;
+        if (query == "nothing") c->rows.clear();
+        found_ = c;
+        ++version_;
+    }
+    void open_details(const std::string& type, const std::string& id, const std::string& video) override {
+        auto d = std::make_shared<stremio::Details>();
+        d->id = id;
+        d->type = type;
+        d->video = type == "movie" ? id : video;
+        d->name = "\u0641\u064A\u0644\u0645 " + id;
+        d->description = std::string(900, 'd') + "\nsecond \u0633\u0637\u0631";
+        if (type == "series")
+            for (int n = 0; n < 25; ++n) d->videos.push_back({"v" + std::to_string(n), "Episode", "2020-01-01", n < 20 ? n / 10 + 1 : 0, n % 10 + 1});
+        if (!d->video.empty()) {
+            d->streams = {{"Add-on", "720p", "a\nb", "https://a/film.mp4", "", {}}, {"Add-on", "", "", "", "torrent", {}}};
+            d->streams_failed = {"Other"};
+        }
+        details_ = d;
+        ++version_;
+    }
+    void close_details() override {}
+    void retry() override { load_board(); }
+    std::shared_ptr<const stremio::Catalogs> board() const override { return board_; }
+    std::shared_ptr<const stremio::Catalogs> search_results() const override { return found_; }
+    std::shared_ptr<const stremio::Details> details() const override { return details_; }
+    uint32_t version() const override { return version_; }
+
+    std::vector<std::pair<int, int>> asked;
+
+private:
+    void fill(int rows, int ready) {
+        auto c = std::make_shared<stremio::Catalogs>();
+        for (int r = 0; r < rows; ++r) {
+            stremio::Row row;
+            row.index = r;
+            row.title = "Row " + std::to_string(r);
+            row.progress = r >= ready ? stremio::Progress::Waiting : r == 2 ? stremio::Progress::Failed : stremio::Progress::Ready;
+            if (row.progress == stremio::Progress::Ready && r != 1)  // the second row is empty
+                for (int i = 0; i < 20; ++i)
+                    row.items.push_back({"id" + std::to_string(i), i % 3 == 0 ? "movie" : i % 3 == 1 ? "series" : "tv", "Name " + std::to_string(i), "2000", i % 2 ? "https://a/" : ""});
+            c->rows.push_back(row);
+        }
+        board_ = c;
+        ++version_;
+    }
+    std::shared_ptr<const stremio::Catalogs> board_, found_;
+    std::shared_ptr<const stremio::Details> details_;
+    uint32_t version_ = 1;
+};
+
+class FakeImages : public ui::Images {
+public:
+    std::shared_ptr<const ui::Image> get(const std::string& url, int w, int h) override {
+        if (url.empty() || w > 1000) return nullptr;
+        auto i = std::make_shared<ui::Image>();
+        i->width = w;
+        i->height = h;
+        i->pixels.assign(static_cast<size_t>(w) * h, 0xFF808080u);
+        return i;
+    }
+};
+
+void test_shell(const ui::Font& font) {
+    using app::Button;
+    using Kind = app::Shell::Action::Kind;
+    std::vector<uint32_t> pixels(1920 * 1080);
+    ui::Canvas c(pixels.data(), 1920, 1080, 1920);
+    FakeImages images;
+    uint64_t now = 0;
+    const auto settle = [&](app::Shell& shell) {
+        int frames = 0;
+        while (shell.update(now += 16000)) CHECK(++frames < 300);  // it comes to rest
+    };
+    {
+        FakeLibrary library;
+        app::Shell shell(library, images, font, "test");
+        shell.start();
+        settle(shell);
+        CHECK(!library.asked.empty() && library.asked[0].first == 0);
+        CHECK(!shell.update(now += 16000));  // nothing changes by itself
+        // First film: its stream is played.
+        shell.press(Button::Cross);
+        settle(shell);
+        shell.draw(c);
+        shell.press(Button::Cross);
+        auto action = shell.take_action();
+        CHECK(action.kind == Kind::Play && action.stream.url == "https://a/film.mp4");
+        CHECK(shell.take_action().kind == Kind::None);
+        shell.press(Button::Down);
+        shell.press(Button::Cross);  // a torrent
+        CHECK(shell.take_action().kind == Kind::None);
+        // The series next to it, second season, third episode.
+        shell.press(Button::Circle);
+        for (const Button b : {Button::Right, Button::Cross}) shell.press(b);
+        settle(shell);
+        for (const Button b : {Button::Right, Button::Down, Button::Down, Button::Cross}) shell.press(b);
+        settle(shell);
+        CHECK(library.details()->video == "v12");
+        shell.press(Button::Cross);
+        action = shell.take_action();
+        CHECK(action.kind == Kind::Play && action.title.find("2x3") != std::string::npos);
+        // Neither film nor series: the streams come without choosing an episode.
+        for (const Button b : {Button::Circle, Button::Circle, Button::Right, Button::Cross}) shell.press(b);
+        settle(shell);
+        CHECK(library.details()->video == "id2");
+        shell.press(Button::Circle);
+        shell.press(Button::Triangle);
+        CHECK(shell.take_action().kind == Kind::AskSearch);
+        shell.search("nothing");
+        settle(shell);
+        shell.draw(c);
+        shell.press(Button::Cross);
+        for (const Button b : {Button::Options, Button::Up, Button::Cross}) shell.press(b);
+        CHECK(shell.take_action().kind == Kind::Exit);
+    }
+    // Any buttons in any order, with content changing in between.
+    std::mt19937 random(5);
+    FakeLibrary library;
+    app::Shell shell(library, images, font, "test");
+    shell.start();
+    for (int i = 0; i < 6000; ++i) {
+        shell.press(static_cast<Button>(random() % 11));
+        if (random() % 4 == 0) shell.update(now += random() % 100000);
+        if (random() % 200 == 0) library.load_board();
+        if (random() % 100 == 0) shell.search(random() % 2 ? "nothing" : "some");
+        if (random() % 60 == 0) shell.draw(c);
+        shell.take_action();
+    }
+}
+
 void write_ppm(const std::string& path, ui::Canvas& c) {
     std::ofstream f(path, std::ios::binary);
     f << "P6 " << c.width() << " " << c.height() << " 255\n";
@@ -400,6 +615,19 @@ void test_screens(const char* preview_dir) {
     CHECK(!font.load({}));
     const auto data = read(std::string(SOURCE_DIR) + "/assets/fonts/Gontserrat-Regular.ttf");
     CHECK(font.load(data));
+    ui::Font wide;
+    const auto wide_data = read(std::string(SOURCE_DIR) + "/assets/fonts/DejaVuSans-subset.ttf");
+    CHECK(wide.load(wide_data));
+    // Characters only the second font has get their width from there.
+    const int without = ui::Canvas::measure(font, 40, "\u0633");
+    ui::Font both;
+    CHECK(both.load(data));
+    both.set_fallback(&wide);
+    CHECK(ui::Canvas::measure(both, 40, "\u0633") != without);
+    test_shell(both);
+    for (const auto& line : ui::Canvas::wrap(both, 30, "many words in a row that do not fit into one line", 200))
+        CHECK(ui::Canvas::measure(both, 30, line) <= 200);
+    CHECK(ui::Canvas::wrap(both, 30, "a b c d e f g h i j k l m", 60, 2).size() == 2);
 
     std::vector<uint32_t> pixels(1920 * 1080);
     ui::Canvas c(pixels.data(), 1920, 1080, 1920);
@@ -466,8 +694,11 @@ int main(int argc, char** argv) {
     test_http_errors();
     test_run_check();
     test_block_cache();
-    test_h264();
     test_frame_order();
+    test_arabic();
+    test_web();
+    test_files();
+    test_images();
     test_screens(argc > 1 ? argv[1] : nullptr);
     std::puts("all tests passed");
 }

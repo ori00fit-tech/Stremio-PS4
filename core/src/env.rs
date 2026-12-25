@@ -1,0 +1,195 @@
+//! The console as stremio-core sees it: requests, storage and tasks.
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::future::Future;
+use std::sync::{Mutex, OnceLock};
+
+use chrono::{DateTime, Utc};
+use futures::channel::{mpsc, oneshot};
+use futures::executor::LocalSpawner;
+use futures::task::LocalSpawnExt;
+use futures::{future, StreamExt};
+use http::Request;
+use serde::{Deserialize, Serialize};
+use stremio_core::models::ctx::Ctx;
+use stremio_core::models::streaming_server::StreamingServer;
+use stremio_core::runtime::{Env, EnvError, EnvFuture, EnvFutureExt, TryEnvFuture};
+use stremio_core::types::remote_config::ClientInfo;
+
+/// See `CoreHost` in stremio_core.h.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Host {
+    pub user: *mut c_void,
+    pub fetch: extern "C" fn(*mut c_void, u64, *const u8, usize, *const u8, usize, *const u8, usize),
+    pub load: extern "C" fn(*mut c_void, *const u8, usize, *mut c_void, extern "C" fn(*mut c_void, *const u8, usize)),
+    pub store: extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize) -> bool,
+    pub state: extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize),
+    pub log: extern "C" fn(*mut c_void, *const u8, usize),
+}
+// The host's functions are only called on the thread of core_run().
+unsafe impl Send for Host {}
+unsafe impl Sync for Host {}
+
+static HOST: OnceLock<Host> = OnceLock::new();
+
+type Answer = (u32, Vec<u8>);
+static WAITING: Mutex<Option<(u64, HashMap<u64, oneshot::Sender<Answer>>)>> = Mutex::new(None);
+
+type Task = futures::future::LocalBoxFuture<'static, ()>;
+thread_local! {
+    static SPAWNER: RefCell<Option<(LocalSpawner, mpsc::UnboundedSender<Task>)>> = const { RefCell::new(None) };
+}
+
+fn host() -> &'static Host {
+    HOST.get().expect("no host")
+}
+
+/// Has to be called on the thread that runs the tasks. False: it already was.
+pub fn start(new_host: Host, spawner: LocalSpawner) -> bool {
+    if HOST.set(new_host).is_err() {
+        return false;
+    }
+    // Sequential tasks wait for each other in here.
+    let (queue, mut tasks) = mpsc::unbounded::<Task>();
+    let _ = spawner.spawn_local(async move {
+        while let Some(task) = tasks.next().await {
+            task.await;
+        }
+    });
+    SPAWNER.with(|s| *s.borrow_mut() = Some((spawner, queue)));
+    true
+}
+
+pub fn log(text: &str) {
+    if let Some(host) = HOST.get() {
+        (host.log)(host.user, text.as_ptr(), text.len());
+    }
+}
+
+pub fn publish(part: &str, json: &str) {
+    let host = host();
+    (host.state)(host.user, part.as_ptr(), part.len(), json.as_ptr(), json.len());
+}
+
+pub fn fetch_done(id: u64, answer: Answer) {
+    let sender = WAITING.lock().unwrap().as_mut().and_then(|w| w.1.remove(&id));
+    if let Some(sender) = sender {
+        let _ = sender.send(answer);
+    }
+}
+
+extern "C" fn take(sink: *mut c_void, data: *const u8, size: usize) {
+    let (out, bytes) = unsafe { (&mut *(sink as *mut Option<Vec<u8>>), std::slice::from_raw_parts(data, size)) };
+    *out = Some(bytes.to_vec());
+}
+
+pub enum Console {}
+
+impl Env for Console {
+    fn fetch<IN: Serialize + 'static, OUT: for<'de> Deserialize<'de> + 'static>(
+        request: Request<IN>,
+    ) -> TryEnvFuture<OUT> {
+        let (method, url) = (request.method().as_str().to_owned(), request.uri().to_string());
+        let body = if method == "GET" {
+            String::new()
+        } else {
+            match serde_json::to_string(request.body()) {
+                Ok(body) => body,
+                Err(error) => return future::err(EnvError::Serde(error.to_string())).boxed_env(),
+            }
+        };
+        let (sender, receiver) = oneshot::channel();
+        let id = {
+            let mut waiting = WAITING.lock().unwrap();
+            let (last, senders) = waiting.get_or_insert_with(Default::default);
+            *last += 1;
+            senders.insert(*last, sender);
+            *last
+        };
+        let host = host();
+        (host.fetch)(
+            host.user, id, method.as_ptr(), method.len(), url.as_ptr(), url.len(), body.as_ptr(), body.len(),
+        );
+        async move {
+            let (status, body) = receiver.await.map_err(|_| EnvError::Fetch("dropped".to_owned()))?;
+            match status {
+                200 => {
+                    let mut json = serde_json::Deserializer::from_slice(&body);
+                    serde_path_to_error::deserialize(&mut json).map_err(|e| EnvError::Serde(e.to_string()))
+                }
+                0 => Err(EnvError::Fetch(String::from_utf8_lossy(&body).into_owned())),
+                _ => Err(EnvError::Fetch(format!("HTTP {status}"))),
+            }
+        }
+        .boxed_env()
+    }
+
+    fn get_storage<T: for<'de> Deserialize<'de> + 'static>(key: &str) -> TryEnvFuture<Option<T>> {
+        let host = host();
+        let mut data: Option<Vec<u8>> = None;
+        (host.load)(host.user, key.as_ptr(), key.len(), &mut data as *mut _ as *mut c_void, take);
+        future::ready(match data {
+            None => Ok(None),
+            Some(bytes) => {
+                serde_json::from_slice(&bytes).map(Some).map_err(|e| EnvError::StorageReadError(e.to_string()))
+            }
+        })
+        .boxed_env()
+    }
+
+    fn set_storage<T: Serialize>(key: &str, value: Option<&T>) -> TryEnvFuture<()> {
+        let host = host();
+        let done = match value {
+            None => (host.store)(host.user, key.as_ptr(), key.len(), std::ptr::null(), 0),
+            Some(value) => match serde_json::to_vec(value) {
+                Ok(json) => (host.store)(host.user, key.as_ptr(), key.len(), json.as_ptr(), json.len()),
+                Err(error) => return future::err(EnvError::Serde(error.to_string())).boxed_env(),
+            },
+        };
+        future::ready(if done { Ok(()) } else { Err(EnvError::StorageWriteError(key.to_owned())) }).boxed_env()
+    }
+
+    fn exec_concurrent<F: Future<Output = ()> + 'static>(future: F) {
+        SPAWNER.with(|s| {
+            let s = s.borrow();
+            let (spawner, _) = s.as_ref().expect("wrong thread");
+            let _ = spawner.spawn_local(future);
+        });
+    }
+
+    fn exec_sequential<F: Future<Output = ()> + 'static>(future: F) {
+        SPAWNER.with(|s| {
+            let s = s.borrow();
+            let (_, queue) = s.as_ref().expect("wrong thread");
+            let _ = queue.unbounded_send(Box::pin(future));
+        });
+    }
+
+    fn now() -> DateTime<Utc> {
+        Utc::now()
+    }
+
+    fn flush_analytics() -> EnvFuture<'static, ()> {
+        future::ready(()).boxed_env()
+    }
+
+    fn client_info() -> ClientInfo {
+        ClientInfo {
+            platform: "ps4".to_owned(),
+            app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            ..Default::default()
+        }
+    }
+
+    // We send none.
+    fn analytics_context(_: &Ctx, _: &StreamingServer, _: &str) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+
+    #[cfg(debug_assertions)]
+    fn log(message: String) {
+        log(&message);
+    }
+}

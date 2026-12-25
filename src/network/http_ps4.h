@@ -10,6 +10,7 @@
 #include <orbis/libkernel.h>
 
 #include "network/http_error.h"
+#include "platform/threads.h"
 
 namespace network {
 
@@ -17,6 +18,7 @@ struct HttpResult {
     bool ok = false;           // a complete response arrived (any HTTP status)
     int status = 0;            // HTTP status code
     std::string body;
+    std::string location;      // of a redirect; none is followed here
     const char* step = "";     // failing call when !ok
     int error = 0;             // its return code
     int ssl_error = 0;         // from sceHttpsGetSslError
@@ -33,7 +35,7 @@ constexpr int kResolveRetries = 6;
 
 class HttpClient {
 public:
-    int init();  // 0 or the error code
+    int init();  // 0 or the error code; from any thread
     const char* failed_step() const { return step_; }
     // Request settings with certificate checks on, or an error with `step` set.
     int create_template(const char*& step);
@@ -43,9 +45,13 @@ public:
     static void abort(const std::atomic<int>& active);  // from any thread
 
 private:
-    int context_ = -1;
+    platform::Mutex mutex_{"http"};
+    std::atomic<int> context_{-1};
     const char* step_ = "";
 };
+
+// The text of the headers of an answer, "" on failure.
+std::string response_headers(int request);
 
 // One kept-alive connection for reading parts of a file. Used by one thread at
 // a time, except abort().

@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <cstring>
 
+#include "network/web.h"
+
 namespace network {
 namespace {
 
 constexpr size_t kMaxPart = 64 * 1024 * 1024;
-constexpr int kAttempts = 3;
+constexpr int kAttempts = 4, kRedirects = 5;
 
 class MemoryFile : public player::ByteSource {
 public:
@@ -68,13 +70,19 @@ std::unique_ptr<player::ByteSource> NetworkIo::open(const std::string& address) 
 }
 
 std::unique_ptr<player::ByteSource> NetworkIo::open_ranges(const std::string& address) {
-    auto file = std::make_shared<RemoteFile>(pool_, address);
-    scePthreadMutexLock(&mutex_);
-    files_.push_back(file);
-    scePthreadMutexUnlock(&mutex_);
-    if (cancelled_) return nullptr;
-    if (file->open()) return std::make_unique<SharedFile>(std::move(file));
-    const HttpResult e = file->last_error();
+    HttpResult e;
+    std::string url = address;
+    for (int hop = 0; hop <= kRedirects && !url.empty(); ++hop) {
+        auto file = std::make_shared<RemoteFile>(pool_, url);
+        scePthreadMutexLock(&mutex_);
+        files_.push_back(file);
+        scePthreadMutexUnlock(&mutex_);
+        if (cancelled_) return nullptr;
+        if (file->open()) return std::make_unique<SharedFile>(std::move(file));
+        e = file->last_error();
+        if (e.status / 100 != 3) break;
+        url = redirect_target(url, e.location);
+    }
     no_ranges_ = e.status == 200;  // the server sends whole files only
     scePthreadMutexLock(&mutex_);
     error_ = e;
@@ -106,8 +114,17 @@ void NetworkIo::collect_closed() {
 }
 
 std::unique_ptr<player::ByteSource> NetworkIo::open_whole(const std::string& address) {
-    for (int attempt = 0; attempt < kAttempts && !cancelled_; ++attempt) {
-        HttpResult r = client_.get(address, kMaxPart, &request_);
+    std::string url = address;
+    for (int attempt = 0, hop = 0; attempt < kAttempts && !cancelled_; ++attempt) {
+        HttpResult r = client_.get(url, kMaxPart, &request_);
+        if (r.ok && r.status / 100 == 3 && ++hop <= kRedirects) {
+            const std::string next = redirect_target(url, r.location);
+            if (!next.empty()) {
+                url = next;
+                --attempt;
+                continue;
+            }
+        }
         const bool ok = r.ok && r.status == 200;
         scePthreadMutexLock(&mutex_);
         ++stats_.requests;
@@ -119,8 +136,12 @@ std::unique_ptr<player::ByteSource> NetworkIo::open_whole(const std::string& add
             error_.body.clear();
         }
         scePthreadMutexUnlock(&mutex_);
+        // The player looks for the parts next to the address it knows.
+        if (ok && url != address && is_playlist(address)) r.body = absolute_playlist(r.body, url);
         if (ok) return std::make_unique<MemoryFile>(std::move(r.body));
-        if (r.ok) break;  // the server's answer will not change
+        // Too many requests, or in trouble; any other answer will not change.
+        if (r.ok && r.status != 429 && r.status < 500) break;
+        for (int n = 0; r.ok && n < 20 * (attempt + 1) && !cancelled_; ++n) sceKernelUsleep(50 * 1000);
     }
     return nullptr;
 }

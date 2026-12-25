@@ -1,0 +1,58 @@
+// What stremio-core tells the screens, see core/src/view.rs.
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace stremio {
+
+enum class Progress { Waiting, Loading, Ready, Failed };
+
+struct Item {
+    std::string id, type, name, year, poster;
+};
+
+struct Row {
+    int index = 0;  // for load_board_rows()
+    std::string title, type, addon, error;
+    Progress progress = Progress::Waiting;
+    std::vector<Item> items;
+};
+
+struct Catalogs {
+    std::string query;  // of a search
+    std::vector<Row> rows;
+};
+
+struct Video {
+    std::string id, title, released;
+    int season = 0, episode = 0;
+};
+
+struct Subtitles {
+    std::string language, url;
+};
+
+struct Stream {
+    std::string addon, name, description;
+    std::string url;     // empty: we cannot play it, because of
+    std::string reason;
+    std::vector<Subtitles> subtitles;
+};
+
+struct Details {
+    std::string id, type, video;  // `video`: whose streams are listed
+    bool meta_loading = false, streams_loading = false;
+    std::string meta_error;
+    std::string name, year, runtime, rating, description, poster, background;
+    std::vector<std::string> genres;
+    std::vector<Video> videos;  // specials (season 0) last
+    std::vector<Stream> streams;  // the playable ones first
+    std::vector<std::string> streams_failed;  // add-ons that did not answer
+};
+
+// False when `json` is not what core/src/view.rs writes.
+bool parse(const std::string& json, Catalogs& out);
+bool parse(const std::string& json, Details& out);
+
+}  // namespace stremio

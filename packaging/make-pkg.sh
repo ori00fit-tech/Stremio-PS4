@@ -1,22 +1,16 @@
 #!/usr/bin/env bash
-# Usage: make-pkg.sh <app|core> <sdk> <app.elf> <output.pkg> [test files...]
+# Usage: make-pkg.sh <sdk> <app.elf> <output.pkg> [test files...]
 set -euo pipefail
 
-case "$1" in
-  app) TITLE="Stremio PS4" TITLE_ID="STRM00001" ;;
-  core) TITLE="Stremio Core Test" TITLE_ID="STRM00002" ;;
-  *) echo "unknown package $1" >&2; exit 1 ;;
-esac
-KIND="$1"
-shift
+TITLE="Stremio PS4" TITLE_ID="STRM00001"
 CONTENT_ID="IV0000-${TITLE_ID}_00-STREMIOPS4000000"
-APP_VER="00.41"   # increase for every release
+APP_VER="00.50"   # increase for every release
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="$1" ELF="$2" OUT="$3"
 shift 3
 BIN="$SDK/bin/linux"
-STAGE="$(dirname "$OUT")/stage-$KIND"
+STAGE="$(dirname "$OUT")/stage"
 
 export OO_PS4_TOOLCHAIN="$SDK"  # create-fself reads the stub libraries from here
 
@@ -46,7 +40,7 @@ python3 "$ROOT/packaging/check-oelf.py" "${ELF%.elf}.oelf"
 cp "$SDK"/modules/{libc,libSceFios2}.prx "$STAGE/sce_module/"
 cp "$SDK/modules/right.sprx" "$STAGE/sce_sys/about/"
 cp "$ROOT/packaging/icon0.png" "$STAGE/sce_sys/"
-[ "$KIND" = core ] || cp -r "$ROOT/assets/fonts" "$STAGE/assets/"
+cp -r "$ROOT/assets/fonts" "$STAGE/assets/"
 cp -r "$ROOT/third_party/licenses" "$STAGE/assets/"
 cp "$ROOT/assets/m0/manifest.json" "$@" "$STAGE/assets/m0/"
 

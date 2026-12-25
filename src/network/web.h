@@ -1,0 +1,39 @@
+// Whole answers from web servers, for everything but the video itself.
+#pragma once
+
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace network {
+
+struct Reply {
+    int status = 0;      // 0: no answer, `error` says why
+    std::string body;
+    std::string error;
+};
+
+// Used by one thread at a time; keeps connections open between requests.
+class Web {
+public:
+    virtual ~Web() = default;
+    // Follows redirects. `body` is sent as JSON unless `method` is GET.
+    virtual Reply request(const std::string& method, const std::string& url, const std::string& body,
+                          size_t max_bytes) = 0;
+    Reply get(const std::string& url, size_t max_bytes) { return request("GET", url, "", max_bytes); }
+};
+
+using WebFactory = std::function<std::unique_ptr<Web>()>;
+
+// The value of a header in the raw text of an answer, "" when it is missing.
+std::string header_value(const std::string& headers, const std::string& name);
+// The address a redirect leads to, "" when it must not be followed: only https, or
+// from http to http.
+std::string redirect_target(const std::string& from, const std::string& location);
+// Makes the relative addresses in an HLS playlist from `url` complete.
+std::string absolute_playlist(const std::string& playlist, const std::string& url);
+// "https://host:port"
+std::string server_of(const std::string& url);
+
+}  // namespace network

@@ -9,6 +9,10 @@ constexpr int kAttempts = 3;
 constexpr size_t kStack = 512 * 1024;  // libSceHttp needs more than the default
 constexpr uint32_t kPollUs = 100 * 1000;
 
+// Too many requests, or overloaded. It answers again after a while.
+bool is_busy(const HttpResult& r) { return r.status == 429 || r.status == 503; }
+constexpr int kBusyTimes = 8;
+
 uint64_t now_ms() { return sceKernelGetProcessTime() / 1000; }
 }  // namespace
 
@@ -44,6 +48,10 @@ bool RemoteFile::open() {
     if (!r.ok && r.status == 0 && !stop_) {
         // The server may have closed a connection that was kept for a while.
         connection.close();
+        if (connection.open(url_).ok) r = connection.get(0, kBlock - 1, data, received, total);
+    }
+    for (int times = 0; is_busy(r) && wait_for_busy_server(times);) {
+        connection.close();  // what was not read of its answer is in the way
         if (connection.open(url_).ok) r = connection.get(0, kBlock - 1, data, received, total);
     }
     const uint64_t expected = total < kBlock ? total : kBlock;
@@ -130,8 +138,15 @@ void* RemoteFile::thread_main(void* argument) {
     return nullptr;
 }
 
+bool RemoteFile::wait_for_busy_server(int& times) {
+    if (++times > kBusyTimes) return false;
+    const uint64_t until = now_ms() + static_cast<uint64_t>(std::min(times, 4)) * 1000;
+    while (!stop_ && now_ms() < until) sceKernelUsleep(50 * 1000);
+    return !stop_;
+}
+
 void RemoteFile::run(RangeConnection& connection) {
-    int attempts = 0;
+    int attempts = 0, busy = 0;
     connection.open(url_);  // a failure shows in get()
     scePthreadMutexLock(&mutex_);
     while (!stop_ && !failed_) {
@@ -151,10 +166,9 @@ void RemoteFile::run(RangeConnection& connection) {
         const bool ok = r.ok && received == want && total == size_;
         if (!ok) {
             connection.close();  // a broken connection does not recover
-            if (!stop_) {
-                sceKernelUsleep(200 * 1000);
-                connection.open(url_);
-            }
+            if (is_busy(r) && wait_for_busy_server(busy)) attempts = 0;
+            else if (!stop_) sceKernelUsleep(200 * 1000);
+            if (!stop_) connection.open(url_);
         }
 
         scePthreadMutexLock(&mutex_);
@@ -164,12 +178,12 @@ void RemoteFile::run(RangeConnection& connection) {
         stats_.busy_ms += r.milliseconds;
         if (r.milliseconds > stats_.slowest_ms) stats_.slowest_ms = r.milliseconds;
         if (ok) {
-            attempts = 0;
+            attempts = busy = 0;
         } else if (!stop_) {
             ++stats_.failures;
             error_ = r;
             // A server may allow fewer connections; the others go on.
-            if (++attempts == kAttempts) {
+            if (!(is_busy(r) && busy <= kBusyTimes) && ++attempts >= kAttempts) {
                 failed_ = --running_ == 0;
                 break;
             }

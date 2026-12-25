@@ -1,0 +1,192 @@
+#include "stremio/service.h"
+
+#include <ctime>
+
+#include "nlohmann/json.hpp"
+#include "platform/files.h"
+#include "stremio/stremio_core.h"
+
+namespace stremio {
+namespace {
+using Json = nlohmann::json;
+constexpr size_t kMaxAnswer = 16 * 1024 * 1024;  // long series have several MB
+constexpr uint32_t kCachePlaces = 512;
+constexpr int64_t kFreshSeconds = 3 * 60 * 60;  // what Cinemeta itself asks for
+
+void send(const Json& command) {
+    const std::string text = command.dump(-1, ' ', false, Json::error_handler_t::replace);
+    core_command(text.data(), text.size());
+}
+
+// For the log, which people send around: the address of an add-on may contain the
+// settings and keys of its user.
+std::string brief(const std::string& url) {
+    const std::string server = network::server_of(url), path = url.substr(server.size(), url.find('?') - server.size());
+    size_t at = path.size();
+    for (int part = 0; part < 3 && at != std::string::npos && at > 0; ++part) at = path.rfind('/', at - 1);
+    return at == std::string::npos || at == 0 ? server + path : server + "/..." + path.substr(at);
+}
+}  // namespace
+
+struct Service::Callbacks {
+    static Service& self(void* user) { return *static_cast<Service*>(user); }
+
+    static void fetch(void* user, uint64_t id, const char* method, size_t method_size, const char* url,
+                      size_t url_size, const char* body, size_t body_size) {
+        Service& s = self(user);
+        const platform::Lock lock(s.mutex_);
+        s.requests_.push_back({id, {method, method_size}, {url, url_size}, {body, body_size}});
+        s.arrived_.wake_one();
+    }
+
+    static void load(void* user, const char* key, size_t key_size, void* sink,
+                     void (*take)(void*, const char*, size_t)) {
+        std::string text;
+        if (platform::read_file(self(user).storage_path({key, key_size}), text)) take(sink, text.data(), text.size());
+    }
+
+    static bool store(void* user, const char* key, size_t key_size, const char* data, size_t size) {
+        const std::string path = self(user).storage_path({key, key_size});
+        if (data) return platform::replace_file(path, {data, size});
+        platform::remove_file(path);
+        return true;
+    }
+
+    template <class T>
+    static void replace(Service& s, std::shared_ptr<const T>& place, const std::string& json) {
+        auto fresh = std::make_shared<T>();
+        if (!parse(json, *fresh)) return s.options_.log("stremio: unreadable content");
+        std::shared_ptr<const T> old = std::move(fresh);
+        const platform::Lock lock(s.mutex_);
+        place.swap(old);  // `old` goes after the lock
+        ++s.version_;
+    }
+
+    static void state(void* user, const char* part, size_t part_size, const char* json, size_t json_size) {
+        Service& s = self(user);
+        const std::string name(part, part_size), text(json, json_size);
+        if (name == "board") replace(s, s.board_, text);
+        if (name == "search") replace(s, s.search_, text);
+        if (name == "details") replace(s, s.details_, text);
+    }
+
+    static void log(void* user, const char* text, size_t size) { self(user).options_.log({text, size}); }
+};
+
+Service::Service(Options options)
+    : options_(std::move(options)),
+      cache_(options_.cache, kCachePlaces),
+      board_(std::make_shared<Catalogs>()),
+      search_(std::make_shared<Catalogs>()),
+      details_(std::make_shared<Details>()) {}
+
+Service::~Service() {
+    core_stop();
+    core_.join();
+    {
+        const platform::Lock lock(mutex_);
+        stop_ = true;
+        arrived_.wake_all();
+    }
+    for (auto& worker : workers_) worker.join();
+}
+
+void Service::start() {
+    for (auto& worker : workers_)
+        if (!worker.start("stremio web", 256 * 1024, [this] { work(); })) options_.log("stremio: no web thread");
+    const bool ok = core_.start("stremio core", 2 * 1024 * 1024, [this] {
+        const CoreHost host = {this,          Callbacks::fetch, Callbacks::load,
+                               Callbacks::store, Callbacks::state, Callbacks::log};
+        core_run(&host);
+    });
+    if (!ok) options_.log("stremio: no core thread");
+}
+
+std::string Service::storage_path(const std::string& key) const { return options_.storage + "/" + key + ".json"; }
+
+void Service::work() {
+    const auto web = options_.web();
+    for (;;) {
+        Request request;
+        {
+            const platform::Lock lock(mutex_);
+            while (!stop_ && requests_.empty()) arrived_.wait(mutex_);
+            if (stop_) return;
+            request = std::move(requests_.front());
+            requests_.pop_front();
+        }
+        answer(*web, request);
+    }
+}
+
+// Catalogs and descriptions are kept: they load at once the next time, and are still
+// there without a network. Streams are not: their addresses may be short-lived.
+void Service::answer(network::Web& web, const Request& request) {
+    const uint64_t start = platform::now_us();
+    const std::string where = brief(request.url);
+    const bool keep = request.method == "GET" && request.url.find("/stream/") == std::string::npos;
+    const auto now = static_cast<int64_t>(std::time(nullptr));
+    std::string kept;
+    int64_t kept_at = 0;
+    const bool have = keep && cache_.load(request.url, kept, kept_at);
+    const char* source = "kept";
+    network::Reply reply;
+    if (have && kept_at <= now && now - kept_at < kFreshSeconds) {
+        reply.status = 200;
+        reply.body = std::move(kept);
+    } else {
+        source = "web";
+        // stremio-server on this machine: there is none.
+        if (request.url.compare(0, 17, "http://127.0.0.1:") == 0) reply.error = "no local server";
+        else reply = web.request(request.method, request.url, request.body, kMaxAnswer);
+        // Busy servers and lost connections often work a moment later.
+        if (request.method == "GET" && reply.error != "no local server" &&
+            (reply.status == 0 || reply.status == 429 || reply.status >= 500)) {
+            platform::sleep_us(1500 * 1000);
+            reply = web.request(request.method, request.url, request.body, kMaxAnswer);
+        }
+        if (reply.status == 200) {
+            if (keep) cache_.store(request.url, reply.body, now);
+        } else if (have) {
+            options_.log("web: " + where + ": " + (reply.status ? "HTTP " + std::to_string(reply.status) : reply.error));
+            source = "old";
+            reply.status = 200;
+            reply.body = std::move(kept);
+        }
+    }
+    const std::string& body = reply.status ? reply.body : reply.error;
+    options_.log("web: " + where + " -> " + std::to_string(reply.status) + " " + source + ", " +
+                 std::to_string(reply.body.size() / 1024) + " KB, " +
+                 std::to_string((platform::now_us() - start) / 1000) + " ms" + (reply.status ? "" : ", " + reply.error));
+    core_fetch_done(request.id, static_cast<uint32_t>(reply.status), body.data(), body.size());
+}
+
+void Service::load_board() { send({{"command", "board"}}); }
+void Service::load_board_rows(int from, int to) { send({{"command", "board_rows"}, {"from", from}, {"to", to}}); }
+void Service::search(const std::string& query) { send({{"command", "search"}, {"query", query}}); }
+void Service::open_details(const std::string& type, const std::string& id, const std::string& video) {
+    Json command = {{"command", "details"}, {"type", type}, {"id", id}};
+    if (!video.empty()) command["video"] = video;
+    send(command);
+}
+void Service::close_details() { send({{"command", "close_details"}}); }
+void Service::retry() { send({{"command", "retry"}}); }
+
+std::shared_ptr<const Catalogs> Service::board() const {
+    const platform::Lock lock(mutex_);
+    return board_;
+}
+std::shared_ptr<const Catalogs> Service::search_results() const {
+    const platform::Lock lock(mutex_);
+    return search_;
+}
+std::shared_ptr<const Details> Service::details() const {
+    const platform::Lock lock(mutex_);
+    return details_;
+}
+uint32_t Service::version() const {
+    const platform::Lock lock(mutex_);
+    return version_;
+}
+
+}  // namespace stremio
