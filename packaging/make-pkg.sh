@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Usage: make-pkg.sh <sdk> <app.elf> <test.mp4> <output.pkg>
+# Usage: make-pkg.sh <sdk> <app.elf> <output.pkg> <test files...>
 set -euo pipefail
 
 TITLE="Stremio PS4"
 TITLE_ID="STRM00001"
 CONTENT_ID="IV0000-${TITLE_ID}_00-STREMIOPS4000000"
-APP_VER="00.13"   # increase for every release
+APP_VER="00.21"   # increase for every release
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SDK="$1" ELF="$2" CLIP="$3" OUT="$4"
+SDK="$1" ELF="$2" OUT="$3"
+shift 3
 BIN="$SDK/bin/linux"
 STAGE="$(dirname "$OUT")/stage"
 
@@ -34,7 +35,7 @@ cp "$SDK"/modules/{libc,libSceFios2}.prx "$STAGE/sce_module/"
 cp "$SDK/modules/right.sprx" "$STAGE/sce_sys/about/"
 cp "$ROOT/packaging/icon0.png" "$STAGE/sce_sys/"
 cp -r "$ROOT/assets/fonts" "$STAGE/assets/"
-cp "$ROOT/assets/m0/manifest.json" "$CLIP" "$STAGE/assets/m0/"
+cp "$ROOT/assets/m0/manifest.json" "$@" "$STAGE/assets/m0/"
 
 cd "$STAGE"
 pkgtool sfo_new sce_sys/param.sfo

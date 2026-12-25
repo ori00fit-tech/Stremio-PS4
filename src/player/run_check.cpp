@@ -37,7 +37,7 @@ Verdict judge(const Run& run, std::vector<std::string>& problems) {
     if (run.bad_frees) add(format("%lu bad frees", static_cast<unsigned long>(run.bad_frees)));
     if (run.unfreed_bytes)
         add(format("%lu KB never freed", static_cast<unsigned long>((run.unfreed_bytes + 1023) / 1024)));
-    if (run.stop_result < 0 && !run.stopped_itself)
+    if (run.stop_result < 0)
         add(format("sceAvPlayerStop 0x%08X", static_cast<unsigned>(run.stop_result)));
     if (run.close_result < 0)
         add(format("sceAvPlayerClose 0x%08X", static_cast<unsigned>(run.close_result)));
@@ -45,8 +45,9 @@ Verdict judge(const Run& run, std::vector<std::string>& problems) {
     if (run.interrupted) return problems.empty() ? Verdict::Incomplete : Verdict::Fail;
 
     if (run.error.empty() &&
-        (!run.finished || run.last_frame_ms + kEndToleranceMs < run.length_ms))
-        add(format("ended at %.1f of %.1f s", static_cast<double>(run.last_frame_ms) / 1000,
+        (!run.finished || run.last_frame_ms - run.first_frame_ms + kEndToleranceMs < run.length_ms))
+        add(format("ended after %.1f of %.1f s",
+                   static_cast<double>(run.last_frame_ms - run.first_frame_ms) / 1000,
                    static_cast<double>(run.length_ms) / 1000));
     if (run.frames < run.expected_frames * kMinCoverage)
         add(format("only %u of %u frames shown", run.frames, run.expected_frames));

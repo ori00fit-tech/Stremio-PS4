@@ -1,6 +1,7 @@
 // Blocking HTTPS GET through libSceHttp. TLS certificates are verified.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -25,11 +26,40 @@ class HttpClient {
 public:
     int init();  // 0 or the error code
     const char* failed_step() const { return step_; }
+    // Contexts for a system library that does its own HTTP; valid after init().
+    int http_context() const { return context_; }
+    int ssl_context() const { return ssl_; }
+    // Request settings with certificate checks on, or an error with `step` set.
+    int create_template(const char*& step);
     HttpResult get(const std::string& url, size_t max_bytes = 4 * 1024 * 1024);
 
 private:
-    int context_ = -1;
+    int context_ = -1, ssl_ = -1;
     const char* step_ = "";
+};
+
+// One kept-alive connection for reading parts of a file. Used by one thread at
+// a time, except abort().
+class RangeConnection {
+public:
+    explicit RangeConnection(HttpClient& client) : client_(client) {}
+    ~RangeConnection() { close(); }
+    RangeConnection(const RangeConnection&) = delete;
+    RangeConnection& operator=(const RangeConnection&) = delete;
+
+    // Prepares requests to `url`; the network is first used by get().
+    HttpResult open(const std::string& url);
+    void close();
+    // Reads bytes first..last into `out`. `total` is the size of the whole file.
+    HttpResult get(uint64_t first, uint64_t last, uint8_t* out, uint32_t& received,
+                   uint64_t& total);
+    void abort();  // from any thread: ends a running get() early
+
+private:
+    HttpClient& client_;
+    std::string url_;
+    int template_ = -1, connection_ = -1;
+    std::atomic<int> request_{-1};
 };
 
 }  // namespace network

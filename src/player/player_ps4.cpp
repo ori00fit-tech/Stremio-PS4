@@ -15,7 +15,6 @@ constexpr size_t kHeapAlign = 2 * 1024 * 1024;
 // Cached and visible to the GPU: the decoder writes frames, the CPU reads them.
 constexpr int kWriteBackOnion = 0;
 constexpr int kProtCpuGpuReadWrite = 0x33;
-constexpr uint64_t kOpenTimeoutUs = 15 * 1000 * 1000;
 constexpr uint64_t kStartTimeoutUs = 5 * 1000 * 1000;
 constexpr uint64_t kInactiveUs = 500 * 1000;  // a shorter pause is not the end
 constexpr int kBlock = 1024;  // samples per audio output call
@@ -63,6 +62,20 @@ void Player::on_event(void* self, int32_t event, int32_t, void* data) {
     if (event == abi::kEventWarning && data) p->warning_ = *static_cast<int32_t*>(data);
 }
 
+int32_t Player::on_file_open(void*, const char*) { return 0; }
+int32_t Player::on_file_close(void*) { return 0; }
+
+int32_t Player::on_file_read(void* self, uint8_t* out, uint64_t position, uint32_t size) {
+    auto* p = static_cast<Player*>(self);
+    ++p->reads_;
+    if (size > p->largest_read_) p->largest_read_ = size;
+    const int32_t n = p->bytes_->read(position, out, size);
+    if (n < 0) ++p->failed_reads_;
+    return n;
+}
+
+uint64_t Player::on_file_size(void* self) { return static_cast<Player*>(self)->bytes_->size(); }
+
 // --- Life cycle
 
 bool Player::init_heap() {
@@ -89,7 +102,7 @@ bool Player::init_heap() {
     return true;
 }
 
-bool Player::open(const std::string& path) {
+bool Player::open(const Source& source) {
     close();
     error_.clear();
     paused_ = false;
@@ -98,6 +111,9 @@ bool Player::open(const std::string& path) {
     ready_ = stop_event_ = false;
     inactive_since_ = 0;
     warning_ = 0;
+    reads_ = largest_read_ = failed_reads_ = 0;
+    bytes_ = source.bytes;
+    open_timeout_us_ = uint64_t{source.open_timeout_ms} * 1000;
     channels_ = sample_rate_ = audio_blocks_ = audio_errors_ = 0;
     audio_error_ = 0;
     audio_overrun_ = 0;
@@ -110,6 +126,7 @@ bool Player::open(const std::string& path) {
 
     abi::InitData init = {};
     init.memory = {this, on_allocate, on_free, on_allocate, on_free};
+    if (bytes_) init.file = {this, on_file_open, on_file_close, on_file_read, on_file_size};
     init.event = {this, on_event};
     init.base_priority = 700;
     init.video_frame_buffers = 4;
@@ -117,9 +134,17 @@ bool Player::open(const std::string& path) {
     init.default_language = "eng";
     handle_ = abi::av_init(&init);
     if (!handle_) return fail("sceAvPlayerInit", 0);
-    app::logf("player: initialised, opening %s", path.c_str());
+    app::logf("player: initialised, opening %s%s", source.path.c_str(),
+              bytes_ ? " through our own reader" : "");
+    if (source.http_context >= 0) {
+        abi::PostInitData post = {};
+        post.http_context = static_cast<uint32_t>(source.http_context);
+        post.ssl_context = static_cast<uint32_t>(source.ssl_context);
+        const int result = abi::av_post_init(handle_, &post);
+        app::logf("player: post init with HTTP contexts -> 0x%08X", static_cast<unsigned>(result));
+    }
 
-    rc = abi::av_add_source(handle_, path.c_str());
+    rc = abi::av_add_source(handle_, source.path.c_str());
     app::logf("player: add source -> 0x%08X", static_cast<unsigned>(rc));
     if (rc < 0) return fail("sceAvPlayerAddSource", rc);
     opened_at_ = sceKernelGetProcessTime();
@@ -128,6 +153,7 @@ bool Player::open(const std::string& path) {
 }
 
 void Player::close() {
+    if (handle_ && bytes_) bytes_->cancel();  // the library may be waiting in a read
     if (audio_running_) {
         stop_audio_ = true;
         scePthreadJoin(audio_thread_, nullptr);
@@ -135,9 +161,8 @@ void Player::close() {
     }
     if (handle_) {
         // Logged one by one: these calls may block, and the log shows where.
-        stats_.stopped_itself = stop_event_;
         app::logf("player: stopping at %lu ms, library %s", position_,
-                  stats_.stopped_itself ? "already announced a stop" : "announced no stop");
+                  stop_event_ ? "already announced a stop" : "announced no stop");
         stats_.stop_result = abi::av_stop(handle_);
         app::logf("player: stop -> 0x%08X", static_cast<unsigned>(stats_.stop_result));
         stats_.close_result = abi::av_close(handle_);
@@ -157,8 +182,12 @@ void Player::close() {
                   " %lu failed, %lu bad frees",
                   s.heap_peak >> 10, s.heap_live >> 10, s.heap_allocations, s.heap_largest >> 10,
                   s.heap_failures, s.heap_bad_frees);
+        if (bytes_)
+            app::logf("player: %u reads through our reader, largest %u bytes, %u failed", reads_.load(),
+                      largest_read_.load(), failed_reads_.load());
         app::logf("abi: audio frame overrun %u byte(s)", audio_overrun_.load());
     }
+    bytes_ = nullptr;
     state_ = State::Closed;
 }
 
@@ -212,7 +241,7 @@ bool Player::update(Nv12Image& image) {
     if (state_ == State::Opening) {
         if (ready_) {
             start_streams();
-        } else if (sceKernelGetProcessTime() - opened_at_ > kOpenTimeoutUs) {
+        } else if (sceKernelGetProcessTime() - opened_at_ > open_timeout_us_) {
             fail("waiting for the ready event", warning_);
         }
         return false;
@@ -240,6 +269,7 @@ bool Player::update(Nv12Image& image) {
     position_ = frame_.timestamp_ms;
 
     if (stats_.video_frames == 0) {
+        stats_.first_frame_ms = position_;
         app::log_hex("abi: video frame", &frame_, offsetof(abi::VideoFrame, guard));
         app::logf("abi: video frame overrun %u byte(s)", abi::overrun(frame_));
         app::logf("player: first frame %ux%u pitch %u crop l%u r%u t%u b%u, %u/%u bit, %s range",
@@ -298,6 +328,8 @@ void Player::seek(uint64_t ms) {
 
 Player::Stats Player::stats() const {
     Stats s = stats_;
+    s.reads = reads_;
+    s.largest_read = largest_read_;
     s.channels = channels_;
     s.sample_rate = sample_rate_;
     s.audio_blocks = audio_blocks_;

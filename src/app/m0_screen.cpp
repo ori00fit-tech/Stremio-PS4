@@ -60,13 +60,14 @@ void draw_home(ui::Canvas& c, const ui::Font& font, const std::vector<TestCard>&
     const int width = c.width(), right = width - kMargin;
     c.rect(0, 0, width, c.height(), kBackground);
     c.text(font, kMargin, 122, 60, kText, "Stremio PS4");
-    c.text(font, kMargin, 172, 32, kMuted, "M0 hardware feasibility tests");
+    c.text(font, kMargin, 172, 32, kMuted, "M0.2 media engine tests");
     c.text(font, right - ui::Canvas::measure(font, 24, note), 172, 24, kMuted, note, right);
 
-    constexpr int kTop = 200, kHeight = 122, kGap = 8;
-    for (size_t i = 0; i < cards.size(); ++i) {
+    constexpr int kTop = 200, kHeight = 122, kGap = 8, kVisible = 6;
+    const size_t first = static_cast<size_t>(std::max(0, selected - kVisible + 1));
+    for (size_t i = first; i < cards.size() && i < first + kVisible; ++i) {
         const TestCard& card = cards[i];
-        const int y = kTop + static_cast<int>(i) * (kHeight + kGap);
+        const int y = kTop + static_cast<int>(i - first) * (kHeight + kGap);
         const bool focus = static_cast<int>(i) == selected;
         c.rect(kMargin, y, right - kMargin, kHeight, focus ? kCardSelected : kCard);
         if (focus) c.rect(kMargin, y, 8, kHeight, kAccent);
@@ -81,7 +82,7 @@ void draw_home(ui::Canvas& c, const ui::Font& font, const std::vector<TestCard>&
     }
     const int y = c.height() - 62;
     const int end = draw_hints(c, font, kMargin, y,
-                               {{"Up/Down", "Select"}, {"Cross", "Run"}, {"Options", "Exit"}});
+                               {{"Up/Down", "Select"}, {"Cross", "Run"}, {"Triangle", "Run the 5 new tests"}, {"Options", "Exit"}});
     const int log_x = right - ui::Canvas::measure(font, 24, log_path);
     c.text(font, std::max(end, log_x), y, 24, kMuted, log_path, right);
 }

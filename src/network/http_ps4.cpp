@@ -6,7 +6,11 @@
 #include <orbis/Sysmodule.h>
 #include <orbis/libkernel.h>
 
+#include <cstdio>
 #include <vector>
+
+#include "app/log.h"
+#include "network/block_cache.h"
 
 // The SDK declares these without parameters.
 extern "C" int32_t http_set_recv_timeout(int32_t id, uint32_t usec)
@@ -51,23 +55,48 @@ int HttpClient::init() {
     };
     for (const auto& module : modules) {
         step_ = module.name;
+        const uint64_t start = sceKernelGetProcessTime();
         const int rc = static_cast<int>(sceSysmoduleLoadModuleInternal(module.id));
+        app::logf("http: %s -> 0x%08X, %lu ms", step_, static_cast<unsigned>(rc),
+                  (sceKernelGetProcessTime() - start) / 1000);
         if (rc < 0) return rc;
     }
     sceNetInit();  // fails harmlessly when already initialised
 
+    // Shared with libSceAvPlayer, which opens connections of its own.
     step_ = "sceNetPoolCreate";
-    const int pool = sceNetPoolCreate("stremio-http", 256 * 1024, 0);
+    const uint64_t start = sceKernelGetProcessTime();
+    const int pool = sceNetPoolCreate("stremio-http", 512 * 1024, 0);
     if (pool < 0) return pool;
     step_ = "sceSslInit";
-    const int ssl = sceSslInit(512 * 1024);
+    const int ssl = sceSslInit(1024 * 1024);
     if (ssl < 0) return ssl;
+    ssl_ = ssl;
     step_ = "sceHttpInit";
-    const int http = sceHttpInit(pool, ssl, 512 * 1024);
+    const int http = sceHttpInit(pool, ssl, 1024 * 1024);
     if (http < 0) return http;
     context_ = http;
+    app::logf("http: contexts ready after %lu ms", (sceKernelGetProcessTime() - start) / 1000);
     step_ = "";
     return 0;
+}
+
+int HttpClient::create_template(const char*& step) {
+    step = "sceHttpCreateTemplate";
+    const int id = sceHttpCreateTemplate(context_, "StremioPS4/0.2", ORBIS_HTTP_VERSION_1_1, 1);
+    if (id < 0) return id;
+    // Never connect with weaker checks than requested.
+    step = "sceHttpsEnableOption";
+    const int rc = https_enable_option(id, kCertificateChecks);
+    if (rc < 0) {
+        sceHttpDeleteTemplate(id);
+        return rc;
+    }
+    sceHttpSetResolveTimeOut(id, 10 * kSecond);
+    sceHttpSetConnectTimeOut(id, 10 * kSecond);
+    sceHttpSetSendTimeOut(id, 10 * kSecond);
+    http_set_recv_timeout(id, 15 * kSecond);
+    return id;
 }
 
 HttpResult HttpClient::get(const std::string& url, size_t max_bytes) {
@@ -83,17 +112,10 @@ HttpResult HttpClient::get(const std::string& url, size_t max_bytes) {
     int rc = init();
     if (rc < 0) return fail(step_, rc);
 
-    const Handle settings(sceHttpCreateTemplate(context_, "StremioPS4/0.1",
-                                                ORBIS_HTTP_VERSION_1_1, 1),
+    const char* step = "";
+    const Handle settings(create_template(step),
                           [](int32_t id) { return sceHttpDeleteTemplate(id); });
-    if (settings.id() < 0) return fail("sceHttpCreateTemplate", settings.id());
-    // Never connect with weaker checks than requested.
-    rc = https_enable_option(settings.id(), kCertificateChecks);
-    if (rc < 0) return fail("sceHttpsEnableOption", rc);
-    sceHttpSetResolveTimeOut(settings.id(), 10 * kSecond);
-    sceHttpSetConnectTimeOut(settings.id(), 10 * kSecond);
-    sceHttpSetSendTimeOut(settings.id(), 10 * kSecond);
-    http_set_recv_timeout(settings.id(), 15 * kSecond);
+    if (settings.id() < 0) return fail(step, settings.id());
 
     const Handle connection(sceHttpCreateConnectionWithURL(settings.id(), url.c_str(), true),
                             [](int32_t id) { return sceHttpDeleteConnection(id); });
@@ -124,6 +146,83 @@ HttpResult HttpClient::get(const std::string& url, size_t max_bytes) {
     result.ok = true;
     result.milliseconds = static_cast<uint32_t>((sceKernelGetProcessTime() - start) / 1000);
     return result;
+}
+
+HttpResult RangeConnection::open(const std::string& url) {
+    close();
+    HttpResult r;
+    url_ = url;
+    r.error = client_.init();
+    r.step = client_.failed_step();
+    if (r.error < 0) return r;
+    template_ = r.error = client_.create_template(r.step);
+    if (template_ < 0) return r;
+    connection_ = sceHttpCreateConnectionWithURL(template_, url.c_str(), true);
+    r.step = "sceHttpCreateConnectionWithURL";
+    r.error = connection_ < 0 ? connection_ : 0;
+    r.ok = connection_ >= 0;
+    return r;
+}
+
+void RangeConnection::close() {
+    if (connection_ >= 0) sceHttpDeleteConnection(connection_);
+    if (template_ >= 0) sceHttpDeleteTemplate(template_);
+    connection_ = template_ = -1;
+}
+
+void RangeConnection::abort() {
+    const int id = request_;
+    if (id >= 0) sceHttpAbortRequest(id);
+}
+
+HttpResult RangeConnection::get(uint64_t first, uint64_t last, uint8_t* out, uint32_t& received,
+                                uint64_t& total) {
+    HttpResult r;
+    received = 0;
+    const uint64_t start = sceKernelGetProcessTime();
+    const int id = sceHttpCreateRequestWithURL(connection_, ORBIS_METHOD_GET, url_.c_str(), 0);
+    const auto done = [&](const char* step, int error) {
+        r.step = step;
+        r.error = error;
+        r.milliseconds = static_cast<uint32_t>((sceKernelGetProcessTime() - start) / 1000);
+        if (id >= 0) {
+            request_ = -1;
+            sceHttpDeleteRequest(id);
+        }
+        return r;
+    };
+    if (id < 0) return done("sceHttpCreateRequestWithURL", id);
+    request_ = id;
+    char range[64];
+    std::snprintf(range, sizeof range, "bytes=%lu-%lu", static_cast<unsigned long>(first),
+                  static_cast<unsigned long>(last));
+    int rc = sceHttpAddRequestHeader(id, "Range", range, 0);
+    if (rc < 0) return done("sceHttpAddRequestHeader", rc);
+    rc = sceHttpSendRequest(id, nullptr, 0);
+    if (rc < 0) {
+        https_get_ssl_error(id, &r.ssl_error, &r.ssl_detail);
+        sceHttpGetLastErrno(id, &r.net_error);
+        return done("sceHttpSendRequest", rc);
+    }
+    rc = sceHttpGetStatusCode(id, &r.status);
+    if (rc < 0) return done("sceHttpGetStatusCode", rc);
+    // 200 would mean the server ignored the range and sends the whole file.
+    if (r.status != 206) return done("no partial content", 0);
+    char* headers = nullptr;
+    size_t size = 0;
+    rc = sceHttpGetAllResponseHeaders(id, &headers, &size);
+    if (rc < 0) return done("sceHttpGetAllResponseHeaders", rc);
+    if (!headers || !parse_content_range(headers, size, total)) return done("no file size", 0);
+
+    const uint64_t want = last - first + 1;
+    while (received < want) {
+        rc = sceHttpReadData(id, out + received, static_cast<uint32_t>(want - received));
+        if (rc < 0) return done("sceHttpReadData", rc);
+        if (rc == 0) break;
+        received += static_cast<uint32_t>(rc);
+    }
+    r.ok = true;
+    return done("", 0);
 }
 
 }  // namespace network

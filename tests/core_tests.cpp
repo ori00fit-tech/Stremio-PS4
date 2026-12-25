@@ -6,10 +6,15 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <algorithm>
 #include <random>
 
 #include "app/m0_screen.h"
+#include "network/block_cache.h"
 #include "network/http_error.h"
+#include "network/relay_http.h"
+#include "player/frame_order.h"
+#include "player/h264.h"
 #include "player/media_heap.h"
 #include "player/run_check.h"
 #include "player/yuv.h"
@@ -155,6 +160,11 @@ void test_http_errors() {
     CHECK(cause(0x80431075, 0, 0x20) == Cause::Certificate);
     // A handshake failure alone must not count as a refused certificate.
     CHECK(cause(0x80435061) == Cause::Tls && cause(0x80431075, 0, 0x01) == Cause::Tls);
+    // Recorded on a PS4 with self-signed, wrong host and expired certificates.
+    CHECK(cause(0x8095F00C, 0x8095F00A, 0x20) == Cause::Certificate);
+    CHECK(cause(0x8095F00B, 0x8095F00A, 0x04) == Cause::Certificate);
+    CHECK(cause(0x8095F00D, 0x8095F00A, 0x08) == Cause::Certificate);
+    CHECK(cause(0x8095F00A) == Cause::Tls);
     CHECK(cause(0x80431022) == Cause::Other);
     CHECK(network::certificate_detail(0x28) == "expired, unknown CA");
 }
@@ -164,9 +174,10 @@ void test_run_check() {
     std::vector<std::string> problems;
     const auto good = [](int64_t offset_us = 10000, int64_t drift_us = 0) {
         player::Run r;
-        r.finished = r.stopped_itself = true;
+        r.finished = true;
         r.length_ms = 20000;
-        r.last_frame_ms = 19967;
+        r.first_frame_ms = 100;  // as recorded on a PS4
+        r.last_frame_ms = 20033;
         r.frames = r.expected_frames = 600;
         r.audio_blocks = r.expected_audio_blocks = 937;
         r.longest_gap_us = 40000;
@@ -197,12 +208,9 @@ void test_run_check() {
     CHECK(fails([](auto& x) { x.bad_frees = 1; }));
     CHECK(fails([](auto& x) { x.close_result = -1; }));
     // Inactive too early, although enough frames were counted.
-    CHECK(fails([](auto& x) { x.last_frame_ms = 19500; }));
+    CHECK(fails([](auto& x) { x.last_frame_ms = 19700; }));
     CHECK(fails([](auto& x) { x.unfreed_bytes = 1; }));
-    CHECK(fails([](auto& x) { x.stop_result = -1; x.stopped_itself = false; }));
-    r = good();
-    r.stop_result = -1;  // it had already stopped by itself
-    CHECK(player::judge(r, problems) == Verdict::Pass);
+    CHECK(fails([](auto& x) { x.stop_result = -1; }));
     CHECK(fails([](auto& x) { x.longest_gap_us = 300000; }));
     CHECK(fails([](auto& x) { x.sync = {}; }));
     CHECK(fails([&](auto& x) { x.sync = good(150000).sync; }));
@@ -211,6 +219,160 @@ void test_run_check() {
     r = good();
     r.sync.add(400000);  // one late frame is not a sync problem
     CHECK(player::judge(r, problems) == Verdict::Pass);
+}
+
+void test_block_cache() {
+    std::vector<uint8_t> file(100000);
+    std::mt19937 rng(3);
+    for (auto& b : file) b = rng();
+    network::BlockCache cache(1000, 6, 3);
+    cache.set_file_size(file.size());
+    int fetched = 0;
+    const auto fetch = [&](bool ok = true) {
+        uint64_t block = 0;
+        if (!cache.next(block)) return false;
+        uint8_t* to = cache.begin(block);
+        CHECK(to && cache.length(block) > 0);
+        std::memcpy(to, &file[block * 1000], cache.length(block));
+        cache.finish(block, ok);
+        ++fetched;
+        return true;
+    };
+    uint8_t byte = 0;
+    CHECK(cache.read(5000, &byte, 1) == 0 && cache.begin(5));
+    CHECK(cache.read(5000, &byte, 1) == 0);  // hidden while loading
+    cache.finish(5, false);
+    // Random reads, like a player that seeks, always return the right bytes.
+    std::vector<uint8_t> out(5000);
+    for (int i = 0; i < 2000; ++i) {
+        const uint64_t at = rng() % file.size();
+        uint32_t want = std::min<uint64_t>(1 + rng() % out.size(), file.size() - at), have = 0;
+        while (have < want) {
+            const uint32_t n = cache.read(at + have, out.data() + have, want - have);
+            if (n == 0) CHECK(fetch(rng() % 10 != 0));  // some fetches fail
+            have += n;
+        }
+        CHECK(std::memcmp(out.data(), &file[at], want) == 0);
+    }
+    // Sequential reading fetches each block once and then stops.
+    network::BlockCache fresh(1000, 6, 3);
+    cache = fresh;
+    cache.set_file_size(file.size());
+    fetched = 0;
+    for (uint64_t at = 0; at < file.size();) {
+        const uint32_t n = cache.read(at, out.data(), 700);
+        if (n == 0) while (fetch()) {}
+        at += n;
+    }
+    CHECK(fetched == 100 && !fetch());
+    CHECK(cache.read(file.size(), out.data(), 1) == 0);
+
+    uint64_t total = 0;
+    const auto range = [&](const char* text) {
+        return network::parse_content_range(text, std::strlen(text), total);
+    };
+    CHECK(range("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-9/3075427\r\nX: 1/2\r\n") &&
+          total == 3075427);
+    CHECK(range("content-range: bytes 0-9/12") && total == 12);
+    CHECK(!range("HTTP/1.1 200 OK\r\nX: 1/2\r\n") && !range("Content-Range: bytes 0-9/*\r\n"));
+    CHECK(!range("Content-Range: bytes\r\nX: 1/2\r\n") && !range(""));
+}
+
+void test_h264() {
+    // Delimiter, SPS (High, level 4.1), slice | delimiter, slice.
+    const std::vector<uint8_t> s{0, 0, 0, 1, 9, 0xF0, 0, 0, 0, 1, 0x67, 100, 0, 41, 1, 0, 0, 1, 0x65, 7,
+                                 0, 0, 0, 1, 9, 0xF0, 0, 0, 1, 0x41, 5};
+    const auto units = player::split_access_units(s.data(), s.size());
+    CHECK(units.size() == 2 && units[0].offset == 0 && units[0].size == 20);
+    CHECK(units[1].offset == 20 && units[1].size == 11);
+    uint32_t profile = 0, level = 0;
+    CHECK(player::find_profile(s.data(), s.size(), profile, level) && profile == 100 && level == 41);
+    CHECK(!player::find_profile(s.data(), 9, profile, level));
+    for (size_t n = 0; n < s.size(); ++n) player::split_access_units(s.data(), n);
+
+    // zlib.adler32(b"abc" * 5000, 0) and the empty input.
+    std::string text;
+    for (int i = 0; i < 5000; ++i) text += "abc";
+    const auto* bytes = reinterpret_cast<const uint8_t*>(text.data());
+    CHECK(player::adler32(0, bytes, text.size()) == 0xBA436F7Au);
+    CHECK(player::adler32(player::adler32(0, bytes, 7001), bytes + 7001, text.size() - 7001) == 0xBA436F7Au);
+    CHECK(player::adler32(5, bytes, 0) == 5);
+}
+
+// Decodes `times` (in decoding order) with a decoder that is `delay` pictures late
+// and loses picture `lost`. Returns what is shown.
+std::vector<uint64_t> play_order(const std::vector<uint64_t>& times, size_t delay, size_t lost) {
+    player::FrameOrder order;
+    std::vector<uint64_t> shown;
+    size_t announced = 0;
+    for (size_t unit = 0; unit < times.size() + delay; ++unit) {
+        for (; announced < times.size() && announced <= unit + player::FrameOrder::kLookAhead; ++announced)
+            order.announce(times[announced]);
+        if (unit >= delay && unit - delay != lost)
+            order.add(times[unit - delay], static_cast<int>(unit - delay));
+        CHECK(order.held() <= player::FrameOrder::kLookAhead + 1);
+        for (int id = 0; order.next(id);) shown.push_back(times[static_cast<size_t>(id)]);
+    }
+    return shown;
+}
+
+void test_frame_order() {
+    std::mt19937 rng(5);
+    for (int round = 0; round < 200; ++round) {
+        // Groups of B-frames, each preceded by the picture they refer to.
+        std::vector<uint64_t> times;
+        uint64_t start = 1000;
+        while (times.size() < 200) {
+            const uint64_t b = rng() % 16;
+            times.push_back(start + b);
+            std::vector<uint64_t> group;
+            for (uint64_t i = 0; i < b; ++i) group.push_back(start + i);
+            std::shuffle(group.begin(), group.end(), rng);
+            times.insert(times.end(), group.begin(), group.end());
+            start += b + 1;
+        }
+        auto want = times;
+        std::sort(want.begin(), want.end());
+        CHECK(play_order(times, rng() % 5, SIZE_MAX) == want);
+        // A lost picture delays the others but does not stop them for good.
+        const size_t lost = rng() % 100;
+        want.erase(std::find(want.begin(), want.end(), times[lost]));
+        const auto shown = play_order(times, 3, lost);
+        CHECK(shown.size() == want.size() && shown == want);
+    }
+}
+
+void test_relay_http() {
+    using network::RelayRequest;
+    RelayRequest r;
+    int status = 0;
+    CHECK(parse_relay_request("GET /hls/a.m3u8?x=1 HTTP/1.1\r\nHost: a\r\n\r\n", r));
+    CHECK(r.path == "hls/a.m3u8?x=1" && !r.ranged && !r.head && !r.close);
+    std::string head = relay_response_head(r, 248, status);
+    CHECK(status == 200 && r.first == 0 && r.last == 247);
+    CHECK(head.find("Content-Length: 248\r\n") != std::string::npos &&
+          head.find("mpegurl\r\n") != std::string::npos && head.find("Content-Range") == std::string::npos);
+    CHECK(head.compare(head.size() - 4, 4, "\r\n\r\n") == 0);
+
+    CHECK(parse_relay_request("GET /a.ts HTTP/1.1\r\nRANGE: bytes=100-\r\nConnection: Close\r\n\r\n", r));
+    CHECK(r.ranged && r.first == 100 && r.close);
+    head = relay_response_head(r, 300, status);
+    CHECK(status == 206 && head.find("Content-Range: bytes 100-299/300\r\n") != std::string::npos &&
+          head.find("Content-Length: 200\r\n") != std::string::npos);
+    CHECK(parse_relay_request("HEAD /a HTTP/1.0\r\nRange: bytes=5-9\r\n\r\n", r) && r.head && r.close &&
+          r.last == 9);
+    CHECK(parse_relay_request("GET /a HTTP/1.1\r\nRange: bytes=300-\r\n\r\n", r));
+    head = relay_response_head(r, 300, status);
+    CHECK(status == 416 && head.find("bytes */300") != std::string::npos);
+    // Unsupported ranges are ignored, which HTTP allows.
+    for (const char* range : {"bytes=-5", "bytes=9-5", "bytes=x-", "bytes=1-2,4-5", "items=1-2"}) {
+        CHECK(parse_relay_request(std::string("GET /a HTTP/1.1\r\nRange: ") + range + "\r\n\r\n", r));
+        CHECK(!r.ranged && r.first == 0);
+    }
+    for (const char* line : {"POST /a HTTP/1.1", "GET /../a HTTP/1.1", "GET //evil/a HTTP/1.1", "GET / HTTP/1.1",
+                             "GET http://a/b HTTP/1.1", "GET /a", "GET /a\tb HTTP/1.1", ""})
+        CHECK(!parse_relay_request(std::string(line) + "\r\n\r\n", r));
+    CHECK(!parse_relay_request("", r));
 }
 
 void write_ppm(const std::string& path, ui::Canvas& c) {
@@ -239,17 +401,29 @@ void test_screens(const char* preview_dir) {
     CHECK(c.text(font, 0, 100, 30, 0xFFFFFF, std::string(200, 'w'), 300) <= 300);
 
     using app::Status;
-    app::draw_home(c, font,
-                   {{"HTTPS: Cinemeta add-on", Status::Pass, {"sample line", "sample line"}},
-                    {"HTTPS: Stremio account API", Status::Fail, {"one", "two", "three"}},
-                    {"TLS: refuses bad certificates", Status::Incomplete, {"one", "two", "gypq"}},
-                    {"JSON: add-on manifest", Status::Running, {"sample line"}},
-                    {"DualShock 4", Status::Idle, {"sample line"}},
-                    {"Video: H.264 1080p + AAC", Status::Idle, {std::string(400, 'x')}}},
-                   1, "Log: /data/stremio-ps4-m0.log",
-                   "Videodec2: can be loaded (9/9 functions, sysmodule 0x80020002, file 0x00000042)");
-    if (preview_dir) write_ppm(std::string(preview_dir) + "/home.ppm", c);
-
+    // More cards than fit: selecting a later one scrolls.
+    std::vector<app::TestCard> cards{
+        {"Network: where the time goes", Status::Pass,
+         {"v3-cinemeta.strem.io: name 1000, again 1, connect 200, request 5000, again 400 ms",
+          "cdn.jsdelivr.net: name 40, again 1, connect 20, request 300, again 200 ms",
+          "raw.githubusercontent.com: name 40, again 1, connect 20, request 300, again 200 ms"}},
+        {"MP4 over HTTPS, our own reader", Status::Fail,
+         {"one", "two",
+          "jsDelivr, first picture after 12000 ms, 16 requests (2 failed), 2.9 MB in 12000 ms, slowest "
+          "4000 ms, longest wait 4000 ms"}},
+        {"Videodec2: H.264 1080p", Status::Incomplete, {"one", "two", "gypq"}},
+        {"HLS through our local relay", Status::Running, {"sample line"}},
+        {"MP4 through our local relay", Status::Idle, {"sample line"}}};
+    for (int i = 0; i < 6; ++i) cards.push_back({"Another card", Status::Idle, {std::string(400, 'x')}});
+    const auto home = [&](int selected, const char* file) {
+        app::draw_home(c, font, cards, selected, "Log: /data/stremio-ps4-m0.log",
+                       "Network libraries started in 1234 ms");
+        if (preview_dir) write_ppm(std::string(preview_dir) + file, c);
+    };
+    home(1, "/home.ppm");
+    const auto top = pixels;
+    home(10, "/home-scrolled.ppm");
+    CHECK(pixels != top);
     app::draw_player_bar(c, font, 65000, 130000, true, "1920x1080  frame 42  audio 40");
     if (preview_dir) write_ppm(std::string(preview_dir) + "/player.ppm", c);
     app::draw_player_bar(c, font, 5, 0, false, "");  // unknown duration
@@ -264,6 +438,10 @@ int main(int argc, char** argv) {
     test_scaling();
     test_http_errors();
     test_run_check();
+    test_block_cache();
+    test_h264();
+    test_frame_order();
+    test_relay_http();
     test_screens(argc > 1 ? argv[1] : nullptr);
     std::puts("all tests passed");
 }

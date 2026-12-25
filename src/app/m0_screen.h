@@ -21,7 +21,7 @@ struct Hint {
     std::string button, action;
 };
 
-// `note` appears at the top right.
+// Scrolls when there are more cards than fit. `note` appears at the top right.
 void draw_home(ui::Canvas& canvas, const ui::Font& font, const std::vector<TestCard>& cards,
                int selected, const std::string& log_path, const std::string& note);
 
