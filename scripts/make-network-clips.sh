@@ -17,3 +17,7 @@ ffmpeg -hide_banner -loglevel error -y \
 ffmpeg -hide_banner -loglevel error -y -i "$OUT/clip.mp4" -c copy \
   -f hls -hls_time 4 -hls_playlist_type vod \
   -hls_segment_filename "$OUT/hls/clip%d.ts" "$OUT/hls/clip.m3u8"
+# The same pictures as MKV with E-AC-3 5.1 sound: needs our own engine, a software
+# sound decoder and a downmix to stereo.
+ffmpeg -hide_banner -loglevel error -y -i "$OUT/clip.mp4" -c:v copy \
+  -af "pan=5.1|FL=c0|FR=c1|FC=0.3*c0|LFE=0*c0|BL=0.3*c0|BR=0.3*c1" -c:a eac3 -b:a 192k "$OUT/clip.mkv"
