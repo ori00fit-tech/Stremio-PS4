@@ -9,7 +9,6 @@
 
 #include "app/log.h"
 #include "network/network_io_ps4.h"
-#include "network/web_ps4.h"
 #include "ui/theme.h"
 
 namespace app {
@@ -17,7 +16,8 @@ namespace {
 using State = player::VideoPlayer::State;
 constexpr uint64_t kSecond = 1000 * 1000;
 constexpr uint64_t kBarTime = 4 * kSecond;
-constexpr uint64_t kSeekDelay = 400 * 1000;
+constexpr uint64_t kSeekDelay = 400 * 1000;  // also before fetching subtitles
+constexpr size_t kMaxDropped = 4;
 constexpr uint64_t kSlow = 700 * 1000;  // without a new picture: waiting for the network
 
 bool is_arabic_script(const std::string& language) {
@@ -27,14 +27,15 @@ bool is_arabic_script(const std::string& language) {
 }  // namespace
 
 void PlayerScreen::play(const stremio::Stream& stream, const std::string& title) {
-    stop_ = downloading_ = false;
+    stop_ = false;
+    download_at_us_ = 0;
     file_subtitles_ = target_ms_ = -1;
     note_.clear();
     player_.set_subtitles({});
     app::logf("play: '%s' from %s, %lu subtitle files", title.c_str(), network::server_of(stream.url).c_str(),
               static_cast<unsigned long>(stream.subtitles.size()));
     loop(stream, title);
-    download_.thread.join();
+    drop_download();
 }
 
 void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title) {
@@ -61,7 +62,7 @@ void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title)
         }
         pad_.poll();
         press(pad_.pressed(), stream);
-        take_download();
+        manage_download(stream);
         if (target_ms_ >= 0 && now > target_set_us_ + kSeekDelay) {
             player_.seek(static_cast<uint64_t>(target_ms_));
             target_ms_ = -1;
@@ -183,6 +184,8 @@ void PlayerScreen::next_sound() {
 // None, then the tracks of the film, then the files of the add-on.
 void PlayerScreen::next_subtitles(const stremio::Stream& stream) {
     note_.clear();
+    drop_download();
+    download_at_us_ = 0;
     const auto& tracks = player_.info().subtitles;
     if (file_subtitles_ < 0) {
         for (int n = player_.subtitle_track() + 1; n < static_cast<int>(tracks.size()); ++n)
@@ -191,44 +194,61 @@ void PlayerScreen::next_subtitles(const stremio::Stream& stream) {
     if (player_.subtitle_track() >= 0) player_.select_tracks(player_.audio_track(), -1);
     player_.set_subtitles({});
     if (++file_subtitles_ >= static_cast<int>(stream.subtitles.size())) file_subtitles_ = -1;
-    else start_download(stream.subtitles[static_cast<size_t>(file_subtitles_)]);
+    else {
+        note_ = "Loading subtitles...";
+        download_at_us_ = platform::now_us() + kSeekDelay;
+    }
 }
 
-void PlayerScreen::start_download(const stremio::Subtitles& subtitles) {
-    download_.thread.join();  // a running one ends within the time limits of a request
-    download_.done = false;
-    downloading_ = download_.thread.start("subtitles", 256 * 1024, [this, subtitles] {
-        network::ConsoleWeb web(http_);
-        network::Reply reply;
-        for (int attempt = 0; attempt < 3; ++attempt) {  // it competes with the film for a busy server
-            if (attempt > 0) platform::sleep_us(1500 * 1000);
-            reply = web.get(subtitles.url, 8 * 1024 * 1024);
-            if (reply.status == 200 || reply.status == 404) break;
-        }
-        std::vector<player::Cue> cues;
-        std::string error;
-        if (reply.status == 200) cues = player::parse_subtitles(reply.body, is_arabic_script(subtitles.language));
-        else error = reply.status ? "HTTP " + std::to_string(reply.status) : reply.error;
+void PlayerScreen::Download::run(const std::string& url, const std::string& language) {
+    network::Reply reply;
+    for (int attempt = 0; attempt < 3 && !cancelled; ++attempt) {  // it competes with the film for a busy server
+        for (int n = 0; n < 30 && attempt > 0 && !cancelled; ++n) platform::sleep_us(50 * 1000);
+        reply = web.get(url, 8 * 1024 * 1024);
+        if (reply.status == 200 || reply.status == 404) break;
+    }
+    if (!cancelled) {
+        if (reply.status == 200) cues = player::parse_subtitles(reply.body, is_arabic_script(language));
+        error = reply.status == 0 ? reply.error : reply.status != 200 ? "HTTP " + std::to_string(reply.status) : "";
         if (error.empty() && cues.empty()) error = "no text in it";
-        const platform::Lock lock(download_.mutex);
-        download_.cues = std::move(cues);
-        download_.error = std::move(error);
-        download_.done = true;
-    });
-    note_ = downloading_ ? "Loading subtitles..." : "No thread for the subtitles";
+    }
+    done = true;
 }
 
-void PlayerScreen::take_download() {
-    if (!downloading_) return;
-    const platform::Lock lock(download_.mutex);
-    if (!download_.done) return;
-    downloading_ = false;
-    app::logf("play: subtitle file: %lu entries, error '%s'", static_cast<unsigned long>(download_.cues.size()),
-              download_.error.c_str());
-    note_ = download_.error.empty() ? "" : "Subtitles: " + download_.error;
-    if (!note_.empty()) bar_until_us_ = platform::now_us() + kBarTime;
-    if (file_subtitles_ >= 0) player_.set_subtitles(std::move(download_.cues));
-    download_.cues.clear();
+void PlayerScreen::Download::cancel() {
+    cancelled = true;
+    web.cancel();
+}
+
+void PlayerScreen::drop_download() {
+    if (!download_) return;
+    download_->cancel();
+    dropped_.push_back(std::move(download_));
+}
+
+// Fetches the chosen file, a moment after the last press, and passes its text on.
+void PlayerScreen::manage_download(const stremio::Stream& stream) {
+    dropped_.erase(std::remove_if(dropped_.begin(), dropped_.end(), [](const auto& d) { return d->done.load(); }),
+                   dropped_.end());
+    const uint64_t now = platform::now_us();
+    if (download_at_us_ != 0 && now >= download_at_us_ && dropped_.size() < kMaxDropped) {
+        download_at_us_ = 0;
+        const auto& file = stream.subtitles[static_cast<size_t>(file_subtitles_)];
+        download_ = std::make_unique<Download>(http_);
+        const bool ok = download_->thread.start("subtitles", 256 * 1024,
+                                                [d = download_.get(), file] { d->run(file.url, file.language); });
+        if (!ok) {
+            download_.reset();
+            note_ = "No thread for the subtitles";
+        }
+    }
+    if (!download_ || !download_->done) return;
+    app::logf("play: subtitle file: %lu entries, error '%s'", static_cast<unsigned long>(download_->cues.size()),
+              download_->error.c_str());
+    note_ = download_->error.empty() ? "" : "Subtitles: " + download_->error;
+    if (!note_.empty()) bar_until_us_ = now + kBarTime;
+    player_.set_subtitles(std::move(download_->cues));
+    download_.reset();
 }
 
 std::string PlayerScreen::sound_name() const {

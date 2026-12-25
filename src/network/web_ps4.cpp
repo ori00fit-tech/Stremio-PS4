@@ -101,10 +101,12 @@ HttpResult ConsoleWeb::send(int connection, const std::string& method, const std
     const auto done = [&](const char* step, int error) {
         r.step = step;
         r.error = error;
+        canceller_.end();
         if (id >= 0) sceHttpDeleteRequest(id);
         return r;
     };
     if (id < 0) return done("sceHttpCreateRequestWithURL", id);
+    if (!canceller_.begin(id)) return done("cancelled", 0);
     int rc = get ? 0 : sceHttpAddRequestHeader(id, "Content-Type", "application/json", 0);
     if (rc < 0) return done("sceHttpAddRequestHeader", rc);
     rc = sceHttpSendRequest(id, get ? nullptr : body.data(), get ? 0 : body.size());

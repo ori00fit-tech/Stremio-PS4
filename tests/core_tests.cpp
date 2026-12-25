@@ -17,6 +17,7 @@
 #include "network/block_cache.h"
 #include "network/disk_cache.h"
 #include "network/http_error.h"
+#include "network/patience.h"
 #include "network/web.h"
 #include "platform/files.h"
 #include "player/decoder_config.h"
@@ -333,13 +334,17 @@ void test_block_cache() {
     CHECK(fetched == 100 && !fetch());
     CHECK(cache.read(file.size(), out.data(), 1) == 0);
 
-    uint64_t total = 0;
+    network::ContentRange r;
     const auto range = [&](const char* text) {
-        return network::parse_content_range(text, std::strlen(text), total);
+        return network::parse_content_range(text, std::strlen(text), r);
     };
     CHECK(range("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-9/3075427\r\nX: 1/2\r\n") &&
-          total == 3075427);
-    CHECK(range("content-range: bytes 0-9/12") && total == 12);
+          r.first == 0 && r.last == 9 && r.total == 3075427);
+    CHECK(range("content-range:bytes  5-11/12") && r.first == 5 && r.last == 11 && r.total == 12);
+    for (const char* bad : {"Content-Range: bytes 9-5/12", "Content-Range: bytes 0-12/12", "Content-Range: bytes */12",
+                            "Content-Range: bytes 0-9/99999999999999999999999", "Content-Range: items 0-9/12",
+                            "Content-Range: bytes 0-/12", "Content-Range:"})
+        CHECK(!range(bad));
     CHECK(!range("HTTP/1.1 200 OK\r\nX: 1/2\r\n") && !range("Content-Range: bytes 0-9/*\r\n"));
     CHECK(!range("Content-Range: bytes\r\nX: 1/2\r\n") && !range(""));
 }
@@ -414,11 +419,45 @@ void test_web() {
     CHECK(redirect_target("https://a/b/c?q=/1", "e?f=g:h") == "https://a/b/e?f=g:h");
     CHECK(redirect_target("https://a", "e") == "https://a/e");
     CHECK(redirect_target("https://a/b", "//c/d") == "https://c/d");
+    // RFC 3986, section 5.4: every example that is no other kind of address.
+    const std::pair<const char*, const char*> examples[] = {
+        {"g", "/b/c/g"}, {"./g", "/b/c/g"}, {"g/", "/b/c/g/"}, {"/g", "/g"}, {"?y", "/b/c/d;p?y"}, {"g?y", "/b/c/g?y"},
+        {"#s", "/b/c/d;p?q#s"}, {"g#s", "/b/c/g#s"}, {"g?y#s", "/b/c/g?y#s"}, {";x", "/b/c/;x"}, {"g;x", "/b/c/g;x"},
+        {"g;x?y#s", "/b/c/g;x?y#s"}, {".", "/b/c/"}, {"./", "/b/c/"}, {"..", "/b/"}, {"../", "/b/"}, {"../g", "/b/g"},
+        {"../..", "/"}, {"../../", "/"}, {"../../g", "/g"}, {"../../../g", "/g"}, {"../../../../g", "/g"},
+        {"/./g", "/g"}, {"/../g", "/g"}, {"g.", "/b/c/g."}, {".g", "/b/c/.g"}, {"g..", "/b/c/g.."}, {"..g", "/b/c/..g"},
+        {"./../g", "/b/g"}, {"./g/.", "/b/c/g/"}, {"g/./h", "/b/c/g/h"}, {"g/../h", "/b/c/h"},
+        {"g;x=1/./y", "/b/c/g;x=1/y"}, {"g;x=1/../y", "/b/c/y"}, {"g?y/./x", "/b/c/g?y/./x"},
+        {"g?y/../x", "/b/c/g?y/../x"}, {"g#s/../x", "/b/c/g#s/../x"}};
+    for (const auto& [to, want] : examples) CHECK(redirect_target("https://a/b/c/d;p?q", to) == std::string("https://a") + want);
+    CHECK(absolute_playlist("?token=1\r\n../s.ts?a=/../b", "https://a/v/x/i.m3u8?k=2") ==
+          "https://a/v/x/i.m3u8?token=1\r\nhttps://a/v/s.ts?a=/../b");
     // Never away from encryption, nor to anything that is not the web.
     for (const char* bad : {"http://a/b", "HTTP://a/b", "file:///etc/passwd", "ftp://a", ""})
         CHECK(redirect_target("https://a/b", bad).empty());
     CHECK(absolute_playlist("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\",IV=1\npart1.ts\r\n\nhttps://z/2.ts", "https://a/b/c.m3u8") ==
           "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://a/b/k\",IV=1\nhttps://a/b/part1.ts\r\n\nhttps://z/2.ts");
+}
+
+void test_patience() {
+    using network::Cause;
+    // No answer, one cut off and a busy server may pass. A refusal does not.
+    for (const Cause c : {Cause::Dns, Cause::Connection, Cause::Timeout, Cause::Tls, Cause::Other}) CHECK(network::may_pass(0, -1, c));
+    CHECK(!network::may_pass(0, -1, Cause::Certificate));
+    CHECK(network::may_pass(206, -1, Cause::Connection) && !network::may_pass(206, 0, Cause::None));
+    for (const int status : {408, 429, 500, 503}) CHECK(network::may_pass(status, 0, Cause::None));
+    for (const int status : {200, 302, 403, 404, 410, 416}) CHECK(!network::may_pass(status, 0, Cause::None));
+
+    network::Patience p;
+    CHECK(!p.failing() && p.failing_ms(5000) == 0);
+    uint64_t now = 1000;
+    for (const uint32_t wait : {0, 500, 1000, 2000, 4000, 4000, 4000}) CHECK(p.failed(now += 10) == wait);
+    CHECK(p.failing_ms(now) == 60);
+    for (int i = 0; i < 1000; ++i) CHECK(p.failed(now) == 4000);
+    p.worked();
+    CHECK(!p.failing() && p.failed(now) == 0 && p.failing_ms(now + 7) == 7);
+    CHECK(network::opening_limit_ms(false, 0) < network::opening_limit_ms(false, 429));
+    CHECK(network::opening_limit_ms(true, 0) == network::kLostNetworkMs);
 }
 
 void test_files() {
@@ -715,6 +754,7 @@ int main(int argc, char** argv) {
     test_frame_order();
     test_arabic();
     test_web();
+    test_patience();
     test_files();
     test_images();
     test_screens(argc > 1 ? argv[1] : nullptr);

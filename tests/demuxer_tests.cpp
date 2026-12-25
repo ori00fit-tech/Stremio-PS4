@@ -101,6 +101,53 @@ void test_clip(FileIo& io, const std::string& name, bool hevc = false) {
 }
 
 // Two sound tracks of different pitch and two subtitle tracks, see make-tracks-clip.sh.
+// The length of every hundredth picture is destroyed: only those may be missing.
+void test_damaged_pictures(FileIo& io) {
+    struct Damaged : FileIo {
+        std::unique_ptr<player::ByteSource> open(const std::string& address) override {
+            auto source = FileIo::open(address);
+            auto& data = static_cast<FileSource*>(source.get())->data;
+            // An access unit delimiter or parameter set never starts with these: find the
+            // pictures by the lengths in front of them.
+            const auto byte = [&](size_t n) { return size_t{static_cast<uint8_t>(data[n])}; };
+            size_t found = 0;
+            for (size_t at = 0; at + 8 < data.size();) {
+                const size_t size = byte(at) << 24 | byte(at + 1) << 16 | byte(at + 2) << 8 | byte(at + 3);
+                const size_t kind = byte(at + 4);
+                const bool picture = size > 40 && size < 300000 && at + 4 + size < data.size() && (kind == 0x41 || kind == 0x01);
+                if (!picture) {
+                    ++at;
+                    continue;
+                }
+                const size_t next = at + 4 + size;
+                if (++found % 100 == 0) {
+                    data[at] = 0x7F;
+                    ++damaged;
+                }
+                at = next;
+            }
+            return source;
+        }
+        int damaged = 0;
+    } broken;
+    broken.folder = io.folder;
+    player::Demuxer demuxer;
+    check(demuxer.open(broken, "https://test/clip.mp4"), "damaged: open");
+    int pictures = 0;
+    player::Demuxer::Read r;
+    do {
+        player::VideoPacket video;
+        player::AudioChunk audio;
+        player::Cue cue;
+        r = demuxer.read(video, audio, cue);
+        pictures += r == player::Demuxer::Read::Video;
+    } while (r != player::Demuxer::Read::End && r != player::Demuxer::Read::Error);
+    check(r == player::Demuxer::Read::End && broken.damaged > 2, "damaged: end");
+    check(demuxer.damaged_pictures() == static_cast<uint32_t>(broken.damaged) && pictures == 600 - broken.damaged,
+          "damaged: " + std::to_string(pictures) + " pictures, " + std::to_string(demuxer.damaged_pictures()) + " of " +
+              std::to_string(broken.damaged) + " counted");
+}
+
 void test_tracks(FileIo& io) {
     using Read = player::Demuxer::Read;
     player::Demuxer demuxer;
@@ -156,6 +203,7 @@ int main(int, char** argv) {
     io.folder = argv[1];
     for (const char* name : {"clip.mp4", "hls/clip.m3u8", "clip.mkv"}) test_clip(io, name);
     test_clip(io, "hevc.mkv", true);
+    test_damaged_pictures(io);
     io.folder = argv[2];
     test_tracks(io);
     player::Demuxer missing;

@@ -9,7 +9,7 @@ namespace network {
 namespace {
 
 constexpr size_t kMaxPart = 64 * 1024 * 1024;
-constexpr int kAttempts = 4, kRedirects = 5;
+constexpr int kRedirects = 5;
 
 class MemoryFile : public player::ByteSource {
 public:
@@ -57,7 +57,7 @@ NetworkIo::~NetworkIo() { scePthreadMutexDestroy(&mutex_); }
 
 std::unique_ptr<player::ByteSource> NetworkIo::open(const std::string& address) {
     // A playlist comes from outside: it must not lead to local files or plain HTTP.
-    if (cancelled_ || address.compare(0, 8, "https://") != 0) return nullptr;
+    if (canceller_.cancelled() || address.compare(0, 8, "https://") != 0) return nullptr;
     collect_closed();
     if (is_playlist(address)) {
         playlist_ = true;
@@ -77,17 +77,18 @@ std::unique_ptr<player::ByteSource> NetworkIo::open_ranges(const std::string& ad
         scePthreadMutexLock(&mutex_);
         files_.push_back(file);
         scePthreadMutexUnlock(&mutex_);
-        if (cancelled_) return nullptr;
-        if (file->open()) return std::make_unique<SharedFile>(std::move(file));
+        if (canceller_.cancelled()) return nullptr;
+        if (file->open(worked_)) {
+            worked_ = true;
+            return std::make_unique<SharedFile>(std::move(file));
+        }
         e = file->last_error();
         if (e.status / 100 != 3) break;
         url = redirect_target(url, e.location);
     }
     no_ranges_ = e.status == 200;  // the server sends whole files only
     scePthreadMutexLock(&mutex_);
-    error_ = e;
-    ++stats_.requests;
-    if (!no_ranges_) ++stats_.failures;
+    error_ = e;  // the file has counted it
     scePthreadMutexUnlock(&mutex_);
     return nullptr;
 }
@@ -115,13 +116,13 @@ void NetworkIo::collect_closed() {
 
 std::unique_ptr<player::ByteSource> NetworkIo::open_whole(const std::string& address) {
     std::string url = address;
-    for (int attempt = 0, hop = 0; attempt < kAttempts && !cancelled_; ++attempt) {
-        HttpResult r = client_.get(url, kMaxPart, &request_);
+    Patience patience;
+    for (int hop = 0; !canceller_.cancelled();) {
+        HttpResult r = client_.get(url, kMaxPart, &canceller_);
         if (r.ok && r.status / 100 == 3 && ++hop <= kRedirects) {
             const std::string next = redirect_target(url, r.location);
             if (!next.empty()) {
                 url = next;
-                --attempt;
                 continue;
             }
         }
@@ -130,7 +131,7 @@ std::unique_ptr<player::ByteSource> NetworkIo::open_whole(const std::string& add
         ++stats_.requests;
         stats_.bytes += r.body.size();
         stats_.slowest_ms = std::max(stats_.slowest_ms, r.milliseconds);
-        if (!ok && !cancelled_) {
+        if (!ok && !canceller_.cancelled()) {
             ++stats_.failures;
             error_ = r;
             error_.body.clear();
@@ -138,21 +139,37 @@ std::unique_ptr<player::ByteSource> NetworkIo::open_whole(const std::string& add
         scePthreadMutexUnlock(&mutex_);
         // The player looks for the parts next to the address it knows.
         if (ok && url != address && is_playlist(address)) r.body = absolute_playlist(r.body, url);
-        if (ok) return std::make_unique<MemoryFile>(std::move(r.body));
-        // Too many requests, or in trouble; any other answer will not change.
-        if (r.ok && r.status != 429 && r.status < 500) break;
-        for (int n = 0; r.ok && n < 20 * (attempt + 1) && !cancelled_; ++n) sceKernelUsleep(50 * 1000);
+        if (ok) {
+            worked_ = true;
+            return std::make_unique<MemoryFile>(std::move(r.body));
+        }
+        // Without it FFmpeg would leave the part out and jump on in the film.
+        const uint32_t wait = patience.failed(sceKernelGetProcessTime() / 1000);
+        if (!may_pass(r.status, r.error, r.cause()) ||
+            patience.failing_ms(sceKernelGetProcessTime() / 1000) + wait > opening_limit_ms(worked_, r.status))
+            break;
+        const uint64_t until = sceKernelGetProcessTime() + uint64_t{wait} * 1000;
+        while (!canceller_.cancelled() && sceKernelGetProcessTime() < until) sceKernelUsleep(50 * 1000);
     }
     return nullptr;
 }
 
 void NetworkIo::cancel() {
-    cancelled_ = true;
-    HttpClient::abort(request_);
+    canceller_.cancel();
     scePthreadMutexLock(&mutex_);
     const auto files = files_;
     scePthreadMutexUnlock(&mutex_);
     for (const auto& file : files) file->cancel();
+}
+
+HttpResult NetworkIo::last_error() const {
+    scePthreadMutexLock(&mutex_);
+    HttpResult e = error_;
+    const auto files = files_;
+    scePthreadMutexUnlock(&mutex_);
+    for (const auto& file : files)
+        if (const HttpResult f = file->last_error(); f.status != 0 || f.error != 0) e = f;
+    return e;
 }
 
 NetworkIo::Stats NetworkIo::stats() const {

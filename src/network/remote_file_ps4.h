@@ -9,6 +9,7 @@
 
 #include "network/block_cache.h"
 #include "network/http_ps4.h"
+#include "network/patience.h"
 #include "player/byte_source.h"
 
 namespace network {
@@ -28,8 +29,9 @@ public:
     RemoteFile(ConnectionPool& pool, std::string url);
     ~RemoteFile() override;
 
-    // Fetches the first block. On failure last_error() explains.
-    bool open();
+    // Fetches the first block. On failure last_error() explains. `worked_before`: see
+    // opening_limit_ms().
+    bool open(bool worked_before);
     uint64_t size() const override { return size_; }
     int32_t read(uint64_t position, uint8_t* out, uint32_t size) override;
     void cancel() override;
@@ -46,8 +48,7 @@ private:
     };
     static void* thread_main(void* fetcher);
     void run(RangeConnection& connection);
-    // False when this was long enough: the server does not want us at all.
-    bool wait_for_busy_server(int& times);
+    void pause(uint32_t ms) const;  // ends early with cancel()
 
     ConnectionPool& pool_;
     std::string url_;
@@ -60,6 +61,7 @@ private:
     BlockCache cache_;
     Stats stats_;
     HttpResult error_;
+    Patience lost_;        // of all fetchers together
     int running_ = 0;      // fetchers that have not given up
     bool failed_ = false;  // all have
 };

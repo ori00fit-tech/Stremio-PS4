@@ -69,6 +69,7 @@ public:
     bool select(int audio, int subtitles);
     const std::string& error() const;
     uint32_t damaged_audio_packets() const;
+    uint32_t damaged_pictures() const;  // left out
 
 private:
     struct Impl;

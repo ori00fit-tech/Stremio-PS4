@@ -126,16 +126,17 @@ std::string response_headers(int request) {
     return std::string(headers, size);
 }
 
-void HttpClient::abort(const std::atomic<int>& active) {
-    const int id = active;
+void Canceller::cancel() {
+    cancelled_ = true;  // first, so that a request that begins now sees it
+    const int id = request_;
     if (id >= 0) sceHttpAbortRequest(id);
 }
 
-HttpResult HttpClient::get(const std::string& url, size_t max_bytes, std::atomic<int>* active) {
+HttpResult HttpClient::get(const std::string& url, size_t max_bytes, Canceller* canceller) {
     HttpResult result;
     const uint64_t start = sceKernelGetProcessTime();
     const auto fail = [&](const char* step, int error) {
-        if (active) *active = -1;
+        if (canceller) canceller->end();
         result.step = step;
         result.error = error;
         result.milliseconds = static_cast<uint32_t>((sceKernelGetProcessTime() - start) / 1000);
@@ -157,7 +158,7 @@ HttpResult HttpClient::get(const std::string& url, size_t max_bytes, std::atomic
         sceHttpCreateRequestWithURL(connection.id(), ORBIS_METHOD_GET, url.c_str(), 0),
         [](int32_t id) { return sceHttpDeleteRequest(id); });
     if (request.id() < 0) return fail("sceHttpCreateRequestWithURL", request.id());
-    if (active) *active = request.id();
+    if (canceller && !canceller->begin(request.id())) return fail("cancelled", 0);
 
     rc = sceHttpSendRequest(request.id(), nullptr, 0);
     if (rc < 0) {
@@ -178,7 +179,7 @@ HttpResult HttpClient::get(const std::string& url, size_t max_bytes, std::atomic
             return fail("response too large", 0);
         result.body.append(chunk.data(), static_cast<size_t>(rc));
     }
-    if (active) *active = -1;
+    if (canceller) canceller->end();
     result.ok = true;
     result.milliseconds = static_cast<uint32_t>((sceKernelGetProcessTime() - start) / 1000);
     return result;
@@ -213,11 +214,6 @@ void RangeConnection::close() {
     connection_ = template_ = -1;
 }
 
-void RangeConnection::abort() {
-    const int id = request_;
-    if (id >= 0) sceHttpAbortRequest(id);
-}
-
 HttpResult RangeConnection::get(uint64_t first, uint64_t last, uint8_t* out, uint32_t& received,
                                 uint64_t& total) {
     HttpResult r;
@@ -229,13 +225,13 @@ HttpResult RangeConnection::get(uint64_t first, uint64_t last, uint8_t* out, uin
         r.error = error;
         r.milliseconds = static_cast<uint32_t>((sceKernelGetProcessTime() - start) / 1000);
         if (id >= 0) {
-            request_ = -1;
+            canceller_.end();
             sceHttpDeleteRequest(id);
         }
         return r;
     };
     if (id < 0) return done("sceHttpCreateRequestWithURL", id);
-    request_ = id;
+    if (!canceller_.begin(id)) return done("cancelled", 0);
     char range[64];
     std::snprintf(range, sizeof range, "bytes=%lu-%lu", static_cast<unsigned long>(first),
                   static_cast<unsigned long>(last));
@@ -253,7 +249,10 @@ HttpResult RangeConnection::get(uint64_t first, uint64_t last, uint8_t* out, uin
     const std::string headers = response_headers(id);
     if (r.status / 100 == 3) r.location = header_value(headers, "Location");
     if (r.status != 206) return done("no partial content", 0);
-    if (!parse_content_range(headers.data(), headers.size(), total)) return done("no file size", 0);
+    ContentRange got;
+    if (!parse_content_range(headers.data(), headers.size(), got)) return done("no file size", 0);
+    total = got.total;
+    if (got.first != first || got.last != std::min(last, total - 1)) return done("another part than asked for", 0);
 
     const uint64_t want = last - first + 1;
     while (received < want) {
@@ -285,6 +284,7 @@ std::unique_ptr<RangeConnection> ConnectionPool::take() {
 
 void ConnectionPool::give(std::unique_ptr<RangeConnection> connection) {
     scePthreadMutexLock(&mutex_);
+    connection->reset();
     idle_.push_back(std::move(connection));
     scePthreadMutexUnlock(&mutex_);
 }
