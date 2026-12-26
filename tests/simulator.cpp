@@ -7,10 +7,18 @@
 //   watch=<min>/<min>   what the player would tell of the stream chosen last: where it
 //                   was left, and how long it is
 //   shot=<name>     write <folder>/<name>.ppm
+//   pause=<ms>      goes on drawing that long
+//   streams         until the open title has its streams
+//   time            how long the screen takes to draw
+//   soak=<seconds>  any buttons in any order, and whether the memory grows
+// REPLAY=<folder> keeps every answer there and asks the network only once for each.
+// With it, BAD=<percent> of the requests fail and SLOW=<ms> is the longest answer.
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +26,8 @@
 #include <iterator>
 
 #include "app/shell.h"
+#include "network/disk_cache.h"
+#include "platform/files.h"
 #include "stremio/service.h"
 #include "ui/image_loader.h"
 
@@ -60,6 +70,46 @@ public:
     }
 };
 
+int setting(const char* name) {
+    const char* value = std::getenv(name);
+    return value ? std::atoi(value) : 0;
+}
+
+// A bad network that is the same every time, without troubling real servers.
+class ReplayWeb : public network::Web {
+public:
+    explicit ReplayWeb(const std::string& folder) : answers_(folder, 1u << 20) {}
+    network::Reply request(const std::string& method, const std::string& url, const std::string& body,
+                           size_t max_bytes) override {
+        static std::atomic<int> asked{0};
+        network::Reply reply;
+        const int slow = setting("SLOW");
+        if (slow > 0) platform::sleep_us(static_cast<uint32_t>(std::rand() % slow) * 1000);
+        reply.error = "replay: failed";
+        if (std::rand() % 100 < setting("BAD") || network::is_private(url) || method != "GET") return reply;
+        int64_t status = 0;
+        if (!answers_.load(url, reply.body, status)) {
+            if (++asked > 400) return reply;
+            reply = web_.request(method, url, body, max_bytes);
+            status = reply.status;
+            if (status != 0) answers_.store(url, reply.body, status);
+        }
+        reply.status = static_cast<int>(status);
+        return reply;
+    }
+
+private:
+    CurlWeb web_;
+    const network::DiskCache answers_;
+};
+
+long memory_kb() {
+    std::ifstream file("/proc/self/statm");
+    long all = 0, resident = 0;
+    file >> all >> resident;
+    return resident * 4;
+}
+
 std::vector<uint8_t> read_all(const char* path) {
     std::ifstream file(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(file), {}};
@@ -77,8 +127,16 @@ int main(int argc, char** argv) {
     if (!font.load(latin) || !fallback.load(wide)) return 1;
     font.set_fallback(&fallback);
 
-    const network::WebFactory web = [] { return std::make_unique<CurlWeb>(); };
-    const auto log = [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); };
+    const char* const replay = std::getenv("REPLAY");
+    if (replay) mkdir(replay, 0755);
+    const network::WebFactory web = [replay]() -> std::unique_ptr<network::Web> {
+        if (replay) return std::make_unique<ReplayWeb>(replay);
+        return std::make_unique<CurlWeb>();
+    };
+    const uint64_t began = platform::now_us();
+    const auto log = [began](const std::string& line) {
+        std::fprintf(stderr, "%6lu %s\n", static_cast<unsigned long>((platform::now_us() - began) / 1000), line.c_str());
+    };
     stremio::Service service({web, folder + "/core", folder + "/web", log});
     service.start();
     ui::ImageLoader images(web, folder + "/images", log);
@@ -127,6 +185,54 @@ int main(int argc, char** argv) {
             for (uint64_t ms = playing_from; ms < at * 60000ull; ms += 60000) service.play_at(ms, length * 60000ull, false);
             service.play_at(at * 60000ull, length * 60000ull, false);
             service.play_ended(false);
+        }
+        if (step == "time") {
+            const uint64_t start = platform::now_us();
+            for (int n = 0; n < 100; ++n) shell.draw(canvas);
+            std::printf("TIME %.2f ms\n", static_cast<double>(platform::now_us() - start) / 100000);
+        }
+        unsigned ms = 0;
+        if (std::sscanf(step.c_str(), "pause=%u", &ms) == 1)
+            for (const uint64_t end = platform::now_us() + ms * 1000ull; platform::now_us() < end; usleep(8000)) frame();
+        if (step == "streams") {
+            const uint64_t start = platform::now_us();
+            const auto there = [&] {
+                const auto d = service.details();
+                return std::any_of(d->streams.begin(), d->streams.end(), [](const auto& s) { return !s.url.empty(); });
+            };
+            while (!there() && platform::now_us() - start < 30000000) {
+                frame();
+                usleep(8000);
+            }
+            std::printf("STREAMS after %lu ms\n", static_cast<unsigned long>((platform::now_us() - start) / 1000));
+        }
+        unsigned seconds = 0;
+        if (std::sscanf(step.c_str(), "soak=%u", &seconds) == 1) {
+            const uint64_t end = platform::now_us() + seconds * 1000000ull;
+            uint64_t told = 0;
+            unsigned long pressed = 0;
+            while (platform::now_us() < end) {
+                if (std::rand() % 4 == 0) {
+                    // Mostly moving around, as people do.
+                    const size_t n = std::rand() % 3 ? static_cast<size_t>(std::rand() % 4) : static_cast<size_t>(std::rand()) % std::size(buttons);
+                    shell.press(buttons[n].second);
+                    ++pressed;
+                }
+                frame();
+                usleep(4000);
+                const auto action = shell.take_action();
+                if (action.kind == app::Shell::Action::Kind::AskSearch) shell.search(std::rand() % 2 ? "sintel" : "\u0641\u064a\u0644\u0645");
+                if (action.kind == app::Shell::Action::Kind::Play) {
+                    service.play_started(action.stream.url);
+                    for (uint64_t ms = 0; ms < 600000; ms += 60000) service.play_at(ms, 700000, false);
+                    service.play_ended(std::rand() % 4 == 0);
+                }
+                if (platform::now_us() - told > 5000000) {
+                    told = platform::now_us();
+                    std::printf("SOAK %lu buttons, %ld MB\n", pressed, memory_kb() / 1024);
+                    std::fflush(stdout);
+                }
+            }
         }
         if (step == "wait") {
             int quiet = 0;

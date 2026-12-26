@@ -27,6 +27,9 @@ constexpr int64_t kPtsOffset = 1000 * 1000;
 constexpr size_t kMaxCues = 200;
 constexpr int64_t kShortestRestUs = 10 * 1000 * 1000;  // worth starting for
 constexpr int kMaxBadPictures = 30;                  // in a row
+constexpr int kMaxRecoveries = 3;                     // of the decoder, at one place
+constexpr int64_t kRecoveredUs = 10 * 1000 * 1000;   // played since: it was worth it
+constexpr int kPortFailures = 10, kPortRetry = 50;   // blocks
 constexpr size_t kReaderStack = 1024 * 1024;
 constexpr int kAudioUser = 0xFF;  // system user
 constexpr int kErrorAudioAlreadyInit = static_cast<int>(0x8026000E);
@@ -68,7 +71,8 @@ bool Engine::open(const Source& source) {
     decoder_open_ = flushed_ = paused_ = false;
     show_next_ = true;
     stalled_at_us_ = 0;
-    bad_pictures_ = 0;
+    bad_pictures_ = recoveries_ = 0;
+    recovered_at_us_ = decode_from_us_ = 0;
     opened_ = end_ = read_failed_ = sound_started_ = full_ = false;
     stalled_ = true;
     clock_start_us_ = 0;
@@ -282,9 +286,19 @@ void Engine::audio_loop() {
     if (scePthreadGetprio(scePthreadSelf(), &priority) >= 0) scePthreadSetprio(scePthreadSelf(), priority - 10);
     int rc = sceAudioOutInit();
     if (rc < 0 && rc != kErrorAudioAlreadyInit) report(rc);
-    const int port = sceAudioOutOpen(kAudioUser, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0, kBlock, kRate,
-                                     ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
-    if (port < 0) report(port);
+    int port = -1, failed = 0;  // blocks since it last worked
+    const auto open_port = [&] {
+        port = sceAudioOutOpen(kAudioUser, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0, kBlock, kRate,
+                               ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
+        failed = 0;
+        if (port < 0) report(port);
+    };
+    const auto close_port = [&] {
+        sceAudioOutOutput(port, nullptr);  // drain
+        sceAudioOutClose(port);
+        port = -1;
+    };
+    open_port();
 
     int buffer = 0;
     while (!stop_) {
@@ -321,21 +335,26 @@ void Engine::audio_loop() {
             // Blocks until the previous buffer is consumed; the hardware still
             // reads this one afterwards, hence the rotation.
             rc = sceAudioOutOutput(port, block_[buffer]);
-            if (rc < 0) report(rc);
-            else ++audio_blocks_;
+            if (rc < 0) {
+                // It did not wait. Without this the film would run as fast as it can.
+                report(rc);
+                sceKernelUsleep(static_cast<uint32_t>(samples_us(kBlock)));
+                if (++failed == kPortFailures) close_port();
+            } else {
+                ++audio_blocks_;
+                failed = 0;
+            }
             buffer = (buffer + 1) % 3;
         } else {
             sceKernelUsleep(static_cast<uint32_t>(samples_us(kBlock)));  // keep the pace silently
+            if (++failed % kPortRetry == 0) open_port();
         }
         // The call returned because the previous block ended: ours starts now.
         const int64_t start = now_us() - time;
         Lock lock(*this);
         if (serial == serial_ && !paused_ && !stalled_) clock_start_us_ = start;
     }
-    if (port >= 0) {
-        sceAudioOutOutput(port, nullptr);  // drain
-        sceAudioOutClose(port);
-    }
+    if (port >= 0) close_port();
 }
 
 // --- The caller's thread
@@ -392,7 +411,24 @@ void Engine::take(const Frame& frame) {
     }
 }
 
+// A new decoder instead of the end of the film: at once, after a second, and at last a
+// little further on.
+bool Engine::recover() {
+    if (position_us_ > recovered_at_us_ + kRecoveredUs) recoveries_ = 0;
+    if (recoveries_ >= kMaxRecoveries) return false;
+    int64_t to = position_us_;
+    if (recoveries_ == kMaxRecoveries - 1 && to + 2 * kRecoveredUs < static_cast<int64_t>(info_.duration_us)) to += kRecoveredUs;
+    decode_from_us_ = now_us() + int64_t{recoveries_} * 1000 * 1000;
+    ++recoveries_;
+    recovered_at_us_ = to;
+    bad_pictures_ = 0;
+    app::logf("engine: the decoder fails, new one (%d)", recoveries_);
+    seek(static_cast<uint64_t>(to) / 1000);
+    return true;
+}
+
 bool Engine::decode_some() {
+    if (now_us() < decode_from_us_) return true;
     const int64_t until = now_us() + kDecodeSliceUs;
     while (ready_.size() < kReady && !flushed_ && now_us() < until) {
         VideoPacket packet;
@@ -426,7 +462,7 @@ bool Engine::decode_some() {
                             : decoder_.flush(frame);
         if (rc < 0) {
             if (++bad_pictures_ > kMaxBadPictures || !have)
-                return fail(std::string("Videodec2: ") + decoder_.failed_step());
+                return recover() || fail(std::string("Videodec2: ") + decoder_.failed_step());
             continue;
         }
         if (frame.data) bad_pictures_ = 0;
@@ -469,7 +505,7 @@ void Engine::manage_stall(int64_t now) {
         const int64_t video_us = packets_.empty() ? 0 : packets_.back().time_us - packets_.front().time_us;
         const bool enough = end_ || full_ ||
                             (video_us >= kStartUs && (!has_sound_ || samples_us(sound_count_) >= kStartUs));
-        if (!enough || !(pictures || full_)) return;
+        if (!enough || !(pictures || full_) || now < decode_from_us_) return;
         stalled_ = false;
     } else if (!pictures && !end_ && !full_ && clock_start_us_ != 0 &&
                now - clock_start_us_ > position_us_ + 100 * 1000) {

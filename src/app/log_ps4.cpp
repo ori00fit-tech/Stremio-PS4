@@ -1,5 +1,6 @@
 #include <orbis/libkernel.h>
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 
@@ -13,6 +14,8 @@ namespace app {
 namespace {
 FILE* g_file = nullptr;
 std::string* g_path = nullptr;
+size_t g_size = 0;
+constexpr size_t kMost = 4 * 1024 * 1024;
 OrbisPthreadMutex g_mutex;  // musl never locks its files here
 }  // namespace
 
@@ -43,8 +46,15 @@ void logf(const char* format, ...) {
     sceKernelDebugOutText(0, "[stremio-ps4] %s\n", line);
     if (g_file) {
         scePthreadMutexLock(&g_mutex);
-        std::fprintf(g_file, "%8lu ms  %s\n", ms, line);
-        std::fflush(g_file);  // keep the last lines if the app crashes
+        // The beginning and the end of a long run matter: the rest is written over.
+        if (g_size > kMost) {
+            const std::string more = g_path->substr(g_path->find('/')) + ".more";
+            std::fclose(g_file);
+            g_file = std::fopen(more.c_str(), "w");
+            g_size = 0;
+        }
+        if (g_file) g_size += static_cast<size_t>(std::max(0, std::fprintf(g_file, "%8lu ms  %s\n", ms, line)));
+        if (g_file) std::fflush(g_file);  // keep the last lines if the app crashes
         scePthreadMutexUnlock(&g_mutex);
     }
 }

@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +33,7 @@
 #include "ui/arabic.h"
 #include "ui/canvas.h"
 #include "ui/image.h"
+#include "ui/image_loader.h"
 #include "ui/utf8.h"
 
 #define CHECK(condition)                                                        \
@@ -561,6 +563,52 @@ void test_images() {
 }
 
 // Answers at once, with content of every kind.
+void test_image_loader() {
+    // Every address fails twice; "gone" is not there, "broken" is no picture.
+    static std::atomic<int> asked{0}, gone{0};
+    class Web : public network::Web {
+    public:
+        network::Reply request(const std::string&, const std::string& url, const std::string&, size_t) override {
+            network::Reply r;
+            if (url == "gone") {
+                ++gone;
+                r.status = 404;
+            } else if (++asked > 2) {
+                r.status = 200;
+                r.body = std::string("\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\002\000\000\000\220\167\123\336\000"
+                                     "\000\000\014\111\104\101\124\170\234\143\370\317\300\000\000\003\001\001\000\311\376\222\357\000\000\000\000\111\105\116\104\256\102\140\202", 69);
+            }
+            return r;
+        }
+    };
+    ui::ImageLoader loader([] { return std::make_unique<Web>(); }, "", [](const std::string&) {});
+    loader.begin_frame();
+    loader.get("a", 2, 2);
+    loader.get("gone", 2, 2);
+    // The screen stands still: nobody asks again, and it still arrives.
+    const uint64_t start = platform::now_us();
+    bool arrived = false;
+    while (!(arrived = loader.begin_frame()) && platform::now_us() - start < 20000000) platform::sleep_us(2000);
+    CHECK(arrived && asked == 3 && gone == 1);
+    CHECK(platform::now_us() - start > 9000000);  // 2 and 8 seconds
+    const auto image = loader.get("a", 2, 2);
+    CHECK(image && image->width == 2);
+}
+
+void test_shade() {
+    std::vector<uint32_t> pixels(259 * 5), before(259 * 5);
+    for (size_t i = 0; i < pixels.size(); ++i) before[i] = pixels[i] = 0xFF000000u | static_cast<uint32_t>(i * 2654435761u >> 8);
+    ui::Canvas c(pixels.data(), 259, 5, 259);
+    c.shade(1, 0, 257, 5, 0x0F0D20, 205, 256);
+    for (int y = 0; y < 5; ++y)
+        for (int x = 0; x < 259; ++x) {
+            const uint32_t d = before[static_cast<size_t>(y * 259 + x)], k = static_cast<uint32_t>(205 + 51 * y / 4);
+            uint32_t want = 0xFF000000u;
+            for (const int s : {0, 8, 16}) want |= (((0x0F0D20u >> s & 255) * k + (d >> s & 255) * (256 - k)) >> 8) << s;
+            CHECK(pixels[static_cast<size_t>(y * 259 + x)] == (x == 0 || x == 258 ? d : want));
+        }
+}
+
 class FakeLibrary : public stremio::Library {
 public:
     FakeLibrary() : board_(std::make_shared<stremio::Catalogs>()), found_(board_), history_(board_), details_(std::make_shared<stremio::Details>()) {}
@@ -1190,6 +1238,8 @@ void test_screens(const char* preview_dir) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    test_image_loader();
+    test_shade();
     test_manifest();
     test_yuv();
     test_scaling();

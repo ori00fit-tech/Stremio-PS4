@@ -32,7 +32,7 @@ public:
     ~ImageLoader() override;
 
     std::shared_ptr<const Image> get(const std::string& url, int width, int height) override;
-    // Call before each drawing. True when pictures have arrived since the last one.
+    // Call all the time, before drawing if there is something to draw. True when pictures have arrived since the last one.
     bool begin_frame();
 
     struct Stats {
@@ -48,6 +48,8 @@ private:
         State state = State::Queued;
         std::shared_ptr<const Image> image;
         uint32_t asked = 0;  // frame of the last get()
+        uint32_t tries = 0;  // failed ones that may work later
+        uint64_t again_at_us = 0;  // 0: never
     };
     static constexpr int kWorkers = 3;
     static constexpr size_t kMaxBytes = 96u << 20;
@@ -66,8 +68,8 @@ private:
     std::map<Key, Entry> entries_;
     std::deque<Key> queue_;
     size_t bytes_ = 0;
-    uint32_t frame_ = 1;
-    bool arrived_ = false, stop_ = false;
+    uint32_t frame_ = 1, failed_ = 0;  // `failed_`: to be tried again
+    bool arrived_ = false, asked_ = false, stop_ = false;
     Stats stats_;
 };
 

@@ -60,6 +60,7 @@ private:
     bool fail(const std::string& what);
     bool start_playing();
     bool decode_some();
+    bool recover();
     void take(const Frame& frame);
     void manage_stall(int64_t now);
     void log_stall(int64_t now);
@@ -80,7 +81,8 @@ private:
     Stats stats_;
     Videodec2 decoder_;
     bool decoder_open_ = false, flushed_ = false, show_next_ = true;
-    int bad_pictures_ = 0;
+    int bad_pictures_ = 0, recoveries_ = 0;
+    int64_t recovered_at_us_ = 0, decode_from_us_ = 0;
     uint32_t logged_stalls_ = 0;
     int64_t stalled_at_us_ = 0;  // a stall that is in the log, 0: none
     uint64_t opened_at_ = 0, open_timeout_us_ = 0;

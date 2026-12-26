@@ -1,5 +1,6 @@
 #include "stremio/service.h"
 
+#include <algorithm>
 #include <ctime>
 
 #include "nlohmann/json.hpp"
@@ -13,6 +14,8 @@ constexpr size_t kMaxAnswer = 16 * 1024 * 1024;  // long series have several MB
 constexpr uint32_t kCachePlaces = 512;
 constexpr size_t kLongQueue = 8;
 constexpr int64_t kFreshSeconds = 3 * 60 * 60;  // what Cinemeta itself asks for
+// Older lists are shown at once and fetched for the next time.
+constexpr int64_t kShownSeconds = 3 * 24 * 60 * 60;
 
 void send(const Json& command) {
     const std::string text = command.dump(-1, ' ', false, Json::error_handler_t::replace);
@@ -43,7 +46,9 @@ struct Service::Callbacks {
                       size_t url_size, const char* body, size_t body_size) {
         Service& s = self(user);
         const platform::Lock lock(s.mutex_);
-        s.requests_.push_back({id, {method, method_size}, {url, url_size}, {body, body_size}});
+        Request r{id, {method, method_size}, {url, url_size}, {body, body_size}};
+        r.list = r.url.find("/catalog/") != std::string::npos;
+        s.requests_.push_back(std::move(r));
         s.arrived_.wake_one();
     }
 
@@ -124,6 +129,18 @@ void Service::start() {
 
 std::string Service::storage_path(const std::string& key) const { return options_.storage + "/" + key + ".json"; }
 
+// With mutex_ held. The lists of the home screen never take all workers: the page of a
+// film that is opened meanwhile would have to wait for them.
+bool Service::next(Request& request) {
+    auto at = std::find_if(requests_.begin(), requests_.end(), [](const Request& r) { return !r.list; });
+    if (at == requests_.end() && lists_ < kWorkers - 1) at = requests_.begin();
+    if (at == requests_.end()) return false;
+    request = std::move(*at);
+    requests_.erase(at);
+    lists_ += request.list;
+    return true;
+}
+
 void Service::work() {
     const auto web = options_.web();
     for (;;) {
@@ -131,14 +148,16 @@ void Service::work() {
         size_t waiting = 0;
         {
             const platform::Lock lock(mutex_);
-            while (!stop_ && requests_.empty()) arrived_.wait(mutex_);
+            while (!stop_ && !next(request)) arrived_.wait(mutex_);
             if (stop_) return;
-            request = std::move(requests_.front());
-            requests_.pop_front();
             waiting = requests_.size();
         }
         if (waiting >= kLongQueue) options_.log("web: " + std::to_string(waiting) + " requests are waiting");
         answer(*web, request);
+        if (!request.list) continue;
+        const platform::Lock lock(mutex_);
+        --lists_;
+        arrived_.wake_one();
     }
 }
 
@@ -155,7 +174,19 @@ void Service::answer(network::Web& web, const Request& request) {
     const bool have = keep && cache_.load(request.url, kept, kept_at);
     const char* source = "kept";
     network::Reply reply;
-    if (have && kept_at <= now && now - kept_at < kFreshSeconds) {
+    const int64_t age = now - kept_at;
+    bool good = have && age >= 0 && request.id != 0 && age < (request.list ? kShownSeconds : kFreshSeconds);
+    if (good) {
+        const platform::Lock lock(mutex_);
+        good = kept_at >= reload_at_;
+        if (good && age >= kFreshSeconds) {
+            Request later = request;
+            later.id = 0;  // nobody waits for it
+            requests_.push_back(std::move(later));
+            arrived_.wake_one();
+        }
+    }
+    if (good) {
         reply.status = 200;
         reply.body = std::move(kept);
     } else {
@@ -183,7 +214,7 @@ void Service::answer(network::Web& web, const Request& request) {
     if (!secret || request.method != "GET" || reply.status != 200) options_.log("web: " + where + " -> " + std::to_string(reply.status) + " " + source + ", " +
                  std::to_string(reply.body.size() / 1024) + " KB, " +
                  std::to_string((platform::now_us() - start) / 1000) + " ms" + (reply.status ? "" : ", " + reply.error));
-    core_fetch_done(request.id, static_cast<uint32_t>(reply.status), body.data(), body.size());
+    if (request.id != 0) core_fetch_done(request.id, static_cast<uint32_t>(reply.status), body.data(), body.size());
 }
 
 void Service::load_board() { send({{"command", "board"}}); }
@@ -195,7 +226,13 @@ void Service::open_details(const std::string& type, const std::string& id, const
     send(command);
 }
 void Service::close_details() { send({{"command", "close_details"}}); }
-void Service::retry() { send({{"command", "retry"}}); }
+void Service::retry() {
+    {
+        const platform::Lock lock(mutex_);
+        reload_at_ = static_cast<int64_t>(std::time(nullptr));
+    }
+    send({{"command", "retry"}});
+}
 void Service::play_started(const std::string& url) { send({{"command", "play_started"}, {"url", url}}); }
 void Service::play_at(uint64_t ms, uint64_t length_ms, bool jumped) {
     send({{"command", "play_at"}, {"time", ms}, {"duration", length_ms}, {"jumped", jumped}});

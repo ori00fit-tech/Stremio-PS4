@@ -1,12 +1,14 @@
 #include "ui/image_loader.h"
 
+#include <algorithm>
 #include <ctime>
 
 namespace ui {
 namespace {
 constexpr uint32_t kCachePlaces = 2048;  // about 100 MB of posters
 constexpr size_t kMaxFile = 8 * 1024 * 1024;
-constexpr uint32_t kForgetFailed = 600;  // frames until a failed picture is tried again
+constexpr uint32_t kForgetFailed = 600;  // drawings without it
+constexpr uint64_t kFirstRetryUs = 2000 * 1000, kLongestRetryUs = 60 * 1000 * 1000;
 }  // namespace
 
 ImageLoader::ImageLoader(network::WebFactory web, const std::string& cache,
@@ -30,6 +32,7 @@ std::shared_ptr<const Image> ImageLoader::get(const std::string& url, int width,
     const Key key(url, width, height);
     const auto [at, fresh] = entries_.try_emplace(key);
     at->second.asked = frame_;
+    asked_ = true;
     if (fresh) {
         queue_.push_back(key);
         wanted_.wake_one();
@@ -39,8 +42,23 @@ std::shared_ptr<const Image> ImageLoader::get(const std::string& url, int width,
 
 bool ImageLoader::begin_frame() {
     const platform::Lock lock(mutex_);
-    ++frame_;
-    tidy();
+    // Only drawings count: nothing has gone off a screen that stands still.
+    if (asked_) {
+        asked_ = false;
+        ++frame_;
+        tidy();
+    }
+    // What failed because of the network and is still wanted.
+    if (failed_ > 0) {
+        const uint64_t now = platform::now_us();
+        for (auto& [key, entry] : entries_)
+            if (entry.state == State::Failed && entry.again_at_us != 0 && now >= entry.again_at_us && frame_ - entry.asked <= 1) {
+                entry.state = State::Queued;
+                --failed_;
+                queue_.push_back(key);
+                wanted_.wake_one();
+            }
+    }
     const bool arrived = arrived_;
     arrived_ = false;
     return arrived;
@@ -54,8 +72,10 @@ ImageLoader::Stats ImageLoader::stats() const {
 // Drops what has not been on screen for longest.
 void ImageLoader::tidy() {
     for (auto at = entries_.begin(); at != entries_.end();) {
-        if (at->second.state == State::Failed && frame_ - at->second.asked > kForgetFailed) at = entries_.erase(at);
-        else ++at;
+        if (at->second.state == State::Failed && frame_ - at->second.asked > kForgetFailed) {
+            if (at->second.again_at_us != 0) --failed_;
+            at = entries_.erase(at);
+        } else ++at;
     }
     while (bytes_ > kMaxBytes) {
         auto oldest = entries_.end();
@@ -99,11 +119,13 @@ void ImageLoader::work() {
         const std::string shown = secret ? network::server_of(url) : url;
         std::string file;
         int64_t stored_at = 0;
+        bool may_work_later = false;
         const bool kept = !secret && cache_.load(url, file, stored_at);
         if (!kept) {
             network::Reply reply = web->get(url, kMaxFile);
             if (reply.status == 200) file = std::move(reply.body);
-            else log_("image: " + shown + ": " + (reply.status ? "HTTP " + std::to_string(reply.status) : reply.error));
+            may_work_later = reply.status == 0 || reply.status == 429 || reply.status >= 500;
+            if (reply.status != 200) log_("image: " + shown + ": " + (reply.status ? "HTTP " + std::to_string(reply.status) : reply.error));
         }
         const uint64_t start = platform::now_us();
         auto image = std::make_shared<Image>();
@@ -121,8 +143,14 @@ void ImageLoader::work() {
             stats_.decode_us += took;
         }
         ++(ok ? stats_.loaded : stats_.failed);
+        entry.again_at_us = 0;
+        if (!ok && may_work_later) {
+            entry.again_at_us = platform::now_us() + std::min(kFirstRetryUs << std::min(2 * entry.tries, 10u), kLongestRetryUs);
+            ++entry.tries;
+            ++failed_;
+        }
         if (kept) ++stats_.kept;
-        arrived_ = true;
+        if (ok) arrived_ = true;
     }
 }
 

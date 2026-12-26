@@ -1,5 +1,7 @@
 #include "ui/canvas.h"
 
+#include <emmintrin.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -22,6 +24,27 @@ uint32_t blend(uint32_t dst, uint32_t src, uint32_t alpha) {
         return ((v + 127) / 255) << shift;
     };
     return 0xFF000000u | mix(16) | mix(8) | mix(0);
+}
+
+// One strength for all of them. Whole pages are dimmed this way with every drawing.
+void shade_row(uint32_t* out, int count, uint32_t color, uint32_t k) {
+    const __m128i zero = _mm_setzero_si128(), solid = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+    const __m128i keep = _mm_set1_epi16(static_cast<short>(256 - k));
+    const __m128i add = _mm_mullo_epi16(_mm_unpacklo_epi8(_mm_set1_epi32(static_cast<int>(color)), zero),
+                                        _mm_set1_epi16(static_cast<short>(k)));
+    const auto mix = [&](__m128i pixels) {  // two of them, 16 bits a channel: at most 255 * 256
+        return _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(pixels, keep), add), 8);
+    };
+    int x = 0;
+    for (; x + 4 <= count; x += 4) {
+        auto* at = reinterpret_cast<__m128i*>(out + x);
+        const __m128i p = _mm_loadu_si128(at);
+        _mm_storeu_si128(at, _mm_or_si128(_mm_packus_epi16(mix(_mm_unpacklo_epi8(p, zero)), mix(_mm_unpackhi_epi8(p, zero))), solid));
+    }
+    for (; x < count; ++x) {
+        const __m128i p = _mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int>(out[x])), zero);
+        out[x] = 0xFF000000u | static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_packus_epi16(mix(p), zero)));
+    }
 }
 
 }  // namespace
@@ -94,11 +117,15 @@ void Canvas::shade(int x, int y, int w, int h, Color color, int alpha, int end, 
     const int y0 = std::max(y, top_), y1 = std::min(y + h, bottom_);
     const int length = std::max(1, (sideways ? w : h) - 1);
     const auto at = [&](int i) { return static_cast<uint32_t>(alpha + (end - alpha) * i / length); };
+    if (x0 >= x1) return;
     for (int yy = y0; yy < y1; ++yy) {
         uint32_t* out = row(yy);
-        const uint32_t a = at(yy - y);
+        if (!sideways || alpha == end) {
+            shade_row(out + x0, x1 - x0, color, sideways ? static_cast<uint32_t>(alpha) : at(yy - y));
+            continue;
+        }
         for (int xx = x0; xx < x1; ++xx) {
-            const uint32_t k = sideways ? at(xx - x) : a, inv = 256 - k;
+            const uint32_t k = at(xx - x), inv = 256 - k;
             const uint32_t d = out[xx];
             // Two channels at once; 256 steps are exact enough here.
             const uint32_t rb = ((color & 0xFF00FF) * k + (d & 0xFF00FF) * inv) >> 8 & 0xFF00FF;

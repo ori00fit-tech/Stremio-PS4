@@ -24,6 +24,7 @@ int open_old(const char* path) { return sceKernelOpen(path, 0, 0); }
 int64_t get(int file, char* to, size_t size) { return static_cast<int32_t>(sceKernelRead(file, to, size)); }
 int64_t put(int file, const char* from, size_t size) { return static_cast<int32_t>(sceKernelWrite(file, from, size)); }
 void shut(int file) { sceKernelClose(file); }
+void settle(int file) { sceKernelFsync(file); }
 bool rename_file(const char* from, const char* to) { return sceKernelRename(from, to) >= 0; }
 #else
 int open_new(const char* path, int mode) { return ::open(path, O_WRONLY | O_CREAT | O_TRUNC, mode); }
@@ -31,6 +32,7 @@ int open_old(const char* path) { return ::open(path, O_RDONLY); }
 int64_t get(int file, char* to, size_t size) { return ::read(file, to, size); }
 int64_t put(int file, const char* from, size_t size) { return ::write(file, from, size); }
 void shut(int file) { ::close(file); }
+void settle(int file) { ::fsync(file); }
 bool rename_file(const char* from, const char* to) { return std::rename(from, to) == 0; }
 #endif
 
@@ -48,7 +50,7 @@ bool read_file(const std::string& path, std::string& out) {
     return n == 0;
 }
 
-bool write_file(const std::string& path, const std::string& data, bool secret) {
+bool write_file(const std::string& path, const std::string& data, bool secret, bool lasting) {
     const int file = open_new(path.c_str(), secret ? 0600 : 0666);
     if (file < 0) return false;
     size_t done = 0;
@@ -57,6 +59,7 @@ bool write_file(const std::string& path, const std::string& data, bool secret) {
         if (n <= 0) break;
         done += static_cast<size_t>(n);
     }
+    if (lasting) settle(file);
     shut(file);
     return done == data.size();
 }
@@ -64,7 +67,8 @@ bool write_file(const std::string& path, const std::string& data, bool secret) {
 bool replace_file(const std::string& path, const std::string& data, bool secret) {
     const std::string fresh = path + ".new";
     if (secret) remove_file(fresh);  // an old one would keep its rights
-    return write_file(fresh, data, secret) && rename_file(fresh.c_str(), path.c_str());
+    // On the disk before it takes the place of the old one: the power may fail.
+    return write_file(fresh, data, secret, true) && rename_file(fresh.c_str(), path.c_str());
 }
 
 void remove_file(const std::string& path) {

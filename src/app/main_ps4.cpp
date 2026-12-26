@@ -21,6 +21,10 @@
 #include "ui/display_ps4.h"
 #include "ui/image_loader.h"
 
+// The SDK declares the last two as numbers.
+extern "C" int32_t available_direct_memory(off_t from, off_t to, size_t align, off_t* place, size_t* size)
+    __asm__("sceKernelAvailableDirectMemorySize");
+
 namespace {
 
 using app::Button;
@@ -96,6 +100,11 @@ void App::act(const app::Shell::Action& action) {
               draws_, static_cast<double>(draw_us_) / 1000 / static_cast<double>(std::max<uint64_t>(1, draws_)),
               static_cast<double>(slowest_us_) / 1000, s.loaded, s.kept, s.failed,
               s.loaded ? static_cast<double>(s.decode_us) / 1000 / s.loaded : 0.0);
+    size_t flexible = 0, direct = 0;
+    off_t place = 0;
+    sceKernelAvailableFlexibleMemorySize(&flexible);
+    available_direct_memory(0, sceKernelGetDirectMemorySize(), 0, &place, &direct);
+    app::logf("memory: %lu MB for the application and %lu MB for the video are free", flexible >> 20, direct >> 20);
     switch (action.kind) {
         case Kind::None: break;
         case Kind::AskSearch: {

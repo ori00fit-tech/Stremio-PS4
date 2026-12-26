@@ -67,11 +67,13 @@ private:
     struct Request {
         uint64_t id = 0;
         std::string method, url, body;
+        bool list = false;  // one of many, the others go first
     };
     struct Callbacks;
     static constexpr int kWorkers = 4;
 
     void work();
+    bool next(Request& request);
     void answer(network::Web& web, const Request& request);
     std::string storage_path(const std::string& key) const;
 
@@ -82,6 +84,8 @@ private:
     mutable platform::Mutex mutex_{"stremio"};  // guards everything below
     platform::Condition arrived_{"stremio"};
     std::deque<Request> requests_;
+    int lists_ = 0;  // being fetched
+    int64_t reload_at_ = 0;  // what was kept before is not good enough
     bool stop_ = false;
     std::shared_ptr<const Catalogs> board_, search_, history_, library_;
     std::shared_ptr<const Details> details_;
