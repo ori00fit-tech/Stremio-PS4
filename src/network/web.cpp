@@ -35,6 +35,11 @@ uint32_t retry_after(const std::string& headers) {
     return seconds;
 }
 
+bool is_private(const std::string& url) {
+    const std::string server = server_of(url);
+    return server == "https://link.stremio.com" || server == "https://api.strem.io";
+}
+
 std::string server_of(const std::string& url) {
     const size_t scheme = url.find("://");
     if (scheme == std::string::npos) return "";

@@ -7,15 +7,21 @@ use stremio_core::models::catalogs_with_extra::CatalogsWithExtra;
 use stremio_core::models::common::{Loadable, ResourceError};
 use stremio_core::models::continue_watching_preview::ContinueWatchingPreview;
 use stremio_core::models::ctx::Ctx;
+use stremio_core::models::link::Link;
 use stremio_core::models::meta_details::MetaDetails;
 use stremio_core::models::player::Player;
 use stremio_core::runtime::EnvError;
 use stremio_core::types::addon::Descriptor;
+use stremio_core::types::api::LinkAuthKey;
 use stremio_core::types::library::LibraryItem;
 use stremio_core::types::resource::{MetaItem, MetaItemPreview, Stream, StreamSource};
 use url::Url;
 
+use crate::AccountState;
+
 const ITEMS_PER_ROW: usize = 60;
+/// Of the library, by type.
+const SAVED_PER_ROW: usize = 300;
 /// Films left earlier than this start again.
 const WORTH_RESUMING_MS: u64 = 10_000;
 /// Stremio's server on the same machine: there is none.
@@ -61,6 +67,8 @@ struct Item<'a> {
     note: String,
     /// The episode to go on with.
     video: Option<&'a str>,
+    /// The user put it into the library.
+    saved: bool,
 }
 
 #[derive(Serialize, Default)]
@@ -86,6 +94,8 @@ pub struct Details<'a> {
     streams: Vec<StreamView<'a>>,
     /// Where `video` was left, 0: nowhere.
     resume_ms: u64,
+    /// In the library.
+    saved: bool,
 }
 
 #[derive(Serialize)]
@@ -161,6 +171,8 @@ pub struct Addons<'a> {
     installed: Vec<AddonView<'a>>,
     /// One of those of a new console was removed.
     standard_missing: bool,
+    /// The list of the account is not known: it must not be replaced.
+    locked: bool,
 }
 
 #[derive(Serialize)]
@@ -205,7 +217,7 @@ impl<'a> AddonView<'a> {
 
 pub fn addons(ctx: &Ctx, standard_missing: bool) -> Addons<'_> {
     let ours = ctx.profile.addons.iter().filter(|a| a.transport_url.host_str() != Some(LOCAL_SERVER));
-    Addons { installed: ours.map(AddonView::new).collect(), standard_missing }
+    Addons { installed: ours.map(AddonView::new).collect(), standard_missing, locked: ctx.profile.addons_locked }
 }
 
 pub fn addon_page<'a>(model: &'a AddonDetails, refused: Option<&str>) -> AddonPage<'a> {
@@ -261,6 +273,7 @@ impl<'a> Item<'a> {
             progress: item.progress().min(100.0) as u32,
             note,
             video: item.state.video_id.as_deref().filter(|v| *v != item.id),
+            saved: is_saved(item),
             ..Default::default()
         }
     }
@@ -306,14 +319,31 @@ pub fn history(ctx: &Ctx) -> Catalogs<'_> {
         .filter_map(|item| item.state.last_watched.map(|at| (at, item)))
         .collect();
     seen.sort_by(|a, b| b.0.cmp(&a.0));
+    let items = seen.into_iter().map(|(at, item)| (item, at.format("%-d %b %Y").to_string()));
+    Catalogs { query: None, rows: by_type("Watched", items, ITEMS_PER_ROW) }
+}
+
+fn is_saved(item: &LibraryItem) -> bool {
+    !item.removed && !item.temp && item.r#type != "other"
+}
+
+/// What the user put there, the last added or played first.
+pub fn library(ctx: &Ctx) -> Catalogs<'_> {
+    let mut saved: Vec<_> = ctx.library.items.values().filter(|item| is_saved(item)).collect();
+    saved.sort_by_key(|item| (std::cmp::Reverse(item.state.last_watched.max(item.ctime)), &item.id));
+    let items = saved.into_iter().map(|item| (item, String::new()));
+    Catalogs { query: None, rows: by_type("Library", items, SAVED_PER_ROW) }
+}
+
+fn by_type<'a>(title: &str, items: impl Iterator<Item = (&'a LibraryItem, String)>, most: usize) -> Vec<Row<'a>> {
     let mut rows: Vec<Row> = vec![];
-    for (at, item) in seen {
+    for (item, note) in items {
         let row = match rows.iter().position(|r| r.r#type == item.r#type) {
             Some(row) => row,
             None => {
                 rows.push(Row {
                     index: rows.len(),
-                    title: "Watched".to_owned(),
+                    title: title.to_owned(),
                     r#type: &item.r#type,
                     addon: "",
                     progress: Progress::Ready,
@@ -323,11 +353,55 @@ pub fn history(ctx: &Ctx) -> Catalogs<'_> {
                 rows.len() - 1
             }
         };
-        if rows[row].items.len() < ITEMS_PER_ROW {
-            rows[row].items.push(Item::kept(item, at.format("%-d %b %Y").to_string()));
+        if rows[row].items.len() < most {
+            rows[row].items.push(Item::kept(item, note));
         }
     }
-    Catalogs { query: None, rows }
+    rows
+}
+
+#[derive(Serialize)]
+pub struct Account<'a> {
+    /// Only enough of the address to know which one it is: people send photos of the screen.
+    user: Option<String>,
+    saved: usize,
+    /// To confirm at `address`; `picture` is that as a QR code.
+    code: Option<&'a str>,
+    address: Option<&'a str>,
+    picture: Option<&'a str>,
+    /// Waiting for an answer about the code.
+    asking: bool,
+    signing_in: bool,
+    syncing: bool,
+    error: Option<String>,
+}
+
+fn masked(email: &str) -> String {
+    let (name, server) = email.split_once('@').unwrap_or((email, ""));
+    let start: String = name.chars().take(2).collect();
+    if server.is_empty() { format!("{start}***") } else { format!("{start}***@{server}") }
+}
+
+pub fn account<'a>(ctx: &'a Ctx, link: &'a Link<LinkAuthKey>, state: &AccountState) -> Account<'a> {
+    let code = match &link.code {
+        Some(Loadable::Ready(code)) => Some(code),
+        _ => None,
+    };
+    let failed = match &link.code {
+        Some(Loadable::Err(error)) => Some(error.to_string()),
+        _ => None,
+    };
+    Account {
+        user: ctx.profile.auth.as_ref().map(|a| masked(&a.user.email)),
+        saved: ctx.library.items.values().filter(|item| is_saved(item)).count(),
+        code: code.map(|c| c.code.as_str()),
+        address: code.map(|c| c.link.trim_start_matches("https://").trim_end_matches(&c.code).trim_end_matches('/')),
+        picture: code.map(|c| c.qrcode.as_str()),
+        asking: matches!(link.code, Some(Loadable::Loading)) || matches!(link.data, Some(Loadable::Loading)),
+        signing_in: state.signing_in,
+        syncing: state.syncing,
+        error: failed.or_else(|| state.error.clone()),
+    }
 }
 
 pub fn catalogs<'a>(model: &'a CatalogsWithExtra, ctx: &'a Ctx) -> Catalogs<'a> {
@@ -437,6 +511,7 @@ pub fn details<'a>(model: &'a MetaDetails, ctx: &'a Ctx) -> Details<'a> {
         }
     }
 
+    view.saved = ctx.library.items.get(view.id).is_some_and(is_saved);
     let state = ctx.library.items.get(view.id).filter(|item| !item.removed || item.temp).map(|item| &item.state);
     if let Some(state) = state.filter(|s| s.video_id.as_deref() == view.video && s.time_offset >= WORTH_RESUMING_MS) {
         view.resume_ms = state.time_offset;

@@ -27,6 +27,13 @@ std::string brief(const std::string& url) {
     for (int part = 0; part < 3 && at != std::string::npos && at > 0; ++part) at = path.rfind('/', at - 1);
     return at == std::string::npos || at == 0 ? server + path : server + "/..." + path.substr(at);
 }
+
+// Can be sent twice without harm. Stremio's servers are also asked for things with POST.
+bool only_reads(const std::string& method, const std::string& url) {
+    if (method == "GET") return true;
+    const std::string name = url.substr(url.rfind('/') + 1);
+    return name == "addonCollectionGet" || name == "datastoreGet" || name == "datastoreMeta";
+}
 }  // namespace
 
 struct Service::Callbacks {
@@ -48,7 +55,7 @@ struct Service::Callbacks {
 
     static bool store(void* user, const char* key, size_t key_size, const char* data, size_t size) {
         const std::string path = self(user).storage_path({key, key_size});
-        if (data) return platform::replace_file(path, {data, size});
+        if (data) return platform::replace_file(path, {data, size}, true);  // the profile has the key of the account
         platform::remove_file(path);
         return true;
     }
@@ -71,6 +78,8 @@ struct Service::Callbacks {
         if (name == "history") replace(s, s.history_, text);
         if (name == "subtitles") replace(s, s.subtitles_, text);
         if (name == "addons") replace(s, s.addons_, text);
+        if (name == "library") replace(s, s.library_, text);
+        if (name == "account") replace(s, s.account_, text);
         if (name == "addon") replace(s, s.addon_page_, text);
         if (name == "details") replace(s, s.details_, text);
     }
@@ -84,10 +93,12 @@ Service::Service(Options options)
       board_(std::make_shared<Catalogs>()),
       search_(std::make_shared<Catalogs>()),
       history_(std::make_shared<Catalogs>()),
+      library_(std::make_shared<Catalogs>()),
       details_(std::make_shared<Details>()),
       subtitles_(std::make_shared<AddonSubtitles>()),
       addons_(std::make_shared<Addons>()),
-      addon_page_(std::make_shared<AddonPage>()) {}
+      addon_page_(std::make_shared<AddonPage>()),
+      account_(std::make_shared<Account>()) {}
 
 Service::~Service() {
     core_stop();
@@ -136,7 +147,8 @@ void Service::work() {
 void Service::answer(network::Web& web, const Request& request) {
     const uint64_t start = platform::now_us();
     const std::string where = brief(request.url);
-    const bool keep = request.method == "GET" && request.url.find("/stream/") == std::string::npos;
+    const bool secret = network::is_private(request.url);
+    const bool keep = request.method == "GET" && !secret && request.url.find("/stream/") == std::string::npos;
     const auto now = static_cast<int64_t>(std::time(nullptr));
     std::string kept;
     int64_t kept_at = 0;
@@ -152,7 +164,7 @@ void Service::answer(network::Web& web, const Request& request) {
         if (request.url.compare(0, 17, "http://127.0.0.1:") == 0) reply.error = "no local server";
         else reply = web.request(request.method, request.url, request.body, kMaxAnswer);
         // Busy servers and lost connections often work a moment later.
-        if (request.method == "GET" && reply.error != "no local server" &&
+        if (only_reads(request.method, request.url) && reply.error != "no local server" &&
             (reply.status == 0 || reply.status == 429 || reply.status >= 500)) {
             platform::sleep_us(1500 * 1000);
             reply = web.request(request.method, request.url, request.body, kMaxAnswer);
@@ -167,7 +179,8 @@ void Service::answer(network::Web& web, const Request& request) {
         }
     }
     const std::string& body = reply.status ? reply.body : reply.error;
-    options_.log("web: " + where + " -> " + std::to_string(reply.status) + " " + source + ", " +
+    // Whether a code was confirmed is asked every few seconds.
+    if (!secret || request.method != "GET" || reply.status != 200) options_.log("web: " + where + " -> " + std::to_string(reply.status) + " " + source + ", " +
                  std::to_string(reply.body.size() / 1024) + " KB, " +
                  std::to_string((platform::now_us() - start) / 1000) + " ms" + (reply.status ? "" : ", " + reply.error));
     core_fetch_done(request.id, static_cast<uint32_t>(reply.status), body.data(), body.size());
@@ -194,6 +207,12 @@ void Service::check_addon(const std::string& address) { send({{"command", "check
 void Service::close_addon() { send({{"command", "close_addon"}}); }
 void Service::install_addon() { send({{"command", "install_addon"}}); }
 void Service::remove_addon(const std::string& url) { send({{"command", "remove_addon"}, {"url", url}}); }
+void Service::save(bool saved) { send({{"command", "save"}, {"saved", saved}}); }
+void Service::sign_in() { send({{"command", "sign_in"}}); }
+void Service::check_sign_in() { send({{"command", "check_sign_in"}}); }
+void Service::cancel_sign_in() { send({{"command", "cancel_sign_in"}}); }
+void Service::sign_out() { send({{"command", "sign_out"}}); }
+void Service::sync() { send({{"command", "sync"}}); }
 void Service::restore_addons() { send({{"command", "standard_addons"}}); }
 
 std::shared_ptr<const Catalogs> Service::board() const {
@@ -223,6 +242,14 @@ std::shared_ptr<const Addons> Service::addons() const {
 std::shared_ptr<const AddonPage> Service::addon_page() const {
     const platform::Lock lock(mutex_);
     return addon_page_;
+}
+std::shared_ptr<const Catalogs> Service::library() const {
+    const platform::Lock lock(mutex_);
+    return library_;
+}
+std::shared_ptr<const Account> Service::account() const {
+    const platform::Lock lock(mutex_);
+    return account_;
 }
 uint32_t Service::version() const {
     const platform::Lock lock(mutex_);

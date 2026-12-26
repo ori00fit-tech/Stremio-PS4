@@ -45,7 +45,7 @@ public:
     void draw(ui::Canvas& canvas);
 
 private:
-    enum class Screen { Home, Search, History, Title, Addons, Addon, Settings };
+    enum class Screen { Home, Search, History, Library, Title, Addons, Addon, Account, Settings };
     // A list of rows with posters: where the focus is and what is in view.
     struct Rows {
         std::shared_ptr<const stremio::Catalogs> content;
@@ -68,13 +68,20 @@ private:
     void press_title(Button button);
     void play(bool from_start);
     void name_episode();
-    Rows& rows() { return screen_ == Screen::Search ? search_ : screen_ == Screen::History ? history_ : home_; }
+    Rows& rows() {
+        return screen_ == Screen::Search ? search_ : screen_ == Screen::History ? history_ : screen_ == Screen::Library ? saved_ : home_;
+    }
+    bool shows_rows() const;
+    // For what cannot be undone: true when the last button asked the same. Else says so.
+    bool sure(const std::string& what, const std::string& message);
     bool focus_unfinished() const;  // on a title of the row "Continue watching"
     uint64_t resume_ms() const;     // of what the title page would play
     void press_menu(Button button);
     void press_addons(Button button);
     void press_settings(Button button);
-    void leave_title();  // for another screen
+    void press_account(Button button);
+    void follow_sign_in(uint64_t now_us);
+    void leave_screen();  // for one from the menu
     int addon_lines() const;  // of the screen, with the actions around the add-ons
     // What add-ons there are decides which rows the home screen has.
     void notice_new_rows();
@@ -90,6 +97,7 @@ private:
     void draw_menu(ui::Canvas& c);
     void draw_addons(ui::Canvas& c);
     void draw_addon(ui::Canvas& c);
+    void draw_account(ui::Canvas& c);
     void draw_settings(ui::Canvas& c);
     void draw_heading(ui::Canvas& c, const std::string& title, const std::string& more);
     // A line of a list, `n`-th from the top. Returns the y of its first baseline.
@@ -108,7 +116,7 @@ private:
     const std::string version_;
 
     Screen screen_ = Screen::Home, came_from_ = Screen::Home;
-    Rows home_, search_, history_;
+    Rows home_, search_, history_, saved_;
     std::string query_;
     bool searching_ = false;
     uint32_t version_seen_ = 0;
@@ -127,8 +135,13 @@ private:
     std::shared_ptr<const stremio::Addons> addons_;
     std::shared_ptr<const stremio::AddonPage> addon_;
     int addon_at_ = 0, setting_at_ = 0;
-    std::string removing_;    // Square was pressed once on this add-on
     bool installing_ = false;
+    std::string sure_, sure_before_;  // what the last buttons asked to confirm
+
+    std::shared_ptr<const stremio::Account> account_;
+    bool version_known_ = false;  // account_ is not the one of the start
+    std::string code_;  // on the screen
+    uint64_t code_since_us_ = 0, checked_at_us_ = 0;
 
     bool menu_ = false;
     int menu_at_ = 0;

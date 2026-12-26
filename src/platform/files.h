@@ -7,10 +7,11 @@ namespace platform {
 
 // False when it does not exist or cannot be read.
 bool read_file(const std::string& path, std::string& out);
-bool write_file(const std::string& path, const std::string& data);
+// `secret`: only for the user the application runs as.
+bool write_file(const std::string& path, const std::string& data, bool secret = false);
 // Replaces the file only once the new one is complete: the console may be switched
 // off at any time.
-bool replace_file(const std::string& path, const std::string& data);
+bool replace_file(const std::string& path, const std::string& data, bool secret = false);
 void remove_file(const std::string& path);
 // Also true when it was there already.
 bool make_folder(const std::string& path);

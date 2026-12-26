@@ -658,6 +658,35 @@ public:
         shift_rows();
     }
     void restore_addons() override { addons_ = first_addons(); shift_rows(); }
+    void save(bool saved) override {
+        auto d = std::make_shared<stremio::Details>(*details_);
+        d->saved = saved;
+        details_ = d;
+        ++version_;
+    }
+    std::shared_ptr<const stremio::Catalogs> library() const override { return history_; }
+    std::shared_ptr<const stremio::Account> account() const override { return account_; }
+    void sign_in() override { set_account({"", 0, "AB" + std::to_string(++codes), "link.example", "https://a/", false, false, false, ""}); }
+    void check_sign_in() override {
+        if (++checks >= confirmed_after) set_account({"me***@example.com", 3, "", "", "", false, false, false, ""});
+    }
+    void cancel_sign_in() override {
+        ++cancelled;
+        if (account_->user.empty()) set_account({});
+    }
+    void sign_out() override { set_account({}); }
+    void sync() override { set_account({"me***@example.com", 3, "", "", "", false, false, true, "failed\nbefore"}); }
+    void set_account(stremio::Account a) {
+        account_ = std::make_shared<stremio::Account>(std::move(a));
+        ++version_;
+    }
+    void lock_addons() {
+        auto a = std::make_shared<stremio::Addons>(*addons_);
+        a->locked = true;
+        addons_ = a;
+        ++version_;
+    }
+    int codes = 0, checks = 0, cancelled = 0, confirmed_after = 3;
     uint32_t version() const override { return version_; }
 
     std::vector<std::pair<int, int>> asked;
@@ -705,6 +734,7 @@ private:
 
     std::shared_ptr<const stremio::Catalogs> board_, found_, history_;
     std::shared_ptr<const stremio::Addons> addons_ = first_addons();
+    std::shared_ptr<const stremio::Account> account_ = std::make_shared<stremio::Account>();
     std::shared_ptr<const stremio::AddonPage> page_ = std::make_shared<stremio::AddonPage>();
     std::shared_ptr<const stremio::Details> details_;
     uint32_t version_ = 1;
@@ -805,6 +835,11 @@ void test_subtitle_menu(const ui::Font& font) {
     CHECK(addons.standard_missing && addons.installed.size() == 1 && addons.installed[0].offers.size() == 1 && addons.installed[0].is_protected);
     CHECK(stremio::parse(R"({"loading":false,"error":"e","addon":null})", page) && !page.found && page.error == "e");
     CHECK(stremio::parse(R"({"installed":true,"addon":{"name":"n","torrents":true}})", page) && page.found && page.installed && page.addon.torrents);
+    stremio::Account account;
+    CHECK(stremio::parse(R"({"user":null,"saved":2,"code":"AB","address":"x","picture":"https://p","asking":true,"signing_in":false,"syncing":true,"error":null})", account));
+    CHECK(account.user.empty() && account.saved == 2 && account.code == "AB" && account.picture == "https://p" && account.asking && account.syncing);
+    CHECK(network::is_private("https://link.stremio.com/api/v2/read?code=AB") && network::is_private("https://api.strem.io/api/x"));
+    CHECK(!network::is_private("https://v3-cinemeta.strem.io/x") && !network::is_private("https://link.stremio.com.x/"));
     CHECK(got.url == "u" && got.loading && got.files.size() == 2 && got.files[0].addon == "A" && got.files[0].label.empty());
     CHECK(app::language_name("pt-BR") == "Portuguese" && app::language_name("x-y") == "x-y" && app::language_name("zht") != "zht");
 }
@@ -919,7 +954,7 @@ void test_shell(const ui::Font& font) {
         shell.press(Button::Square);  // an ordinary row
         CHECK(shell.take_action().kind == Kind::None);
         // The history, from the menu.
-        for (const Button b : {Button::Options, Button::Cross}) shell.press(b);
+        for (const Button b : {Button::Options, Button::Down, Button::Cross}) shell.press(b);
         settle(shell);
         shell.draw(c);
         for (const Button b : {Button::Square, Button::Square, Button::Square}) {
@@ -943,7 +978,7 @@ void test_shell(const ui::Font& font) {
             settle(shell);
             shell.draw(c);
         };
-        press({Button::Options, Button::Down, Button::Cross, Button::Cross});
+        press({Button::Options, Button::Down, Button::Down, Button::Cross, Button::Cross});
         CHECK(shell.take_action().kind == Kind::AskAddress);
         press({Button::Down, Button::Cross});
         CHECK(shell.take_action().kind == Kind::ReadAddress);
@@ -974,12 +1009,81 @@ void test_shell(const ui::Font& font) {
         CHECK(!library.asked.empty());
         CHECK(library.board()->rows[0].progress != stremio::Progress::Waiting);
 
-        press({Button::Options, Button::Down, Button::Down, Button::Cross, Button::Right, Button::Down, Button::Left, Button::Down, Button::Left});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Right, Button::Down, Button::Left, Button::Down, Button::Left});
         CHECK(!settings.now.subtitles.empty() && settings.now.subtitle_size == 85 && settings.now.sound > settings.now.subtitles);
         CHECK(app::load_settings("shell-settings.json").sound == settings.now.sound);
         press({Button::Right, Button::Up, Button::Up, Button::Left});
         CHECK(settings.now.sound.empty() && settings.now.subtitles.empty());
         platform::remove_file("shell-settings.json");
+    }
+    {
+        // The library, and the account.
+        FakeLibrary library;
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        const auto press = [&](std::initializer_list<Button> buttons) {
+            for (const Button b : buttons) shell.press(b);
+            settle(shell);
+            shell.draw(c);
+        };
+        const auto pass = [&](int seconds) {
+            for (int i = 0; i < seconds; ++i) shell.update(now += 1000000);
+            shell.draw(c);
+        };
+        press({Button::Cross});
+        press({Button::Triangle});
+        CHECK(library.details()->saved);
+        press({Button::Triangle, Button::Down, Button::Triangle});  // not twice in a row
+        CHECK(library.details()->saved);
+        press({Button::Triangle});
+        CHECK(!library.details()->saved);
+        stremio::Item kept{"k1", "movie", "Kept", "", "", "", "", 0, true}, seen = kept;
+        seen.id = "k2";
+        seen.saved = false;
+        library.watch({kept, seen});
+        press({Button::Options, Button::Cross, Button::Square});
+        CHECK(library.library()->rows[0].items.size() == 2);
+        press({Button::Options, Button::Down, Button::Cross, Button::Square, Button::Right, Button::Square});
+        CHECK(library.library()->rows[0].items.size() == 1 && library.library()->rows[0].items[0].id == "k1");
+        press({Button::Square, Button::Square});
+        CHECK(library.library()->rows[0].items.empty());
+
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Cross});
+        CHECK(library.codes == 0);
+        press({Button::Cross});
+        CHECK(library.codes == 1);
+        library.confirmed_after = 1000;
+        pass(590);
+        CHECK(library.checks > 100 && library.checks < 150 && !library.account()->code.empty());
+        pass(20);  // too old
+        const int checks = library.checks;
+        CHECK(library.account()->code.empty() && library.cancelled == 1);
+        pass(20);
+        CHECK(library.checks == checks);
+        press({Button::Cross, Button::Circle});
+        CHECK(library.account()->code.empty() && library.cancelled == 2);  // left before it was confirmed
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Cross});
+        library.confirmed_after = library.checks + 2;
+        pass(12);
+        CHECK(!library.account()->user.empty());
+        press({Button::Cross});
+        CHECK(library.account()->syncing);
+        press({Button::Square, Button::Cross, Button::Square});
+        CHECK(!library.account()->user.empty());
+
+        // Without the list of the account nothing may be changed.
+        library.lock_addons();
+        settle(shell);
+        press({Button::Options, Button::Down, Button::Down, Button::Cross, Button::Down, Button::Down, Button::Down, Button::Square, Button::Square});
+        CHECK(library.addons()->installed.size() == 2);
+        shell.check_addon("good");
+        settle(shell);
+        press({Button::Cross});
+        CHECK(library.addons()->installed.size() == 2);
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Square, Button::Square});
+        CHECK(library.account()->user.empty());
     }
     // Any buttons in any order, with content changing in between.
     std::mt19937 random(5);

@@ -17,10 +17,11 @@ constexpr int kPosterW = 200, kPosterH = 300, kGap = 26;
 constexpr int kRowTitle = 58, kRowHeight = kRowTitle + kPosterH + 80;
 constexpr int kRowsTop = 128, kFooter = 72;
 constexpr int kListRow = 84, kListGap = 8, kListRows = 5;
-const char* const kMenu[] = {"Watch history", "Add-ons", "Settings", "Load everything again", "Test screens", "Close the application"};
-constexpr int kMenuCount = 6;
+const char* const kMenu[] = {"Library", "Watch history", "Add-ons", "Account", "Settings", "Load everything again", "Test screens", "Close the application"};
+constexpr int kMenuCount = 8;
 constexpr int kSettingCount = 3;
 constexpr int kAddonRows = 7;  // on the screen
+constexpr uint64_t kCheckCodeUs = 4000 * 1000, kCodeLivesUs = 600ull * 1000 * 1000;
 
 std::string type_name(const std::string& type) {
     if (type == "movie") return "Films";
@@ -54,6 +55,8 @@ std::string clock_text(uint64_t ms) {
     else std::snprintf(text, sizeof text, "%lu:%02lu", s / 60, s % 60);
     return text;
 }
+
+const char kLocked[] = "The add-ons of your account could not be read yet. Exchange in Account first.";
 
 // "", then the languages.
 std::string next_language(const std::string& now, int step) {
@@ -132,13 +135,15 @@ void Shell::search(const std::string& query) {
 void Shell::press(Button button) {
     dirty_ = true;
     message_.clear();
+    sure_before_ = std::move(sure_);
+    sure_.clear();
     if (menu_) return press_menu(button);
     if (button == Button::Options) {
         menu_ = true;
         menu_at_ = 0;
         return;
     }
-    if (button == Button::Triangle && (screen_ == Screen::Home || screen_ == Screen::Search || screen_ == Screen::History)) {
+    if (button == Button::Triangle && shows_rows()) {
         action_.kind = Action::Kind::AskSearch;
         return;
     }
@@ -146,11 +151,13 @@ void Shell::press(Button button) {
         case Screen::Home: return press_rows(home_, button);
         case Screen::Search:
         case Screen::History:
+        case Screen::Library:
             if (button == Button::Circle) screen_ = Screen::Home;
             else press_rows(rows(), button);
             return;
         case Screen::Title: return press_title(button);
         case Screen::Addons: return press_addons(button);
+        case Screen::Account: return press_account(button);
         case Screen::Settings: return press_settings(button);
         case Screen::Addon:
             if (button == Button::Circle) {
@@ -158,6 +165,7 @@ void Shell::press(Button button) {
                 library_.close_addon();
             }
             if (button == Button::Cross && addon_ && addon_->found && !addon_->installed && !addon_->needs_configuration && !installing_) {
+                if (addons_->locked) return show_message(kLocked);
                 installing_ = true;
                 library_.install_addon();
             }
@@ -171,25 +179,36 @@ void Shell::press_menu(Button button) {
     if (button == Button::Down) menu_at_ = (menu_at_ + 1) % kMenuCount;
     if (button != Button::Cross) return;
     menu_ = false;
-    if (menu_at_ < 4) leave_title();
-    if (menu_at_ == 0) screen_ = Screen::History;
-    if (menu_at_ == 1) {
-        screen_ = Screen::Addons;
-        removing_.clear();
-    }
-    if (menu_at_ == 2) screen_ = Screen::Settings;
-    if (menu_at_ == 3) {
+    if (menu_at_ < 6) leave_screen();
+    if (menu_at_ == 0) screen_ = Screen::Library;
+    if (menu_at_ == 1) screen_ = Screen::History;
+    if (menu_at_ == 2) screen_ = Screen::Addons;
+    if (menu_at_ == 3) screen_ = Screen::Account;
+    if (menu_at_ == 4) screen_ = Screen::Settings;
+    if (menu_at_ == 5) {
         screen_ = Screen::Home;
         home_ = {};
         asked_from_ = asked_to_ = -1;
         library_.retry();
     }
-    if (menu_at_ == 4) action_.kind = Action::Kind::Tests;
-    if (menu_at_ == 5) action_.kind = Action::Kind::Exit;
+    if (menu_at_ == 6) action_.kind = Action::Kind::Tests;
+    if (menu_at_ == 7) action_.kind = Action::Kind::Exit;
 }
 
-void Shell::leave_title() {
+bool Shell::shows_rows() const {
+    return screen_ == Screen::Home || screen_ == Screen::Search || screen_ == Screen::History || screen_ == Screen::Library;
+}
+
+bool Shell::sure(const std::string& what, const std::string& message) {
+    if (sure_before_ == what) return true;
+    sure_ = what;
+    show_message(message);
+    return false;
+}
+
+void Shell::leave_screen() {
     if (screen_ == Screen::Title) close_title();
+    if (screen_ == Screen::Account) library_.cancel_sign_in();
     if (screen_ == Screen::Addon) library_.close_addon();
 }
 
@@ -211,14 +230,13 @@ void Shell::check_addon(const std::string& address) {
 
 void Shell::press_addons(Button button) {
     const int count = addon_lines(), at = addon_at_ - 2;
-    const std::string removing = std::move(removing_);
-    removing_.clear();
     if (button == Button::Circle) screen_ = Screen::Home;
     if (button == Button::Up) addon_at_ = std::max(0, addon_at_ - 1);
     if (button == Button::Down) addon_at_ = std::min(count - 1, addon_at_ + 1);
     if (button == Button::Triangle || (button == Button::Cross && addon_at_ == 0)) action_.kind = Action::Kind::AskAddress;
     if (button == Button::Cross && addon_at_ == 1) action_.kind = Action::Kind::ReadAddress;
     if (at < 0 || !addons_) return;
+    if (addons_->locked && (button == Button::Square || button == Button::Cross)) return show_message(kLocked);
     if (at >= static_cast<int>(addons_->installed.size())) {
         if (button == Button::Cross) library_.restore_addons();
         return;
@@ -226,9 +244,40 @@ void Shell::press_addons(Button button) {
     if (button != Button::Square) return;
     const stremio::Addon& addon = addons_->installed[static_cast<size_t>(at)];
     if (addon.is_protected) return show_message(addon.name + " is needed for the lists and cannot be removed.");
-    if (removing == addon.url) return library_.remove_addon(addon.url);
-    removing_ = addon.url;
-    show_message("Square again removes " + addon.name + ".");
+    const char* const where = account_ && !account_->user.empty() ? " from your account, on all devices." : ".";
+    if (sure("addon " + addon.url, "Square again removes " + addon.name + where)) library_.remove_addon(addon.url);
+}
+
+void Shell::press_account(Button button) {
+    if (button == Button::Circle) {
+        leave_screen();
+        screen_ = Screen::Home;
+    }
+    if (!account_ || account_->signing_in) return;
+    if (account_->user.empty()) {
+        if (button == Button::Cross && !(account_->asking && account_->code.empty())) library_.sign_in();
+        return;
+    }
+    if (button == Button::Cross && !account_->syncing) library_.sync();
+    if (button == Button::Square && sure("sign out", "Square again signs out and empties the library and history of this console."))
+        library_.sign_out();
+}
+
+// Asks whether the code was confirmed, for as long as it is on the screen.
+void Shell::follow_sign_in(uint64_t now) {
+    if (screen_ != Screen::Account || !account_ || account_->code.empty()) return;
+    if (account_->code != code_) {
+        code_ = account_->code;
+        code_since_us_ = checked_at_us_ = now;
+    }
+    if (now - code_since_us_ > kCodeLivesUs) {
+        code_.clear();
+        library_.cancel_sign_in();
+        return show_message("The code is too old now. Cross asks for a new one.");
+    }
+    if (now - checked_at_us_ < kCheckCodeUs) return;
+    checked_at_us_ = now;
+    library_.check_sign_in();
 }
 
 void Shell::press_settings(Button button) {
@@ -265,7 +314,12 @@ void Shell::press_rows(Rows& rows, Button button) {
             break;
         case Button::Square:
             if (const auto* item = rows.focused()) {
-                if (screen_ == Screen::History) library_.forget(item->id);
+                if (screen_ == Screen::Library) {
+                    if (sure("forget " + item->id, "Square again takes " + item->name + " out of the library.")) library_.forget(item->id);
+                } else if (screen_ == Screen::History) {
+                    // stremio-core keeps both in one place.
+                    if (!item->saved || sure("forget " + item->id, "It is in your library: Square again removes it from both.")) library_.forget(item->id);
+                }
                 else if (focus_unfinished()) library_.stop_watching(item->id);
             }
             break;
@@ -349,6 +403,15 @@ void Shell::press_title(Button button) {
         return;
     }
     if (!title_ready()) return;
+    if (button == Button::Triangle && !details_->name.empty()) {
+        if (!details_->saved) {
+            library_.save(true);
+            show_message("It is in your library now.");
+        } else if (sure("unsave", "Triangle again takes it out of the library, and out of the history.")) {
+            library_.save(false);
+        }
+        return;
+    }
     if (shows_episodes()) {
         const auto list = episodes();
         const int count = static_cast<int>(list.size());
@@ -430,6 +493,12 @@ void Shell::take_content() {
         }
     }
     take_rows(history_, library_.history());
+    take_rows(saved_, library_.library());
+    const bool was_in = account_ && !account_->user.empty();
+    account_ = library_.account();
+    if (account_->code.empty()) code_.clear();
+    if (screen_ == Screen::Account && !was_in && !account_->user.empty() && version_known_) show_message("Signed in.");
+    version_known_ = true;
     const auto found = library_.search_results();
     if (searching_ && found->query == query_) take_rows(search_, found);
     if (screen_ != Screen::Title) return;
@@ -482,10 +551,11 @@ bool Shell::update(uint64_t now) {
         dirty_ = true;
     }
     ask_for_rows();
+    follow_sign_in(now);
     const double seconds = std::min(0.05, static_cast<double>(now - moved_at_us_) / 1e6);
     moved_at_us_ = now;
     const double step = 1 - std::exp(-14 * seconds);
-    if (screen_ == Screen::Home || screen_ == Screen::Search || screen_ == Screen::History) {
+    if (shows_rows()) {
         Rows& rows = this->rows();
         if (!rows.visible.empty()) {
             // Two rows fit: the one with the focus is the upper one, except at the end.
@@ -514,16 +584,18 @@ void Shell::draw(Canvas& c) {
         draw_addons(c);
     } else if (screen_ == Screen::Addon) {
         draw_addon(c);
+    } else if (screen_ == Screen::Account) {
+        draw_account(c);
     } else if (screen_ == Screen::Settings) {
         draw_settings(c);
     } else {
         c.rect(0, 0, c.width(), c.height(), kBackground);
-        const bool home = screen_ == Screen::Home, history = screen_ == Screen::History;
-        const int end = c.text(font_, kMargin, 92, 46, kText, home ? "Stremio" : history ? "Watch history" : "Search");
-        c.text(font_, end + 28, 92, 34, kMuted, home ? "PS4  " + version_ : history ? "" : query_, c.width() - kMargin);
+        const bool home = screen_ == Screen::Home, history = screen_ == Screen::History, saved = screen_ == Screen::Library;
+        const int end = c.text(font_, kMargin, 92, 46, kText, home ? "Stremio" : history ? "Watch history" : saved ? "Library" : "Search");
+        c.text(font_, end + 28, 92, 34, kMuted, home ? "PS4  " + version_ : history || saved ? "" : query_, c.width() - kMargin);
         draw_rows(c, rows(), kRowsTop);
         std::vector<std::pair<std::string, std::string>> hints{{"Cross", "Open"}};
-        if (focus_unfinished() || (history && history_.focused())) hints.push_back({"Square", "Remove"});
+        if (focus_unfinished() || ((history || saved) && rows().focused())) hints.push_back({"Square", "Remove"});
         hints.push_back({"Triangle", screen_ == Screen::Search ? "New search" : "Search"});
         hints.push_back({home ? "Options" : "Circle", home ? "Menu" : "Back"});
         draw_hints(c, hints);
@@ -549,7 +621,13 @@ void Shell::draw_rows(Canvas& c, Rows& rows, int top) {
     const int bottom = c.height() - kFooter;
     if (!rows.content || rows.visible.empty()) {
         if (screen_ == Screen::History) {
-            c.text(font_, kMargin, top + 60, 34, kMuted, "Nothing yet. What you play is listed here, on this console only.");
+            const bool here = !account_ || account_->user.empty();
+            c.text(font_, kMargin, top + 60, 34, kMuted,
+                   here ? "Nothing yet. What you play is listed here, on this console only." : "Nothing yet. What you play is listed here.");
+            return;
+        }
+        if (screen_ == Screen::Library) {
+            c.text(font_, kMargin, top + 60, 34, kMuted, "Empty. Triangle on the page of a film or series puts it here.");
             return;
         }
         const bool nothing = screen_ == Screen::Search && rows.content;
@@ -644,15 +722,16 @@ void Shell::draw_title(Canvas& c) {
         c.text(font_, x, y, 28, kMuted, "Loading...");
     }
     const int list = kTop + kPosterH + 76;
+    const std::pair<std::string, std::string> keep{"Triangle", ready && details_->saved ? "Out of the library" : "Into the library"};
     if (ready && shows_episodes()) {
         draw_episodes(c, list);
-        draw_hints(c, {{"Cross", "Choose"}, {"Left/Right", "Season"}, {"Circle", "Back"}});
+        draw_hints(c, {{"Cross", "Choose"}, {"Left/Right", "Season"}, keep, {"Circle", "Back"}});
     } else {
         if (ready) draw_streams(c, list);
         if (const uint64_t at = resume_ms(); at > 0)
-            draw_hints(c, {{"Cross", "Continue from " + clock_text(at)}, {"Square", "From the beginning"}, {"Circle", "Back"}});
+            draw_hints(c, {{"Cross", "Continue from " + clock_text(at)}, {"Square", "From the beginning"}, keep, {"Circle", "Back"}});
         else
-            draw_hints(c, {{"Cross", "Play"}, {"Circle", "Back"}});
+            draw_hints(c, {{"Cross", "Play"}, keep, {"Circle", "Back"}});
     }
 }
 
@@ -786,11 +865,61 @@ void Shell::draw_addon(Canvas& c) {
     }
     y += 40;
     const char* const text = addon_->installed ? "It is installed already."
+        : !addon_->needs_configuration && account_ && !account_->user.empty()
+            ? "It is made by others, and learns which titles you open. It goes into your account, on all devices."
         : addon_->needs_configuration ? "It has to be configured first, on its website. Then add the address you get there."
                                       : "It is made by others, and learns which titles you open. Only install what you trust.";
     c.text(font_, kMargin, y, 26, addon_->needs_configuration ? kBad : kMuted, text, right);
     if (addon_->installed || addon_->needs_configuration) return draw_hints(c, {{"Circle", "Back"}});
     draw_hints(c, {{"Cross", installing_ ? "Installing..." : "Install"}, {"Circle", "Back"}});
+}
+
+void Shell::draw_account(Canvas& c) {
+    draw_heading(c, "Stremio account", "");
+    const int right = c.width() - kMargin;
+    if (!account_) return;
+    const stremio::Account& a = *account_;
+    const auto lines = [&](int x, int y, const char* text) {
+        for (const auto& line : Canvas::wrap(font_, 28, text, right - x, 4)) {
+            c.text(font_, x, y, 28, kMuted, line);
+            y += 40;
+        }
+        return y + 24;
+    };
+    if (!a.error.empty()) c.text(font_, kMargin, c.height() - kFooter - 40, 26, kBad, one_line(a.error), right);
+    if (a.signing_in) {
+        c.text(font_, kMargin, 220, 40, kText, "Confirmed. Signing in...");
+        return draw_hints(c, {{"Circle", "Back"}});
+    }
+    if (!a.user.empty()) {
+        c.text(font_, kMargin, 220, 46, kText, a.user, right);
+        c.text(font_, kMargin, 280, 30, a.syncing ? kBusy : kGood,
+               std::to_string(a.saved) + (a.saved == 1 ? " title" : " titles") + " in the library" + (a.syncing ? "   \u00b7   Exchanging..." : ""));
+        const int y = lines(kMargin, 360, "The library, the history and the add-ons are those of your account, and the same on your "
+                                          "other devices. They are exchanged when the application starts.");
+        lines(kMargin, y, "Signing out takes them off this console and tells Stremio to forget its key.");
+        return draw_hints(c, {{"Cross", "Exchange now"}, {"Square", "Sign out"}, {"Circle", "Back"}});
+    }
+    if (a.code.empty()) {
+        c.text(font_, kMargin, 220, 40, kText, a.asking ? "Asking for a code..." : "Not signed in");
+        int y = lines(kMargin, 290, "You do not type your password here. The console shows a code, and you confirm it on a phone or "
+                                    "computer where you are signed in to Stremio.");
+        c.text(font_, kMargin, y, 28, kBusy, "The history and add-ons of this console are then replaced by those of your account.", right);
+        lines(kMargin, y + 64, "The console talks to Stremio directly. The key it gets is kept in /data/stremio-ps4/core: do not "
+                               "share that folder.");
+        if (a.asking) return draw_hints(c, {{"Circle", "Back"}});
+        return draw_hints(c, {{"Cross", "Sign in"}, {"Circle", "Back"}});
+    }
+    constexpr int kPicture = 396, kEdge = 28;
+    c.rect(kMargin, 190, kPicture + 2 * kEdge, kPicture + 2 * kEdge, 0xFFFFFF);
+    if (const auto image = images_.get(a.picture, kPicture, kPicture)) c.image(kMargin + kEdge, 190 + kEdge, *image);
+    const int x = kMargin + kPicture + 2 * kEdge + 72;
+    c.text(font_, x, 236, 32, kText, "Scan this with your phone, or open", right);
+    c.text(font_, x, 296, 44, kBusy, a.address, right);
+    c.text(font_, x, 366, 32, kText, "and enter", right);
+    c.text(font_, x, 486, 110, kText, a.code, right);
+    lines(x, 560, "This page goes on by itself once you have confirmed. Whoever knows the code can use it: do not send photos of it.");
+    draw_hints(c, {{"Cross", "New code"}, {"Circle", "Cancel"}});
 }
 
 void Shell::draw_settings(Canvas& c) {

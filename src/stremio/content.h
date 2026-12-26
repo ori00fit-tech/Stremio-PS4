@@ -15,6 +15,7 @@ struct Item {
     std::string note;   // shown instead of the year
     std::string video;  // the episode to go on with
     int progress = 0;   // percent
+    bool saved = false;  // in the library
 };
 
 constexpr char kContinue[] = "continue";  // Row::type of the unfinished titles
@@ -65,6 +66,7 @@ struct Details {
     std::vector<Video> videos;  // specials (season 0) last
     std::vector<Stream> streams;  // the playable ones first
     std::vector<std::string> streams_failed;  // add-ons that did not answer
+    bool saved = false;      // in the library
     uint64_t resume_ms = 0;  // where `video` was left, 0: nowhere
 };
 
@@ -78,6 +80,7 @@ struct Addon {
 struct Addons {
     std::vector<Addon> installed;
     bool standard_missing = false;  // one of those of a new console was removed
+    bool locked = false;  // those of the account could not be read: no changes
 };
 
 // The answer to check_addon().
@@ -88,11 +91,21 @@ struct AddonPage {
     Addon addon;  // when it was found
 };
 
+struct Account {
+    std::string user;  // "" when nobody is signed in; only a part of the address
+    int saved = 0;     // titles in the library
+    // To sign in: `code` is confirmed at `address`, `picture` leads there too.
+    std::string code, address, picture;
+    bool asking = false, signing_in = false, syncing = false;
+    std::string error;
+};
+
 // False when `json` is not what core/src/view.rs writes.
 bool parse(const std::string& json, Catalogs& out);
 bool parse(const std::string& json, Details& out);
 bool parse(const std::string& json, AddonSubtitles& out);
 bool parse(const std::string& json, Addons& out);
 bool parse(const std::string& json, AddonPage& out);
+bool parse(const std::string& json, Account& out);
 
 }  // namespace stremio

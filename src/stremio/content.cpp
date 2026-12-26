@@ -50,7 +50,7 @@ bool parse(const std::string& source, Catalogs& out) {
         row.progress = progress(text(r, "progress"));
         for (const Json& i : list(r, "items"))
             row.items.push_back({text(i, "id"), text(i, "type"), text(i, "name"), text(i, "year"), text(i, "poster"),
-                                 text(i, "note"), text(i, "video"), number(i, "progress")});
+                                 text(i, "note"), text(i, "video"), number(i, "progress"), flag(i, "saved")});
         out.rows.push_back(std::move(row));
     }
     return true;
@@ -65,6 +65,7 @@ bool parse(const std::string& source, Details& out) {
     out.video = text(json, "video");
     out.meta_loading = flag(json, "meta_loading");
     out.streams_loading = flag(json, "streams_loading");
+    out.saved = flag(json, "saved");
     out.meta_error = text(json, "meta_error");
     if (const auto at = json.find("resume_ms"); at != json.end() && at->is_number_unsigned()) out.resume_ms = at->get<uint64_t>();
     out.name = text(json, "name");
@@ -103,6 +104,7 @@ bool parse(const std::string& source, Addons& out) {
     const Json json = Json::parse(source, nullptr, false);
     if (!json.is_object()) return false;
     out = {};
+    out.locked = flag(json, "locked");
     out.standard_missing = flag(json, "standard_missing");
     for (const Json& a : list(json, "installed")) out.installed.push_back(addon(a));
     return true;
@@ -120,6 +122,15 @@ bool parse(const std::string& source, AddonPage& out) {
         out.found = true;
         out.addon = addon(*at);
     }
+    return true;
+}
+
+bool parse(const std::string& source, Account& out) {
+    const Json json = Json::parse(source, nullptr, false);
+    if (!json.is_object()) return false;
+    out = {text(json, "user"),    number(json, "saved"), text(json, "code"),
+           text(json, "address"), text(json, "picture"), flag(json, "asking"),
+           flag(json, "signing_in"), flag(json, "syncing"), text(json, "error")};
     return true;
 }
 

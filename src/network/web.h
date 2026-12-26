@@ -38,5 +38,8 @@ std::string redirect_target(const std::string& from, const std::string& location
 std::string absolute_playlist(const std::string& playlist, const std::string& url);
 // "https://host:port"
 std::string server_of(const std::string& url);
+// Stremio's servers for accounts. Their answers and addresses contain keys: neither is
+// kept on the disk nor written to the log.
+bool is_private(const std::string& url);
 
 }  // namespace network

@@ -46,6 +46,12 @@ public:
     void install_addon() override;
     void remove_addon(const std::string& url) override;
     void restore_addons() override;
+    void save(bool saved) override;
+    void sign_in() override;
+    void check_sign_in() override;
+    void cancel_sign_in() override;
+    void sign_out() override;
+    void sync() override;
     std::shared_ptr<const Catalogs> board() const override;
     std::shared_ptr<const Catalogs> search_results() const override;
     std::shared_ptr<const Catalogs> history() const override;
@@ -53,6 +59,8 @@ public:
     std::shared_ptr<const AddonSubtitles> subtitles() const override;
     std::shared_ptr<const Addons> addons() const override;
     std::shared_ptr<const AddonPage> addon_page() const override;
+    std::shared_ptr<const Catalogs> library() const override;
+    std::shared_ptr<const Account> account() const override;
     uint32_t version() const override;
 
 private:
@@ -75,11 +83,12 @@ private:
     platform::Condition arrived_{"stremio"};
     std::deque<Request> requests_;
     bool stop_ = false;
-    std::shared_ptr<const Catalogs> board_, search_, history_;
+    std::shared_ptr<const Catalogs> board_, search_, history_, library_;
     std::shared_ptr<const Details> details_;
     std::shared_ptr<const AddonSubtitles> subtitles_;
     std::shared_ptr<const Addons> addons_;
     std::shared_ptr<const AddonPage> addon_page_;
+    std::shared_ptr<const Account> account_;
     uint32_t version_ = 0;
 };
 

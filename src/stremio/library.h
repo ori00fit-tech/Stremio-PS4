@@ -38,6 +38,16 @@ public:
     virtual void remove_addon(const std::string& url) = 0;
     virtual void restore_addons() = 0;  // those of a new console
 
+    // Puts the open title into the library, or takes it out.
+    virtual void save(bool saved) = 0;
+    // Signing in: account() has a code that the user confirms on a phone, and changes once
+    // that was found out by check_sign_in().
+    virtual void sign_in() = 0;
+    virtual void check_sign_in() = 0;
+    virtual void cancel_sign_in() = 0;
+    virtual void sign_out() = 0;
+    virtual void sync() = 0;  // exchanges the library and the add-ons with the account
+
     // The newest content, never null. `version` grows with every change.
     virtual std::shared_ptr<const Catalogs> board() const = 0;
     virtual std::shared_ptr<const Catalogs> search_results() const = 0;
@@ -46,6 +56,8 @@ public:
     virtual std::shared_ptr<const AddonSubtitles> subtitles() const = 0;
     virtual std::shared_ptr<const Addons> addons() const = 0;
     virtual std::shared_ptr<const AddonPage> addon_page() const = 0;
+    virtual std::shared_ptr<const Catalogs> library() const = 0;
+    virtual std::shared_ptr<const Account> account() const = 0;
     virtual uint32_t version() const = 0;
 };
 

@@ -17,12 +17,14 @@ use stremio_core::models::addon_details::{AddonDetails, Selected as AddonSelecte
 use stremio_core::models::catalogs_with_extra::{CatalogsWithExtra, Selected as CatalogsSelected};
 use stremio_core::models::continue_watching_preview::ContinueWatchingPreview;
 use stremio_core::models::common::Loadable;
-use stremio_core::models::ctx::Ctx;
+use stremio_core::models::ctx::{Ctx, CtxError};
+use stremio_core::models::link::Link;
 use stremio_core::models::meta_details::{MetaDetails, Selected as MetaSelected};
 use stremio_core::models::player::{Player, Selected as PlayerSelected};
-use stremio_core::runtime::msg::{Action, ActionCatalogsWithExtra, ActionCtx, ActionLoad, ActionPlayer, Event};
+use stremio_core::runtime::msg::{Action, ActionCatalogsWithExtra, ActionCtx, ActionLink, ActionLoad, ActionPlayer, Event};
 use stremio_core::runtime::{Env, Runtime, RuntimeAction, RuntimeEvent};
 use stremio_core::types::addon::{Descriptor, ExtraValue, ResourcePath};
+use stremio_core::types::api::{AuthRequest, LinkAuthKey};
 use stremio_core::types::content_settings::ContentSettingsBucket;
 use stremio_core::types::events::DismissedEventsBucket;
 use stremio_core::types::library::LibraryBucket;
@@ -46,6 +48,8 @@ struct App {
     meta_details: MetaDetails,
     /// An add-on that is looked at before it is installed.
     addon_details: AddonDetails,
+    /// The code that is confirmed on a phone. No password comes near the console.
+    link: Link<LinkAuthKey>,
     continue_watching: ContinueWatchingPreview,
     /// Only keeps the library up to date; the console plays the film itself.
     player: Player,
@@ -81,6 +85,16 @@ enum Command {
     RemoveAddon { url: String },
     /// Installs those of a new console that are missing.
     StandardAddons,
+    /// Puts the open title into the library, or takes it out.
+    Save { saved: bool },
+    /// Asks for a code to sign in with.
+    SignIn,
+    /// Asks whether the code was confirmed.
+    CheckSignIn,
+    CancelSignIn,
+    SignOut,
+    /// Exchanges the library and the add-ons with the account.
+    Sync,
     Stop,
 }
 
@@ -125,8 +139,10 @@ fn add_open_films(profile: &mut Profile, fresh: bool) {
     }
 }
 
-fn standard_addons() -> impl Iterator<Item = Descriptor> {
-    std::iter::once(open_films()).chain(OFFICIAL_ADDONS.iter().cloned())
+/// Ours is only for the console, not for the account of a user.
+fn standard_addons(signed_in: bool) -> impl Iterator<Item = Descriptor> {
+    let ours = (!signed_in).then(open_films);
+    ours.into_iter().chain(OFFICIAL_ADDONS.iter().cloned())
 }
 
 /// The address of a manifest from what people type or copy. The words of an error are for
@@ -250,6 +266,89 @@ struct Session {
     subtitles: String,
     /// Why the address of an add-on was not even asked.
     refused: Option<&'static str>,
+    account: AccountState,
+}
+
+#[derive(Default)]
+struct AccountState {
+    signing_in: bool,
+    syncing: bool,
+    /// What went wrong last.
+    error: Option<String>,
+}
+
+fn sync(core: &Core, session: &mut Session) {
+    session.account.syncing = true;
+    session.account.error = None;
+    dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::PullAddonsFromAPI));
+    dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::SyncLibraryWithAPI));
+}
+
+/// Signs in once the code was confirmed.
+fn take_key(core: &Core, session: &mut Session) {
+    let token = match &core.model().expect("model").link.data {
+        Some(Loadable::Ready(LinkAuthKey { auth_key })) => auth_key.clone(),
+        _ => return,
+    };
+    env::log("core: the code was confirmed, signing in");
+    session.account = AccountState { signing_in: true, ..Default::default() };
+    dispatch(core, AppField::Link, Action::Unload);
+    dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::Authenticate(AuthRequest::LoginWithToken { token })));
+}
+
+/// The server's word for a key that is no longer good.
+const SESSION_GONE: u64 = 1;
+
+/// For the screen; nothing in it comes from an answer that may hold a key.
+fn account_error(error: &CtxError) -> String {
+    match error {
+        CtxError::API(e) if e.code == SESSION_GONE => "Stremio has ended this session. Sign out, then in again.".to_owned(),
+        CtxError::API(e) => format!("Stremio says: {}", e.message),
+        CtxError::Env(e) => e.message(),
+        CtxError::Other(e) => e.message(),
+    }
+}
+
+/// Keeps what the account page says up to date. True when it changed.
+fn follow_account(core: &Core, event: &Event, session: &mut Session) -> bool {
+    let account = &mut session.account;
+    match event {
+        Event::UserAuthenticated { .. } => {
+            env::log("core: signed in");
+            *account = AccountState::default();
+        }
+        Event::LibrarySyncWithAPIPlanned { plan: (pull, push), .. } => {
+            env::log(&format!("core: library exchange, {} to get, {} to send", pull.len(), push.len()));
+            account.syncing = false;
+        }
+        Event::UserLoggedOut { .. } => {
+            env::log("core: signed out");
+            *account = AccountState::default();
+            dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::InstallAddon(open_films())));
+        }
+        Event::Error { error, source } => match (source.as_ref(), error) {
+            (Event::UserAuthenticated { .. }, _) => {
+                *account = AccountState { error: Some(format!("Could not sign in. {}", account_error(error))), ..Default::default() }
+            }
+            (Event::SessionDeleted { .. }, _) => {
+                account.error = Some("Signed out here, but Stremio could not be told.".to_owned());
+            }
+            (
+                Event::LibrarySyncWithAPIPlanned { .. }
+                | Event::LibraryItemsPulledFromAPI { .. }
+                | Event::LibraryItemsPushedToAPI { .. }
+                | Event::AddonsPulledFromAPI { .. }
+                | Event::AddonsPushedToAPI { .. },
+                _,
+            ) => {
+                account.syncing &= !matches!(**source, Event::LibrarySyncWithAPIPlanned { .. });
+                account.error = Some(format!("The last exchange failed. {}", account_error(error)));
+            }
+            _ => return false,
+        },
+        _ => return false,
+    }
+    true
 }
 
 fn send_time(core: &Core, time: u64, duration: u64, jumped: bool) {
@@ -389,24 +488,62 @@ fn execute(core: &Core, command: Command, session: &mut Session) {
         }
         Command::StandardAddons => {
             let installed = core.model().expect("model").ctx.profile.addons.clone();
-            for addon in standard_addons().filter(|a| installed.iter().all(|i| i.manifest.id != a.manifest.id)) {
+            let signed_in = core.model().expect("model").ctx.profile.auth.is_some();
+            for addon in standard_addons(signed_in).filter(|a| installed.iter().all(|i| i.manifest.id != a.manifest.id)) {
                 dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::InstallAddon(addon)));
             }
+        }
+        Command::Save { saved } => {
+            let (meta, id) = {
+                let details = &core.model().expect("model").meta_details;
+                let meta = details.meta_items.iter().find_map(|m| match &m.content {
+                    Some(Loadable::Ready(meta)) => Some(meta.preview.clone()),
+                    _ => None,
+                });
+                (meta, details.selected.as_ref().map(|s| s.meta_path.id.clone()))
+            };
+            match (saved, meta, id) {
+                (true, Some(meta), _) => dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::AddToLibrary(meta))),
+                (false, _, Some(id)) => dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::RemoveFromLibrary(id))),
+                _ => {}
+            }
+        }
+        Command::SignIn => {
+            session.account = AccountState::default();
+            dispatch(core, AppField::Link, Action::Load(ActionLoad::Link));
+        }
+        Command::CheckSignIn => {
+            let asking = matches!(core.model().expect("model").link.data, Some(Loadable::Loading));
+            if !asking {
+                dispatch(core, AppField::Link, Action::Link(ActionLink::ReadData));
+            }
+        }
+        Command::CancelSignIn => dispatch(core, AppField::Link, Action::Unload),
+        Command::SignOut => dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::Logout)),
+        Command::Sync => {
+            sync(core, session);
+            publish(core, &AppField::Link, session);
         }
         Command::Stop => {}
     }
 }
 
 fn publish(core: &Core, field: &AppField, session: &mut Session) {
+    let model = core.model().expect("model");
     if *field == AppField::Ctx {
-        let model = core.model().expect("model");
-        let missing = standard_addons().any(|s| model.ctx.profile.addons.iter().all(|a| a.manifest.id != s.manifest.id));
-        match serde_json::to_string(&view::addons(&model.ctx, missing)) {
-            Ok(json) => env::publish("addons", &json),
-            Err(error) => env::log(&format!("view: addons: {error}")),
+        let profile = &model.ctx.profile;
+        let missing = standard_addons(profile.auth.is_some()).any(|s| profile.addons.iter().all(|a| a.manifest.id != s.manifest.id));
+        for (part, json) in [
+            ("addons", serde_json::to_string(&view::addons(&model.ctx, missing))),
+            ("library", serde_json::to_string(&view::library(&model.ctx))),
+            ("account", serde_json::to_string(&view::account(&model.ctx, &model.link, &session.account))),
+        ] {
+            match json {
+                Ok(json) => env::publish(part, &json),
+                Err(error) => env::log(&format!("view: {part}: {error}")),
+            }
         }
     }
-    let model = core.model().expect("model");
     let (part, json) = match field {
         AppField::Board | AppField::ContinueWatching => {
             let mut board = view::catalogs(&model.board, &model.ctx);
@@ -417,6 +554,7 @@ fn publish(core: &Core, field: &AppField, session: &mut Session) {
         AppField::Search => ("search", serde_json::to_string(&view::catalogs(&model.search, &model.ctx))),
         AppField::MetaDetails => ("details", serde_json::to_string(&view::details(&model.meta_details, &model.ctx))),
         AppField::AddonDetails => ("addon", serde_json::to_string(&view::addon_page(&model.addon_details, session.refused))),
+        AppField::Link => ("account", serde_json::to_string(&view::account(&model.ctx, &model.link, &session.account))),
         AppField::Ctx => ("history", serde_json::to_string(&view::history(&model.ctx))),
         AppField::Player => ("subtitles", serde_json::to_string(&view::subtitles(&model.player, &model.ctx))),
     };
@@ -449,11 +587,15 @@ async fn run(mut commands: UnboundedReceiver<Command>) {
         search: Default::default(),
         meta_details: Default::default(),
         addon_details: Default::default(),
+        link: Default::default(),
     };
     let (core, events) = Core::new(model, vec![], 1000);
     // Several changes often come at once; each part is only sent on once then.
     let mut events = events.ready_chunks(64).fuse();
     let mut session = Session::default();
+    if core.model().expect("model").ctx.profile.auth.is_some() {
+        sync(&core, &mut session);
+    }
     publish(&core, &AppField::Ctx, &mut session);
     loop {
         select! {
@@ -472,12 +614,21 @@ async fn run(mut commands: UnboundedReceiver<Command>) {
                                 }
                             }
                         }
-                        RuntimeEvent::CoreEvent(Event::Error { error, .. }) => env::log(&format!("core: {}", serde_json::to_string(&error).unwrap_or_default())),
-                        RuntimeEvent::CoreEvent(_) => {}
+                        RuntimeEvent::CoreEvent(event) => {
+                            if let Event::Error { error, .. } = &event {
+                                env::log(&format!("core: {}", serde_json::to_string(error).unwrap_or_default()));
+                            }
+                            if follow_account(&core, &event, &mut session) && !changed.contains(&AppField::Link) {
+                                changed.push(AppField::Link);
+                            }
+                        }
                     }
                 }
                 if changed.contains(&AppField::Player) {
                     catch_up(&core, &mut session.watching);
+                }
+                if changed.contains(&AppField::Link) {
+                    take_key(&core, &mut session);
                 }
                 // The page of a title says where its film was left.
                 if changed.contains(&AppField::Ctx) {
@@ -545,6 +696,10 @@ mod tests {
         stored: HashMap<String, Vec<u8>>,
         states: Vec<(String, serde_json::Value)>,
         logs: Vec<String>,
+        /// `stored`, before there was an account.
+        before: HashMap<String, Vec<u8>>,
+        /// Address and body.
+        requests: Vec<(String, String)>,
         step: usize,
     }
 
@@ -580,8 +735,40 @@ mod tests {
         (404, "")
     }
 
-    extern "C" fn fetch(_: *mut c_void, id: u64, _: *const u8, _: usize, url: *const u8, n: usize, _: *const u8, _: usize) {
-        let (status, body) = answer(unsafe { text(url, n) });
+    /// Stremio's servers, as far as an account needs them. What comes from them is private.
+    fn private_answer(url: &str, requests: &[(String, String)]) -> Option<String> {
+        let path = url.strip_prefix("https://api.strem.io/api/").or(url.strip_prefix("https://link.stremio.com/api/v2/"))?;
+        let item = |id: &str| {
+            serde_json::json!({"_id": id, "name": "Kept", "type": "series", "removed": false, "temp": false,
+                "_ctime": "2024-01-01T00:00:00Z", "_mtime": "2024-01-01T00:00:00Z",
+                "state": {"lastWatched": null, "timeWatched": 0, "timeOffset": 0, "overallTimeWatched": 0, "timesWatched": 0,
+                          "flaggedWatched": 0, "duration": 0, "video_id": null, "watched": null, "noNotif": false}})
+        };
+        let result = match path.split('?').next().unwrap() {
+            "create" => serde_json::json!({"success": true, "code": "ABCD", "link": "https://link.stremio.com/ABCD", "qrcode": "https://link.stremio.com/qr?data=ABCD"}),
+            "read" if requests.iter().filter(|r| r.0 == url).count() == 1 => {
+                return Some(r#"{"error":{"code":101,"message":"Invalid or expired token"}}"#.to_owned());
+            }
+            "read" => serde_json::json!({"authKey": "SECRET-1"}),
+            "loginWithToken" => serde_json::json!({"authKey": "SECRET-2", "user": {"_id": "u", "email": "someone@example.com",
+                "lastModified": "2024-01-01T00:00:00Z", "dateRegistered": "2024-01-01T00:00:00Z", "premium_expire": null, "parent_id": null,
+                "gdpr_consent": {"tos": true, "privacy": true, "marketing": false, "from": "web"}}}),
+            "addonCollectionGet" => serde_json::json!({"addons": *OFFICIAL_ADDONS, "lastModified": "2024-01-01T00:00:00Z"}),
+            "datastoreGet" => serde_json::json!([item("tt1")]),
+            "datastoreMeta" => serde_json::json!([["tt1", 1704067200000u64]]),
+            _ => serde_json::json!({"success": true}),
+        };
+        Some(serde_json::json!({ "result": result }).to_string())
+    }
+
+    extern "C" fn fetch(user: *mut c_void, id: u64, _: *const u8, _: usize, url: *const u8, n: usize, sent: *const u8, sent_size: usize) {
+        let (console, url, sent) = unsafe { (console(user), text(url, n), text(sent, sent_size)) };
+        console.requests.push((url.to_owned(), sent.to_owned()));
+        if url.ends_with("/logout") && console.step == 20 {
+            core_stop();
+        }
+        let private = private_answer(url, &console.requests);
+        let (status, body) = private.as_ref().map_or_else(|| answer(url), |body| (200, body));
         unsafe { core_fetch_done(id, status, body.as_ptr(), body.len()) };
     }
     extern "C" fn load(user: *mut c_void, key: *const u8, n: usize, sink: *mut c_void, take: extern "C" fn(*mut c_void, *const u8, usize)) {
@@ -633,6 +820,15 @@ mod tests {
             9 => part == "board" && json["rows"].as_array().unwrap().last().unwrap()["addon"] == "Mine",
             10 => part == "addons" && json["installed"][0]["name"] != "Open Films",
             11 => part == "addons" && json["standard_missing"] == false,
+            12 => part == "account" && json["code"] == "ABCD",
+            // Not confirmed yet.
+            13 => part == "account" && json["asking"] == false,
+            14 => part == "account" && json["user"] == "so***@example.com",
+            15 => part == "details" && json["name"] == "A film" && json["saved"] == false,
+            16 => part == "details" && json["saved"] == true,
+            17 => part == "account" && json["syncing"] == false && json["error"] == serde_json::Value::Null,
+            18 => part == "library" && json["rows"].as_array().unwrap().len() == 1,
+            19 => part == "addons" && json["installed"].as_array().unwrap().iter().any(|a| a["name"] == "Open Films"),
             _ => false,
         };
         console.states.push((part.to_owned(), json));
@@ -663,7 +859,18 @@ mod tests {
                     command(&format!(r#"{{"command":"remove_addon","url":"{OPEN_FILMS_URL}"}}"#));
                 }
                 10 => command(r#"{"command":"standard_addons"}"#),
-                _ => core_stop(),
+                11 => {
+                    console.before = console.stored.clone();
+                    command(r#"{"command":"sign_in"}"#);
+                }
+                12 | 13 => command(r#"{"command":"check_sign_in"}"#),
+                14 => command(r#"{"command":"details","type":"movie","id":"tt2285752"}"#),
+                15 => command(r#"{"command":"save","saved":true}"#),
+                16 => command(r#"{"command":"sync"}"#),
+                17 => command(r#"{"command":"save","saved":false}"#),
+                18 => command(r#"{"command":"sign_out"}"#),
+                _ if console.requests.iter().any(|r| r.0.ends_with("/logout")) => core_stop(),
+                _ => {}
             }
             console.step += 1;
         }
@@ -704,7 +911,7 @@ mod tests {
         command(r#"{"command":"board"}"#);
         unsafe { core_run(&host) };
 
-        assert_eq!(console.step, 12, "{:?}", console.logs);
+        assert_eq!(console.step, 20, "{:?}", console.logs);
         // Before the add-ons changed.
         let earlier = |part: &str| {
             let states = console.states.iter().take_while(|s| s.0 != "addon" || s.1["error"].is_null());
@@ -726,9 +933,9 @@ mod tests {
         let film = unfinished.clone().find(|r| r["items"][0]["progress"] == 56).expect("unfinished film");
         assert_eq!((&film["type"], &film["items"][0]["note"]), (&"continue".into(), &"39 min left".into()));
         assert_eq!(unfinished.last().unwrap()["items"], serde_json::json!([]));
-        let library: serde_json::Value = serde_json::from_slice(&console.stored["library_recent"]).unwrap();
+        let library: serde_json::Value = serde_json::from_slice(&console.before["library_recent"]).unwrap();
         assert_eq!(library["items"]["tt2285752"]["removed"], true);
-        assert!(console.stored["streams"].len() > 100);
+        assert!(console.before["streams"].len() > 100);
 
         let details = earlier("details");
         assert_eq!((&details["resume_ms"], &details["streams"][0]["last"]), (&0.into(), &true.into()));
@@ -742,9 +949,10 @@ mod tests {
         assert!(console.stored.contains_key("schema_version"));
 
         let last = |part: &str| &console.states.iter().filter(|s| s.0 == part).last().unwrap().1;
-        assert_eq!((&last("addon")["installed"], &last("addon")["addon"]["offers"][1]), (&true.into(), &"stream".into()));
+        let card = console.states.iter().find(|s| s.0 == "addon" && s.1["installed"] == true).unwrap();
+        assert_eq!(card.1["addon"]["offers"][1], "stream");
         let names: Vec<_> = last("addons")["installed"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
-        assert!(names.contains(&"Cinemeta") && names.contains(&"Mine") && names.last() == Some(&"Open Films"), "{names:?}");
+        assert!(names.contains(&"Cinemeta") && !names.contains(&"Mine") && names.last() == Some(&"Open Films"), "{names:?}");
         assert!(!names.iter().any(|n| n.starts_with("Local Files")));
         assert!(console.stored.contains_key("profile"));
         // A refusal stays until the next address.
@@ -753,6 +961,23 @@ mod tests {
         assert!(next["loading"] == true || next["addon"] != serde_json::Value::Null);
         // The addresses of add-ons may contain keys.
         assert!(console.logs.iter().all(|l| !l.contains("/key")), "{:?}", console.logs);
+
+        // The account: its key goes to Stremio and into the profile, and is gone afterwards.
+        let sent = |path: &str| console.requests.iter().filter(|r| r.0.ends_with(path)).map(|r| r.1.as_str()).collect::<Vec<_>>();
+        assert!(sent("/loginWithToken")[0].contains("SECRET-1") && sent("/logout")[0].contains("SECRET-2"));
+        let saved: serde_json::Value = serde_json::from_str(sent("/datastorePut")[0]).unwrap();
+        assert_eq!((&saved["changes"][0]["_id"], &saved["changes"][0]["temp"]), (&"tt2285752".into(), &false.into()));
+        assert!(console.requests.iter().all(|r| !r.0.contains("SECRET")));
+        assert!(console.requests.iter().all(|r| !r.1.contains("SECRET") || r.0.starts_with("https://api.strem.io/api/")));
+        assert!(console.requests.iter().all(|r| !r.1.contains("openfilms") && !r.1.contains("jsdelivr"))); // not in the account
+        let logs = console.logs.join("\n");
+        assert!(logs.contains("core: signed out") && !logs.contains("SECRET") && !logs.contains("ABCD") && !logs.contains("someone"), "{logs}");
+        assert!(console.states.iter().all(|s| !s.1.to_string().contains("SECRET") && !s.1.to_string().contains("someone")));
+        let stored: String = console.stored.values().map(|v| String::from_utf8_lossy(v)).collect();
+        assert!(!stored.contains("SECRET") && !stored.contains("someone") && !stored.contains("tt1\""));
+        let library = console.states.iter().filter(|s| s.0 == "library").map(|s| &s.1);
+        assert!(library.clone().any(|l| l["rows"][0]["items"][0]["id"] == "tt2285752" && l["rows"][1]["items"][0]["name"] == "Kept"));
+        assert_eq!(library.last().unwrap()["rows"], serde_json::json!([]));
 
         // The add-on's own subtitles, asked for once per film and gone after it.
         let subtitles: Vec<_> = console.states.iter().filter(|s| s.0 == "subtitles").map(|s| &s.1).collect();

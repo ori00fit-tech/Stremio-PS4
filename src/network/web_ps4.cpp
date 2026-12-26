@@ -66,9 +66,11 @@ HttpResult ConsoleWeb::once(const std::string& method, const std::string& url, c
                                     [&](const Connection& c) { return c.server == server; });
     if (known != connections_.end()) {
         std::rotate(known, known + 1, connections_.end());
-        r = send(connections_.back().id, method, url, body, max_bytes);
-        // The server may have closed it meanwhile. Nothing was changed there by a GET.
-        if (r.ok || r.status != 0 || method != "GET") return r;
+        // The server may have closed it meanwhile. Only a GET can simply be sent again.
+        if (method == "GET") {
+            r = send(connections_.back().id, method, url, body, max_bytes);
+            if (r.ok || r.status != 0) return r;
+        }
         sceHttpDeleteConnection(connections_.back().id);
         connections_.pop_back();
         r = {};

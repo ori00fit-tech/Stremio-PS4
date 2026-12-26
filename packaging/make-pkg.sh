@@ -5,8 +5,8 @@ set -euo pipefail
 TITLE="Stremio PS4" TITLE_ID="STRM00001"
 CONTENT_ID="IV0000-${TITLE_ID}_00-STREMIOPS4000000"
 # Has to increase with every release, or the console may refuse to install it over the
-# last one. 0.8.0 is 01.80: up to 0.5.3 VERSION was always 01.00.
-APP_VER="01.80"
+# last one. 0.9.0 is 01.90: up to 0.5.3 VERSION was always 01.00.
+APP_VER="01.90"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="$1" ELF="$2" OUT="$3"

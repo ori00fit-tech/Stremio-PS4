@@ -19,14 +19,14 @@ namespace {
 
 #ifdef PS4
 // FreeBSD's numbers; musl's header has those of Linux.
-int open_new(const char* path) { return sceKernelOpen(path, 0x0001 | 0x0200 | 0x0400, 0666); }
+int open_new(const char* path, int mode) { return sceKernelOpen(path, 0x0001 | 0x0200 | 0x0400, static_cast<uint16_t>(mode)); }
 int open_old(const char* path) { return sceKernelOpen(path, 0, 0); }
 int64_t get(int file, char* to, size_t size) { return static_cast<int32_t>(sceKernelRead(file, to, size)); }
 int64_t put(int file, const char* from, size_t size) { return static_cast<int32_t>(sceKernelWrite(file, from, size)); }
 void shut(int file) { sceKernelClose(file); }
 bool rename_file(const char* from, const char* to) { return sceKernelRename(from, to) >= 0; }
 #else
-int open_new(const char* path) { return ::open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666); }
+int open_new(const char* path, int mode) { return ::open(path, O_WRONLY | O_CREAT | O_TRUNC, mode); }
 int open_old(const char* path) { return ::open(path, O_RDONLY); }
 int64_t get(int file, char* to, size_t size) { return ::read(file, to, size); }
 int64_t put(int file, const char* from, size_t size) { return ::write(file, from, size); }
@@ -48,8 +48,8 @@ bool read_file(const std::string& path, std::string& out) {
     return n == 0;
 }
 
-bool write_file(const std::string& path, const std::string& data) {
-    const int file = open_new(path.c_str());
+bool write_file(const std::string& path, const std::string& data, bool secret) {
+    const int file = open_new(path.c_str(), secret ? 0600 : 0666);
     if (file < 0) return false;
     size_t done = 0;
     while (done < data.size()) {
@@ -61,9 +61,10 @@ bool write_file(const std::string& path, const std::string& data) {
     return done == data.size();
 }
 
-bool replace_file(const std::string& path, const std::string& data) {
+bool replace_file(const std::string& path, const std::string& data, bool secret) {
     const std::string fresh = path + ".new";
-    return write_file(fresh, data) && rename_file(fresh.c_str(), path.c_str());
+    if (secret) remove_file(fresh);  // an old one would keep its rights
+    return write_file(fresh, data, secret) && rename_file(fresh.c_str(), path.c_str());
 }
 
 void remove_file(const std::string& path) {

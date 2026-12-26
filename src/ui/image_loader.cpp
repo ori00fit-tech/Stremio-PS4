@@ -95,20 +95,22 @@ void ImageLoader::work() {
             if (stop_) return;
         }
         const std::string& url = std::get<0>(key);
+        const bool secret = network::is_private(url);
+        const std::string shown = secret ? network::server_of(url) : url;
         std::string file;
         int64_t stored_at = 0;
-        const bool kept = cache_.load(url, file, stored_at);
+        const bool kept = !secret && cache_.load(url, file, stored_at);
         if (!kept) {
             network::Reply reply = web->get(url, kMaxFile);
             if (reply.status == 200) file = std::move(reply.body);
-            else log_("image: " + url + ": " + (reply.status ? "HTTP " + std::to_string(reply.status) : reply.error));
+            else log_("image: " + shown + ": " + (reply.status ? "HTTP " + std::to_string(reply.status) : reply.error));
         }
         const uint64_t start = platform::now_us();
         auto image = std::make_shared<Image>();
         const bool ok = !file.empty() && decode_image(file, std::get<1>(key), std::get<2>(key), *image);
         const uint64_t took = platform::now_us() - start;
-        if (!ok && !file.empty()) log_("image: " + url + ": unknown format");
-        if (ok && !kept) cache_.store(url, file, static_cast<int64_t>(std::time(nullptr)));
+        if (!ok && !file.empty()) log_("image: " + shown + ": unknown format");
+        if (ok && !kept && !secret) cache_.store(url, file, static_cast<int64_t>(std::time(nullptr)));
 
         const platform::Lock lock(mutex_);
         Entry& entry = entries_[key];

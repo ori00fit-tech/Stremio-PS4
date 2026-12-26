@@ -12,6 +12,7 @@ use futures::task::LocalSpawnExt;
 use futures::{future, StreamExt};
 use http::Request;
 use serde::{Deserialize, Serialize};
+use stremio_core::constants::{API_URL, LINK_API_URL, USER_LIKES_API_URL};
 use stremio_core::models::ctx::Ctx;
 use stremio_core::models::streaming_server::StreamingServer;
 use stremio_core::runtime::{Env, EnvError, EnvFuture, EnvFutureExt, TryEnvFuture};
@@ -92,6 +93,10 @@ impl Env for Console {
         request: Request<IN>,
     ) -> TryEnvFuture<OUT> {
         let (method, url) = (request.method().as_str().to_owned(), request.uri().to_string());
+        // Has the key of the account in its address, for something no screen shows.
+        if url.starts_with(USER_LIKES_API_URL.as_str()) {
+            return future::err(EnvError::Fetch("not used".to_owned())).boxed_env();
+        }
         let body = if method == "GET" {
             String::new()
         } else {
@@ -108,6 +113,8 @@ impl Env for Console {
             senders.insert(*last, sender);
             *last
         };
+        // What these servers say contains the key of an account; errors end up in the log.
+        let private = [&*API_URL, &*LINK_API_URL].iter().any(|server| url.starts_with(server.as_str()));
         let host = host();
         (host.fetch)(
             host.user, id, method.as_ptr(), method.len(), url.as_ptr(), url.len(), body.as_ptr(), body.len(),
@@ -117,7 +124,9 @@ impl Env for Console {
             match status {
                 200 => {
                     let mut json = serde_json::Deserializer::from_slice(&body);
-                    serde_path_to_error::deserialize(&mut json).map_err(|e| EnvError::Serde(e.to_string()))
+                    serde_path_to_error::deserialize(&mut json).map_err(|e| {
+                        EnvError::Serde(if private { format!("unexpected answer at {}", e.path()) } else { e.to_string() })
+                    })
                 }
                 0 => Err(EnvError::Fetch(String::from_utf8_lossy(&body).into_owned())),
                 _ => Err(EnvError::Fetch(format!("HTTP {status}"))),
