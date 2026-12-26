@@ -73,6 +73,7 @@ bool Engine::open(const Source& source) {
     stalled_ = true;
     clock_start_us_ = 0;
     seek_target_us_ = static_cast<int64_t>(source.start_ms) * 1000;
+    choose_sound_ = source.choose_sound;
     stalls_ = logged_stalls_ = 0;
     serial_ = 0;
     audio_choice_ = subtitle_choice_ = want_audio_ = want_subtitles_ = -1;
@@ -144,14 +145,16 @@ void Engine::reader_loop() {
         read_failed_ = end_ = true;
     };
     if (!demuxer_.open(*io_, address_)) return give_up(demuxer_.error());
+    const int usual = demuxer_.info().audio_track;
+    if (const int wanted = choose_sound_ ? choose_sound_(demuxer_.info().audio, usual) : usual; wanted != usual)
+        if (!demuxer_.start_with(wanted)) demuxer_.start_with(usual);
     bool has_audio = demuxer_.info().has_audio;
     int audio = demuxer_.info().audio_track, subtitles = -1;
     int64_t start = seek_target_us_;  // the other threads do not use it before opened_
-    if (start > 0) {
-        if (start > static_cast<int64_t>(demuxer_.info().duration_us) - kShortestRestUs) start = 0;
-        else if (!demuxer_.seek(start)) return give_up(demuxer_.error());
-        app::logf("engine: starting at %ld ms", start / 1000);
-    }
+    if (start > static_cast<int64_t>(demuxer_.info().duration_us) - kShortestRestUs) start = 0;
+    // What was read while opening does not have the sound of another track.
+    if ((start > 0 || audio != usual) && !demuxer_.seek(start)) return give_up(demuxer_.error());
+    if (seek_target_us_ > 0) app::logf("engine: starting at %ld ms", start / 1000);
     {
         Lock lock(*this);
         seek_target_us_ = start;

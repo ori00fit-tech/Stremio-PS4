@@ -2,6 +2,7 @@
 //! keeps the rest. Read by src/stremio/content.cpp.
 use serde::Serialize;
 use stremio_core::constants::{GENRES_LINK_CATEGORY, IMDB_LINK_CATEGORY};
+use stremio_core::models::addon_details::AddonDetails;
 use stremio_core::models::catalogs_with_extra::CatalogsWithExtra;
 use stremio_core::models::common::{Loadable, ResourceError};
 use stremio_core::models::continue_watching_preview::ContinueWatchingPreview;
@@ -153,6 +154,77 @@ pub fn subtitles<'a>(player: &'a Player, ctx: &'a Ctx) -> AddonSubtitles<'a> {
         }
     }
     view
+}
+
+#[derive(Serialize)]
+pub struct Addons<'a> {
+    installed: Vec<AddonView<'a>>,
+    /// One of those of a new console was removed.
+    standard_missing: bool,
+}
+
+#[derive(Serialize)]
+struct AddonView<'a> {
+    url: &'a str,
+    name: &'a str,
+    version: String,
+    description: &'a str,
+    /// What it has, in the order of the manifest: "catalog", "stream"...
+    offers: Vec<&'a str>,
+    /// stremio-core refuses to remove it.
+    protected: bool,
+    /// Its streams are torrents, which we cannot play.
+    torrents: bool,
+}
+
+/// An add-on that is not installed yet, or the reason why there is none.
+#[derive(Serialize, Default)]
+pub struct AddonPage<'a> {
+    loading: bool,
+    error: Option<String>,
+    /// It cannot be installed as it is.
+    needs_configuration: bool,
+    installed: bool,
+    addon: Option<AddonView<'a>>,
+}
+
+impl<'a> AddonView<'a> {
+    fn new(addon: &'a Descriptor) -> Self {
+        let manifest = &addon.manifest;
+        AddonView {
+            url: addon.transport_url.as_str(),
+            name: &manifest.name,
+            version: manifest.version.to_string(),
+            description: manifest.description.as_deref().unwrap_or(""),
+            offers: manifest.resources.iter().map(|r| r.name()).collect(),
+            protected: addon.flags.protected,
+            torrents: manifest.behavior_hints.p2p,
+        }
+    }
+}
+
+pub fn addons(ctx: &Ctx, standard_missing: bool) -> Addons<'_> {
+    let ours = ctx.profile.addons.iter().filter(|a| a.transport_url.host_str() != Some(LOCAL_SERVER));
+    Addons { installed: ours.map(AddonView::new).collect(), standard_missing }
+}
+
+pub fn addon_page<'a>(model: &'a AddonDetails, refused: Option<&str>) -> AddonPage<'a> {
+    let mut page = AddonPage { error: refused.map(str::to_owned), ..Default::default() };
+    if refused.is_some() {
+        return page;
+    }
+    match model.remote_addon.as_ref().map(|a| &a.content) {
+        None => {}
+        Some(Loadable::Loading) => page.loading = true,
+        Some(Loadable::Ready(addon)) => {
+            page.needs_configuration = addon.manifest.behavior_hints.configuration_required;
+            page.installed = model.local_addon.is_some();
+            page.addon = Some(AddonView::new(addon));
+        }
+        Some(Loadable::Err(EnvError::Fetch(error))) => page.error = Some(error.clone()),
+        Some(Loadable::Err(_)) => page.error = Some("There is no add-on at this address".to_owned()),
+    }
+    page
 }
 
 /// Some add-ons say it this way when they have nothing for a title.

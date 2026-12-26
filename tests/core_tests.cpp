@@ -627,11 +627,57 @@ public:
     std::shared_ptr<const stremio::Catalogs> search_results() const override { return found_; }
     std::shared_ptr<const stremio::Details> details() const override { return details_; }
     std::shared_ptr<const stremio::AddonSubtitles> subtitles() const override { return nullptr; }
+    std::shared_ptr<const stremio::Addons> addons() const override { return addons_; }
+    std::shared_ptr<const stremio::AddonPage> addon_page() const override { return page_; }
+    void check_addon(const std::string& address) override {
+        auto p = std::make_shared<stremio::AddonPage>();
+        if (address == "bad") p->error = "no\nway";
+        else {
+            p->found = true;
+            p->needs_configuration = address == "configure";
+            p->addon = {"https://" + address + "/secret/manifest.json", "New " + address, "1.0.0", std::string(700, 'd'), {"stream", "x"}, false, true};
+        }
+        page_ = p;
+        ++version_;
+    }
+    void close_addon() override { page_ = std::make_shared<stremio::AddonPage>(); ++version_; }
+    void install_addon() override {
+        auto p = std::make_shared<stremio::AddonPage>(*page_);
+        auto a = std::make_shared<stremio::Addons>(*addons_);
+        p->installed = true;
+        a->installed.push_back(p->addon);
+        page_ = p;
+        addons_ = a;
+        shift_rows();
+    }
+    void remove_addon(const std::string& url) override {
+        auto a = std::make_shared<stremio::Addons>(*addons_);
+        a->installed.erase(std::remove_if(a->installed.begin(), a->installed.end(), [&](const auto& x) { return x.url == url; }), a->installed.end());
+        a->standard_missing = true;
+        addons_ = a;
+        shift_rows();
+    }
+    void restore_addons() override { addons_ = first_addons(); shift_rows(); }
     uint32_t version() const override { return version_; }
 
     std::vector<std::pair<int, int>> asked;
 
 private:
+    static std::shared_ptr<const stremio::Addons> first_addons() {
+        auto a = std::make_shared<stremio::Addons>();
+        a->installed = {{"https://c.d/manifest.json", "Needed", "1.0.0", "", {"catalog", "meta"}, true, false},
+                        {"https://e.f/manifest.json", "Extra", "2.0.0", "a\nb", {"subtitles"}, false, false}};
+        return a;
+    }
+    // Other rows come up, none of them loaded.
+    void shift_rows() {
+        fill(5, 0);
+        auto c = std::make_shared<stremio::Catalogs>(*board_);
+        for (auto& row : c->rows)
+            if (row.type != stremio::kContinue) row.title += " " + std::to_string(version_);
+        board_ = c;
+        ++version_;
+    }
     void fill(int rows, int ready) {
         auto c = std::make_shared<stremio::Catalogs>();
         for (int r = 0; r < rows; ++r) {
@@ -658,6 +704,8 @@ private:
     }
 
     std::shared_ptr<const stremio::Catalogs> board_, found_, history_;
+    std::shared_ptr<const stremio::Addons> addons_ = first_addons();
+    std::shared_ptr<const stremio::AddonPage> page_ = std::make_shared<stremio::AddonPage>();
     std::shared_ptr<const stremio::Details> details_;
     uint32_t version_ = 1;
 };
@@ -739,7 +787,7 @@ void test_subtitle_menu(const ui::Font& font) {
     }
 
     const std::string path = "settings-test.json";
-    CHECK(app::save_settings(path, {"Arabic", 130}));
+    CHECK(app::save_settings(path, {"Arabic", 130, ""}));
     CHECK(app::load_settings(path).subtitles == "Arabic" && app::load_settings(path).subtitle_size == 130);
     for (const char* bad : {"", "[]", "{", "{\"subtitles\":3,\"subtitle_size\":\"x\"}"}) {
         CHECK(platform::write_file(path, bad));
@@ -751,6 +799,12 @@ void test_subtitle_menu(const ui::Font& font) {
 
     stremio::AddonSubtitles got;
     CHECK(stremio::parse(R"({"url":"u","loading":true,"files":[{"language":"ara","url":"https://s","addon":"A","label":null},3]})", got));
+    stremio::Addons addons;
+    stremio::AddonPage page;
+    CHECK(stremio::parse(R"({"installed":[{"url":"u","name":"n","offers":["stream",1],"protected":true}],"standard_missing":true})", addons));
+    CHECK(addons.standard_missing && addons.installed.size() == 1 && addons.installed[0].offers.size() == 1 && addons.installed[0].is_protected);
+    CHECK(stremio::parse(R"({"loading":false,"error":"e","addon":null})", page) && !page.found && page.error == "e");
+    CHECK(stremio::parse(R"({"installed":true,"addon":{"name":"n","torrents":true}})", page) && page.found && page.installed && page.addon.torrents);
     CHECK(got.url == "u" && got.loading && got.files.size() == 2 && got.files[0].addon == "A" && got.files[0].label.empty());
     CHECK(app::language_name("pt-BR") == "Portuguese" && app::language_name("x-y") == "x-y" && app::language_name("zht") != "zht");
 }
@@ -768,7 +822,8 @@ void test_shell(const ui::Font& font) {
     };
     {
         FakeLibrary library;
-        app::Shell shell(library, images, font, "test");
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
         shell.start();
         settle(shell);
         CHECK(!library.asked.empty() && library.asked[0].first == 0);
@@ -812,7 +867,8 @@ void test_shell(const ui::Font& font) {
         // Unfinished titles: a film, and a series at its second episode.
         FakeLibrary library;
         library.resume = 3725000;
-        app::Shell shell(library, images, font, "test");
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
         shell.start();
         library.watch({{"film", "movie", "Film", "", "", "39 min left", "", 56}, {"show", "series", "Show", "", "", "2x3, next", "v12", 0}});
         settle(shell);
@@ -875,15 +931,67 @@ void test_shell(const ui::Font& font) {
         shell.press(Button::Circle);
         CHECK(!library.asked.empty());
     }
+    {
+        // Add-ons and settings.
+        FakeLibrary library;
+        app::KeptSettings settings("shell-settings.json");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        const auto press = [&](std::initializer_list<Button> buttons) {
+            for (const Button b : buttons) shell.press(b);
+            settle(shell);
+            shell.draw(c);
+        };
+        press({Button::Options, Button::Down, Button::Cross, Button::Cross});
+        CHECK(shell.take_action().kind == Kind::AskAddress);
+        press({Button::Down, Button::Cross});
+        CHECK(shell.take_action().kind == Kind::ReadAddress);
+        press({Button::Down, Button::Square, Button::Square});  // the one that is needed
+        CHECK(library.addons()->installed.size() == 2);
+        press({Button::Down, Button::Square, Button::Up, Button::Down, Button::Square});  // not twice in a row
+        CHECK(library.addons()->installed.size() == 2);
+        library.asked.clear();
+        press({Button::Square});
+        CHECK(library.addons()->installed.size() == 1);
+        press({Button::Down, Button::Down, Button::Down, Button::Cross});  // put back
+        CHECK(library.addons()->installed.size() == 2);
+        for (const char* what : {" \n", "bad", "configure"}) {
+            shell.check_addon(what);
+            settle(shell);
+            press({Button::Cross, Button::Cross, Button::Circle});
+        }
+        CHECK(library.addons()->installed.size() == 2);
+        shell.check_addon("good");
+        settle(shell);
+        press({Button::Cross});
+        CHECK(library.addons()->installed.size() == 3);
+        press({Button::Cross});  // back in the list, not once more
+        CHECK(library.addons()->installed.size() == 3);
+        // The home screen has other rows now, and asks for them.
+        shell.take_action();
+        press({Button::Circle});
+        CHECK(!library.asked.empty());
+        CHECK(library.board()->rows[0].progress != stremio::Progress::Waiting);
+
+        press({Button::Options, Button::Down, Button::Down, Button::Cross, Button::Right, Button::Down, Button::Left, Button::Down, Button::Left});
+        CHECK(!settings.now.subtitles.empty() && settings.now.subtitle_size == 85 && settings.now.sound > settings.now.subtitles);
+        CHECK(app::load_settings("shell-settings.json").sound == settings.now.sound);
+        press({Button::Right, Button::Up, Button::Up, Button::Left});
+        CHECK(settings.now.sound.empty() && settings.now.subtitles.empty());
+        platform::remove_file("shell-settings.json");
+    }
     // Any buttons in any order, with content changing in between.
     std::mt19937 random(5);
     FakeLibrary library;
-    app::Shell shell(library, images, font, "test");
+    app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
     shell.start();
     for (int i = 0; i < 6000; ++i) {
         shell.press(static_cast<Button>(random() % 11));
         if (random() % 4 == 0) shell.update(now += random() % 100000);
         if (random() % 200 == 0) library.load_board();
+        if (random() % 100 == 0) shell.check_addon(random() % 2 ? "bad" : "good");
         if (random() % 150 == 0) library.watch({{"film", "movie", "Film", "", "", "", "", 56}, {"show", "series", "S", "", "", "", "v" + std::to_string(random() % 30), 0}});
         if (random() % 100 == 0) shell.search(random() % 2 ? "nothing" : "some");
         if (random() % 60 == 0) shell.draw(c);

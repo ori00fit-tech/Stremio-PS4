@@ -67,6 +67,8 @@ public:
     // Changes the tracks, as numbers in MediaInfo; -1: none. Follow with seek().
     // On failure there is no sound.
     bool select(int audio, int subtitles);
+    // Another sound track than info() says, which it then does. Seek after it.
+    bool start_with(int audio);
     const std::string& error() const;
     uint32_t damaged_audio_packets() const;
     uint32_t damaged_pictures() const;  // left out

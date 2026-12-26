@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "app/button.h"
+#include "app/settings.h"
 #include "stremio/library.h"
 #include "ui/canvas.h"
 #include "ui/image_loader.h"
@@ -18,14 +19,14 @@ class Shell {
 public:
     // What the shell cannot do itself.
     struct Action {
-        enum class Kind { None, AskSearch, Play, Tests, Exit } kind = Kind::None;
+        enum class Kind { None, AskSearch, AskAddress, ReadAddress, Play, Tests, Exit } kind = Kind::None;
         stremio::Stream stream;  // Play
         std::string title;       // Play: for the player's screen
         uint64_t start_ms = 0;   // Play
     };
 
-    Shell(stremio::Library& library, ui::Images& images, const ui::Font& font, std::string version)
-        : library_(library), images_(images), font_(font), version_(std::move(version)) {}
+    Shell(stremio::Library& library, ui::Images& images, const ui::Font& font, KeptSettings& settings, std::string version)
+        : library_(library), images_(images), font_(font), settings_(settings), version_(std::move(version)) {}
 
     void start() { library_.load_board(); }
     void press(Button button);
@@ -34,6 +35,8 @@ public:
     void finished();
     // The text the user typed for AskSearch.
     void search(const std::string& query);
+    // The address of an add-on: typed for AskAddress, or from the file for ReadAddress.
+    void check_addon(const std::string& address);
     // A line at the bottom until the next button.
     void show_message(const std::string& text);
 
@@ -42,7 +45,7 @@ public:
     void draw(ui::Canvas& canvas);
 
 private:
-    enum class Screen { Home, Search, History, Title };
+    enum class Screen { Home, Search, History, Title, Addons, Addon, Settings };
     // A list of rows with posters: where the focus is and what is in view.
     struct Rows {
         std::shared_ptr<const stremio::Catalogs> content;
@@ -69,6 +72,12 @@ private:
     bool focus_unfinished() const;  // on a title of the row "Continue watching"
     uint64_t resume_ms() const;     // of what the title page would play
     void press_menu(Button button);
+    void press_addons(Button button);
+    void press_settings(Button button);
+    void leave_title();  // for another screen
+    int addon_lines() const;  // of the screen, with the actions around the add-ons
+    // What add-ons there are decides which rows the home screen has.
+    void notice_new_rows();
     void open_title(const stremio::Item& item);
     void close_title();
     bool move(double& value, double target, double step);
@@ -79,6 +88,12 @@ private:
     void draw_streams(ui::Canvas& c, int y);
     void draw_episodes(ui::Canvas& c, int y);
     void draw_menu(ui::Canvas& c);
+    void draw_addons(ui::Canvas& c);
+    void draw_addon(ui::Canvas& c);
+    void draw_settings(ui::Canvas& c);
+    void draw_heading(ui::Canvas& c, const std::string& title, const std::string& more);
+    // A line of a list, `n`-th from the top. Returns the y of its first baseline.
+    int draw_line(ui::Canvas& c, int n, bool here);
     void draw_hints(ui::Canvas& c, const std::vector<std::pair<std::string, std::string>>& hints);
 
     // The title page shows episodes until one is chosen; everything else has streams.
@@ -89,6 +104,7 @@ private:
     stremio::Library& library_;
     ui::Images& images_;
     const ui::Font& font_;
+    KeptSettings& settings_;
     const std::string version_;
 
     Screen screen_ = Screen::Home, came_from_ = Screen::Home;
@@ -97,6 +113,7 @@ private:
     bool searching_ = false;
     uint32_t version_seen_ = 0;
     int asked_from_ = -1, asked_to_ = -1;
+    std::string rows_known_;  // names of the rows `asked_` is about
 
     stremio::Item title_;
     std::shared_ptr<const stremio::Details> details_;
@@ -106,6 +123,12 @@ private:
     size_t season_ = 0;
     int episode_at_ = 0, stream_at_ = 0;
     bool stream_chosen_ = false;  // by the user; until then the one played last time
+
+    std::shared_ptr<const stremio::Addons> addons_;
+    std::shared_ptr<const stremio::AddonPage> addon_;
+    int addon_at_ = 0, setting_at_ = 0;
+    std::string removing_;    // Square was pressed once on this add-on
+    bool installing_ = false;
 
     bool menu_ = false;
     int menu_at_ = 0;

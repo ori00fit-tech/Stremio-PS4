@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "ui/canvas.h"
 
@@ -30,5 +31,7 @@ void draw_subtitle(ui::Canvas& canvas, const ui::Font& font, const std::string& 
 
 // "ara" and "ar" are Arabic. Codes without a name here stay as they are.
 std::string language_name(const std::string& code);
+// The names it knows, by the alphabet.
+std::vector<std::string> language_names();
 
 }  // namespace app

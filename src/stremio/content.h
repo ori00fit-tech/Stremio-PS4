@@ -68,9 +68,31 @@ struct Details {
     uint64_t resume_ms = 0;  // where `video` was left, 0: nowhere
 };
 
+struct Addon {
+    std::string url, name, version, description;
+    std::vector<std::string> offers;  // "catalog", "stream"...
+    bool is_protected = false;        // cannot be removed
+    bool torrents = false;            // which we cannot play
+};
+
+struct Addons {
+    std::vector<Addon> installed;
+    bool standard_missing = false;  // one of those of a new console was removed
+};
+
+// The answer to check_addon().
+struct AddonPage {
+    bool loading = false, needs_configuration = false, installed = false;
+    std::string error;
+    bool found = false;
+    Addon addon;  // when it was found
+};
+
 // False when `json` is not what core/src/view.rs writes.
 bool parse(const std::string& json, Catalogs& out);
 bool parse(const std::string& json, Details& out);
 bool parse(const std::string& json, AddonSubtitles& out);
+bool parse(const std::string& json, Addons& out);
+bool parse(const std::string& json, AddonPage& out);
 
 }  // namespace stremio

@@ -10,7 +10,6 @@ namespace app {
 using namespace ui;
 namespace {
 constexpr int kLanguages = 300, kLineHeight = 52, kLines = 9, kListTop = 92;
-constexpr int kSizeStep = 15;
 
 bool is_forced(const std::string& label) {
     std::string low = label;
@@ -91,8 +90,7 @@ SubtitleMenu::Result SubtitleMenu::press(Button button, Settings& settings, int&
             chosen_ = files.empty() ? SubtitleChoice{} : *files[static_cast<size_t>(file_at_)];
             return Result::Chosen;
         case Button::Square:
-            settings.subtitle_size += kSizeStep;
-            if (settings.subtitle_size > kLargestSubtitles) settings.subtitle_size = kSmallestSubtitles;
+            settings.subtitle_size = next_subtitle_size(settings.subtitle_size, 1);
             return Result::Size;
         case Button::L1:
         case Button::R1:

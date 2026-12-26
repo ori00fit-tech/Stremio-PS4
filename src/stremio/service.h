@@ -41,11 +41,18 @@ public:
     void play_ended(bool failed) override;
     void stop_watching(const std::string& id) override;
     void forget(const std::string& id) override;
+    void check_addon(const std::string& address) override;
+    void close_addon() override;
+    void install_addon() override;
+    void remove_addon(const std::string& url) override;
+    void restore_addons() override;
     std::shared_ptr<const Catalogs> board() const override;
     std::shared_ptr<const Catalogs> search_results() const override;
     std::shared_ptr<const Catalogs> history() const override;
     std::shared_ptr<const Details> details() const override;
     std::shared_ptr<const AddonSubtitles> subtitles() const override;
+    std::shared_ptr<const Addons> addons() const override;
+    std::shared_ptr<const AddonPage> addon_page() const override;
     uint32_t version() const override;
 
 private:
@@ -71,6 +78,8 @@ private:
     std::shared_ptr<const Catalogs> board_, search_, history_;
     std::shared_ptr<const Details> details_;
     std::shared_ptr<const AddonSubtitles> subtitles_;
+    std::shared_ptr<const Addons> addons_;
+    std::shared_ptr<const AddonPage> addon_page_;
     uint32_t version_ = 0;
 };
 

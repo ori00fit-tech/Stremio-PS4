@@ -13,6 +13,7 @@ use futures::executor::LocalPool;
 use futures::{select, StreamExt};
 use serde::Deserialize;
 use stremio_core::constants::*;
+use stremio_core::models::addon_details::{AddonDetails, Selected as AddonSelected};
 use stremio_core::models::catalogs_with_extra::{CatalogsWithExtra, Selected as CatalogsSelected};
 use stremio_core::models::continue_watching_preview::ContinueWatchingPreview;
 use stremio_core::models::common::Loadable;
@@ -34,6 +35,7 @@ use stremio_core::types::stream_presets::StreamPresetsBucket;
 use stremio_core::types::streams::StreamsBucket;
 use stremio_core::types::resource::StreamSource;
 use stremio_core::Model;
+use url::Url;
 
 #[derive(Model, Clone)]
 #[model(Console)]
@@ -42,6 +44,8 @@ struct App {
     board: CatalogsWithExtra,
     search: CatalogsWithExtra,
     meta_details: MetaDetails,
+    /// An add-on that is looked at before it is installed.
+    addon_details: AddonDetails,
     continue_watching: ContinueWatchingPreview,
     /// Only keeps the library up to date; the console plays the film itself.
     player: Player,
@@ -69,6 +73,14 @@ enum Command {
     StopWatching { id: String },
     /// Takes a title out of the history.
     Forget { id: String },
+    /// Asks an address, as people write it, for its add-on.
+    CheckAddon { address: String },
+    CloseAddon,
+    /// The one that was asked for.
+    InstallAddon,
+    RemoveAddon { url: String },
+    /// Installs those of a new console that are missing.
+    StandardAddons,
     Stop,
 }
 
@@ -90,18 +102,54 @@ fn commands() -> &'static Commands {
 const OPEN_FILMS_URL: &str =
     "https://cdn.jsdelivr.net/gh/ori00fit-tech/Stremio-PS4@d33988eda503a2f3f33e5060ab0b9c80d04e66ab/addon/manifest.json";
 
-/// Never for a signed-in user: the list of add-ons is then theirs, on every device.
-fn add_open_films(profile: &mut Profile) {
-    if profile.auth.is_some() {
-        return;
-    }
-    let films = Descriptor {
+fn open_films() -> Descriptor {
+    Descriptor {
         manifest: serde_json::from_str(include_str!("../../addon/manifest.json")).expect("bundled manifest"),
         transport_url: OPEN_FILMS_URL.parse().expect("bundled address"),
         flags: Default::default(),
+    }
+}
+
+/// `fresh`: there was no list of add-ons yet. In an old one it is only brought up to
+/// date: whoever removed it does not want it back. Never for a signed-in user: the list
+/// is then theirs, on every device.
+fn add_open_films(profile: &mut Profile, fresh: bool) {
+    if profile.auth.is_some() {
+        return;
+    }
+    let films = open_films();
+    match profile.addons.iter().position(|a| a.manifest.id == films.manifest.id) {
+        Some(at) => profile.addons[at] = films,
+        None if fresh => profile.addons.insert(0, films),
+        None => {}
+    }
+}
+
+fn standard_addons() -> impl Iterator<Item = Descriptor> {
+    std::iter::once(open_films()).chain(OFFICIAL_ADDONS.iter().cloned())
+}
+
+/// The address of a manifest from what people type or copy. The words of an error are for
+/// the screen; they never repeat the address, which may contain keys.
+fn addon_address(text: &str) -> Result<Url, &'static str> {
+    let text = text.trim();
+    let text = match text.split_once("://") {
+        Some(("stremio" | "https", rest)) => format!("https://{rest}"),
+        Some(("http", _)) => return Err("Only addresses with https can be used"),
+        Some(_) => return Err("This is not the address of an add-on"),
+        None => format!("https://{text}"),
     };
-    profile.addons.retain(|a| a.manifest.id != films.manifest.id);
-    profile.addons.insert(0, films);
+    let mut url: Url = text.parse().map_err(|_| "This is not the address of an add-on")?;
+    if !url.host_str().is_some_and(|h| h.contains('.')) || !url.username().is_empty() || url.password().is_some() {
+        return Err("This is not the address of an add-on");
+    }
+    url.set_fragment(None);
+    let path = url.path().trim_end_matches('/');
+    if !path.ends_with("/manifest.json") {
+        let path = format!("{}/manifest.json", path.strip_suffix("/configure").unwrap_or(path));
+        url.set_path(&path);
+    }
+    Ok(url)
 }
 
 /// What cannot be read is replaced by a fresh start, and that is in the log.
@@ -116,8 +164,10 @@ async fn load_context() -> Ctx {
     if let Err(error) = Console::migrate_storage_schema().await {
         env::log(&format!("storage: {error}"));
     }
-    let mut profile = stored::<Profile>(PROFILE_STORAGE_KEY).await.unwrap_or_default();
-    add_open_films(&mut profile);
+    let old = stored::<Profile>(PROFILE_STORAGE_KEY).await;
+    let fresh = old.is_none();
+    let mut profile = old.unwrap_or_default();
+    add_open_films(&mut profile, fresh);
     let uid = profile.uid();
     let mut library = LibraryBucket::new(uid.clone(), vec![]);
     for key in [LIBRARY_RECENT_STORAGE_KEY, LIBRARY_STORAGE_KEY] {
@@ -192,6 +242,16 @@ struct Watching {
     ended: Option<bool>,
 }
 
+/// What stremio-core does not keep for us.
+#[derive(Default)]
+struct Session {
+    watching: Watching,
+    /// Sent last. The player changes every second, they do not.
+    subtitles: String,
+    /// Why the address of an add-on was not even asked.
+    refused: Option<&'static str>,
+}
+
 fn send_time(core: &Core, time: u64, duration: u64, jumped: bool) {
     let device = "ps4".to_owned();
     let action = if jumped {
@@ -233,7 +293,8 @@ fn catch_up(core: &Core, watching: &mut Watching) {
     }
 }
 
-fn execute(core: &Core, command: Command, watching: &mut Watching) {
+fn execute(core: &Core, command: Command, session: &mut Session) {
+    let watching = &mut session.watching;
     match command {
         Command::Board => load_catalogs(core, || AppField::Board, vec![]),
         Command::BoardRows { from, to } => load_rows(core, AppField::Board, from, to),
@@ -297,12 +358,54 @@ fn execute(core: &Core, command: Command, watching: &mut Watching) {
         }
         Command::StopWatching { id } => dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::RewindLibraryItem(id))),
         Command::Forget { id } => dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::RemoveFromLibrary(id))),
+        Command::CheckAddon { address } => match addon_address(&address) {
+            Ok(transport_url) => {
+                session.refused = None;
+                let action = Action::Load(ActionLoad::AddonDetails(AddonSelected { transport_url }));
+                dispatch(core, AppField::AddonDetails, action);
+            }
+            Err(error) => {
+                session.refused = Some(error);
+                publish(core, &AppField::AddonDetails, session);
+            }
+        },
+        Command::CloseAddon => {
+            session.refused = None;
+            dispatch(core, AppField::AddonDetails, Action::Unload);
+        }
+        Command::InstallAddon => {
+            let found = core.model().expect("model").addon_details.remote_addon.clone();
+            if let Some(Loadable::Ready(addon)) = found.map(|a| a.content) {
+                env::log(&format!("core: installing '{}'", addon.manifest.name));
+                dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::InstallAddon(addon)));
+            }
+        }
+        Command::RemoveAddon { url } => {
+            let addons = core.model().expect("model").ctx.profile.addons.clone();
+            if let Some(addon) = addons.into_iter().find(|a| a.transport_url.as_str() == url) {
+                env::log(&format!("core: removing '{}'", addon.manifest.name));
+                dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::UninstallAddon(addon)));
+            }
+        }
+        Command::StandardAddons => {
+            let installed = core.model().expect("model").ctx.profile.addons.clone();
+            for addon in standard_addons().filter(|a| installed.iter().all(|i| i.manifest.id != a.manifest.id)) {
+                dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::InstallAddon(addon)));
+            }
+        }
         Command::Stop => {}
     }
 }
 
-/// `subtitles`: what was last sent. The player changes every second, they do not.
-fn publish(core: &Core, field: &AppField, subtitles: &mut String) {
+fn publish(core: &Core, field: &AppField, session: &mut Session) {
+    if *field == AppField::Ctx {
+        let model = core.model().expect("model");
+        let missing = standard_addons().any(|s| model.ctx.profile.addons.iter().all(|a| a.manifest.id != s.manifest.id));
+        match serde_json::to_string(&view::addons(&model.ctx, missing)) {
+            Ok(json) => env::publish("addons", &json),
+            Err(error) => env::log(&format!("view: addons: {error}")),
+        }
+    }
     let model = core.model().expect("model");
     let (part, json) = match field {
         AppField::Board | AppField::ContinueWatching => {
@@ -313,15 +416,16 @@ fn publish(core: &Core, field: &AppField, subtitles: &mut String) {
         }
         AppField::Search => ("search", serde_json::to_string(&view::catalogs(&model.search, &model.ctx))),
         AppField::MetaDetails => ("details", serde_json::to_string(&view::details(&model.meta_details, &model.ctx))),
+        AppField::AddonDetails => ("addon", serde_json::to_string(&view::addon_page(&model.addon_details, session.refused))),
         AppField::Ctx => ("history", serde_json::to_string(&view::history(&model.ctx))),
         AppField::Player => ("subtitles", serde_json::to_string(&view::subtitles(&model.player, &model.ctx))),
     };
     match json {
-        Ok(json) if part == "subtitles" && json == *subtitles => {}
+        Ok(json) if part == "subtitles" && json == session.subtitles => {}
         Ok(json) => {
             env::publish(part, &json);
             if part == "subtitles" {
-                *subtitles = json;
+                session.subtitles = json;
             }
         }
         Err(error) => env::log(&format!("view: {part}: {error}")),
@@ -344,18 +448,18 @@ async fn run(mut commands: UnboundedReceiver<Command>) {
         board: Default::default(),
         search: Default::default(),
         meta_details: Default::default(),
+        addon_details: Default::default(),
     };
     let (core, events) = Core::new(model, vec![], 1000);
     // Several changes often come at once; each part is only sent on once then.
     let mut events = events.ready_chunks(64).fuse();
-    let mut watching = Watching::default();
-    let mut subtitles = String::new();
-    publish(&core, &AppField::Ctx, &mut subtitles);
+    let mut session = Session::default();
+    publish(&core, &AppField::Ctx, &mut session);
     loop {
         select! {
             command = commands.next() => match command {
                 None | Some(Command::Stop) => return,
-                Some(command) => execute(&core, command, &mut watching),
+                Some(command) => execute(&core, command, &mut session),
             },
             batch = events.next() => {
                 let mut changed: Vec<AppField> = vec![];
@@ -373,13 +477,17 @@ async fn run(mut commands: UnboundedReceiver<Command>) {
                     }
                 }
                 if changed.contains(&AppField::Player) {
-                    catch_up(&core, &mut watching);
+                    catch_up(&core, &mut session.watching);
                 }
                 // The page of a title says where its film was left.
-                if changed.contains(&AppField::Ctx) && !changed.contains(&AppField::MetaDetails) {
-                    changed.push(AppField::MetaDetails);
+                if changed.contains(&AppField::Ctx) {
+                    for field in [AppField::MetaDetails, AppField::AddonDetails] {
+                        if !changed.contains(&field) {
+                            changed.push(field);
+                        }
+                    }
                 }
-                changed.iter().for_each(|field| publish(&core, field, &mut subtitles));
+                changed.iter().for_each(|field| publish(&core, field, &mut session));
             },
         }
     }
@@ -463,6 +571,9 @@ mod tests {
         if url.ends_with("/subtitles/movie/tt2285752.json") {
             return (200, r#"{"subtitles":[{"id":"7","lang":"ara","url":"https://subs/7","m":"i"},{"id":"8","lang":"eng","url":"https://subs/8","label":"Eight"}]}"#);
         }
+        if url == "https://mine.example/key/manifest.json" {
+            return (200, r#"{"id":"mine","version":"1.2.3","name":"Mine","types":["movie"],"resources":["catalog",{"name":"stream","types":["movie"]}],"catalogs":[{"type":"movie","id":"mine"}]}"#);
+        }
         if url.contains("watchhub") {
             return (0, "no network");
         }
@@ -516,6 +627,12 @@ mod tests {
             4 => part == "history" && json["rows"][0]["items"][0]["progress"] == 0,
             5 => part == "history" && json["rows"][0]["items"][0]["progress"] == 1,
             6 => part == "history" && json["rows"].as_array().is_some_and(|r| r.is_empty()),
+            7 => part == "addon" && json["error"] != serde_json::Value::Null,
+            8 => part == "addon" && json["addon"]["name"] == "Mine",
+            // Its row comes last, and nothing of the others is asked for again.
+            9 => part == "board" && json["rows"].as_array().unwrap().last().unwrap()["addon"] == "Mine",
+            10 => part == "addons" && json["installed"][0]["name"] != "Open Films",
+            11 => part == "addons" && json["standard_missing"] == false,
             _ => false,
         };
         console.states.push((part.to_owned(), json));
@@ -535,10 +652,46 @@ mod tests {
                     command(r#"{"command":"play_ended","failed":false}"#);
                 }
                 5 => command(r#"{"command":"forget","id":"tt2285752"}"#),
+                6 => {
+                    command(r#"{"command":"close_addon"}"#);
+                    command(r#"{"command":"check_addon","address":"http://mine.example"}"#);
+                }
+                7 => command(r#"{"command":"check_addon","address":" stremio://mine.example/key/configure "}"#),
+                8 => command(r#"{"command":"install_addon"}"#),
+                9 => {
+                    command(r#"{"command":"remove_addon","url":"https://v3-cinemeta.strem.io/manifest.json"}"#); // refused
+                    command(&format!(r#"{{"command":"remove_addon","url":"{OPEN_FILMS_URL}"}}"#));
+                }
+                10 => command(r#"{"command":"standard_addons"}"#),
                 _ => core_stop(),
             }
             console.step += 1;
         }
+    }
+
+    #[test]
+    fn addresses_of_addons() {
+        let ok = |text: &str| addon_address(text).unwrap().to_string();
+        for text in ["a.b/manifest.json", "https://a.b", " stremio://a.b/configure ", "https://a.b/configure/", "a.b/manifest.json#x"] {
+            assert_eq!(ok(text), "https://a.b/manifest.json", "{text}");
+        }
+        assert_eq!(ok("https://a.b/k=v%7C/manifest.json?x=1"), "https://a.b/k=v%7C/manifest.json?x=1");
+        for text in ["", " ", "http://a.b", "ftp://a.b", "a", "https://", "https://u:p@a.b", "two words.x", "javascript:x"] {
+            assert!(addon_address(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn removed_films_stay_away() {
+        let mut profile = Profile::default();
+        add_open_films(&mut profile, true);
+        assert_eq!(profile.addons[0].manifest.name, "Open Films");
+        profile.addons.swap(0, 1);
+        add_open_films(&mut profile, false);
+        assert_eq!(profile.addons[1].manifest.name, "Open Films");
+        profile.addons.remove(1);
+        add_open_films(&mut profile, false);
+        assert!(profile.addons.iter().all(|a| a.manifest.name != "Open Films"));
     }
 
     #[test]
@@ -551,8 +704,13 @@ mod tests {
         command(r#"{"command":"board"}"#);
         unsafe { core_run(&host) };
 
-        assert_eq!(console.step, 7, "{:?}", console.logs);
-        let board = &console.states.iter().filter(|s| s.0 == "board").last().unwrap().1;
+        assert_eq!(console.step, 12, "{:?}", console.logs);
+        // Before the add-ons changed.
+        let earlier = |part: &str| {
+            let states = console.states.iter().take_while(|s| s.0 != "addon" || s.1["error"].is_null());
+            &states.filter(|s| s.0 == part).last().unwrap().1
+        };
+        let board = earlier("board");
         let row = &board["rows"][2];
         assert_eq!((&row["addon"], &row["index"]), (&"Cinemeta".into(), &1.into()));
         assert_eq!(row["items"][0]["poster"], "https://pictures/1");
@@ -572,7 +730,7 @@ mod tests {
         assert_eq!(library["items"]["tt2285752"]["removed"], true);
         assert!(console.stored["streams"].len() > 100);
 
-        let details = &console.states.iter().filter(|s| s.0 == "details").last().unwrap().1;
+        let details = earlier("details");
         assert_eq!((&details["resume_ms"], &details["streams"][0]["last"]), (&0.into(), &true.into()));
         assert_eq!((&details["rating"], &details["genres"][0]), (&"7.5".into(), &"Drama".into()));
         let streams = details["streams"].as_array().unwrap();
@@ -582,6 +740,19 @@ mod tests {
         assert!(streams[1..].iter().all(|s| s["url"] == "" && s["reason"] != ""));
         assert_eq!(details["streams_failed"], serde_json::json!(["WatchHub"])); // others said 404
         assert!(console.stored.contains_key("schema_version"));
+
+        let last = |part: &str| &console.states.iter().filter(|s| s.0 == part).last().unwrap().1;
+        assert_eq!((&last("addon")["installed"], &last("addon")["addon"]["offers"][1]), (&true.into(), &"stream".into()));
+        let names: Vec<_> = last("addons")["installed"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"Cinemeta") && names.contains(&"Mine") && names.last() == Some(&"Open Films"), "{names:?}");
+        assert!(!names.iter().any(|n| n.starts_with("Local Files")));
+        assert!(console.stored.contains_key("profile"));
+        // A refusal stays until the next address.
+        let pages = console.states.iter().filter(|s| s.0 == "addon").map(|s| &s.1).skip_while(|p| p["error"].is_null());
+        let next = pages.skip_while(|p| !p["error"].is_null()).next().unwrap();
+        assert!(next["loading"] == true || next["addon"] != serde_json::Value::Null);
+        // The addresses of add-ons may contain keys.
+        assert!(console.logs.iter().all(|l| !l.contains("/key")), "{:?}", console.logs);
 
         // The add-on's own subtitles, asked for once per film and gone after it.
         let subtitles: Vec<_> = console.states.iter().filter(|s| s.0 == "subtitles").map(|s| &s.1).collect();

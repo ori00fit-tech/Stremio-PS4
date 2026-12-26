@@ -223,6 +223,9 @@ void test_tracks(FileIo& io) {
               cues[7].end_us - cues[7].start_us == 1500000 &&
               cues[7].text == "Sous-titre fran\u00e7ais num\u00e9ro 7\nDeuxi\u00e8me ligne : \u00e9 \u00e0 \u00e7 \u0153",
           "tracks: second subtitles");
+    check(demuxer.start_with(1) && info.audio_track == 1 && run(1, -1, 0, cues) == low, "tracks: started with the second");
+    check(!demuxer.start_with(7) || !info.has_audio, "tracks: none like that");
+    check(demuxer.start_with(0) && info.audio_track == 0, "tracks: started with the first");
     run(0, 0, 8900000, cues);
     check(cues.size() == 6 && cues[0].text == "English subtitle number 4", "tracks: subtitles after a jump");
     check(run(-1, -1, 0, cues) == 0 && !info.has_audio && cues.empty(), "tracks: none");

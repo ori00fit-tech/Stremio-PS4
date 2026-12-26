@@ -85,6 +85,7 @@ private:
     int64_t stalled_at_us_ = 0;  // a stall that is in the log, 0: none
     uint64_t opened_at_ = 0, open_timeout_us_ = 0;
     int audio_choice_ = -1, subtitle_choice_ = -1;
+    std::function<int(const std::vector<Track>&, int)> choose_sound_;
     std::vector<Cue> file_cues_;
     int64_t subtitle_delay_us_ = 0;
     int64_t position_us_ = 0;

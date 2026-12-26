@@ -31,12 +31,21 @@ public:
     virtual void stop_watching(const std::string& id) = 0;
     virtual void forget(const std::string& id) = 0;
 
+    // Looks what is at an address, as people write it: addon_page() has the answer.
+    virtual void check_addon(const std::string& address) = 0;
+    virtual void close_addon() = 0;
+    virtual void install_addon() = 0;  // the one that was found
+    virtual void remove_addon(const std::string& url) = 0;
+    virtual void restore_addons() = 0;  // those of a new console
+
     // The newest content, never null. `version` grows with every change.
     virtual std::shared_ptr<const Catalogs> board() const = 0;
     virtual std::shared_ptr<const Catalogs> search_results() const = 0;
     virtual std::shared_ptr<const Catalogs> history() const = 0;  // the last played first
     virtual std::shared_ptr<const Details> details() const = 0;
     virtual std::shared_ptr<const AddonSubtitles> subtitles() const = 0;
+    virtual std::shared_ptr<const Addons> addons() const = 0;
+    virtual std::shared_ptr<const AddonPage> addon_page() const = 0;
     virtual uint32_t version() const = 0;
 };
 

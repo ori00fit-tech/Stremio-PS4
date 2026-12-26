@@ -2,6 +2,7 @@
 // Usage: simulator <folder for data and pictures> <step>...
 //   up down left right cross circle triangle square l1 r1 options   press a button
 //   search=<text>   what the console's keyboard would return
+//   addon=<address>   the same for the address of an add-on
 //   wait            until nothing has changed for a second, at most 20
 //   watch=<min>/<min>   what the player would tell of the stream chosen last: where it
 //                   was left, and how long it is
@@ -81,7 +82,8 @@ int main(int argc, char** argv) {
     stremio::Service service({web, folder + "/core", folder + "/web", log});
     service.start();
     ui::ImageLoader images(web, folder + "/images", log);
-    app::Shell shell(service, images, font, "simulator");
+    app::KeptSettings settings(folder + "/settings.json");
+    app::Shell shell(service, images, font, settings, "simulator");
     shell.start();
 
     constexpr int kW = 1920, kH = 1080;
@@ -111,6 +113,7 @@ int main(int argc, char** argv) {
         for (const auto& [name, button] : buttons)
             if (step == name) shell.press(button);
         if (step.compare(0, 7, "search=") == 0) shell.search(step.substr(7));
+        if (step.compare(0, 6, "addon=") == 0) shell.check_addon(step.substr(6));
         unsigned at = 0, length = 0;
         if (std::sscanf(step.c_str(), "watch=%u/%u", &at, &length) == 2) {
             service.play_started(playing);

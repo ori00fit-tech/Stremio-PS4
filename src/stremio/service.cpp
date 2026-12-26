@@ -70,6 +70,8 @@ struct Service::Callbacks {
         if (name == "search") replace(s, s.search_, text);
         if (name == "history") replace(s, s.history_, text);
         if (name == "subtitles") replace(s, s.subtitles_, text);
+        if (name == "addons") replace(s, s.addons_, text);
+        if (name == "addon") replace(s, s.addon_page_, text);
         if (name == "details") replace(s, s.details_, text);
     }
 
@@ -83,7 +85,9 @@ Service::Service(Options options)
       search_(std::make_shared<Catalogs>()),
       history_(std::make_shared<Catalogs>()),
       details_(std::make_shared<Details>()),
-      subtitles_(std::make_shared<AddonSubtitles>()) {}
+      subtitles_(std::make_shared<AddonSubtitles>()),
+      addons_(std::make_shared<Addons>()),
+      addon_page_(std::make_shared<AddonPage>()) {}
 
 Service::~Service() {
     core_stop();
@@ -186,6 +190,11 @@ void Service::play_at(uint64_t ms, uint64_t length_ms, bool jumped) {
 void Service::play_ended(bool failed) { send({{"command", "play_ended"}, {"failed", failed}}); }
 void Service::stop_watching(const std::string& id) { send({{"command", "stop_watching"}, {"id", id}}); }
 void Service::forget(const std::string& id) { send({{"command", "forget"}, {"id", id}}); }
+void Service::check_addon(const std::string& address) { send({{"command", "check_addon"}, {"address", address}}); }
+void Service::close_addon() { send({{"command", "close_addon"}}); }
+void Service::install_addon() { send({{"command", "install_addon"}}); }
+void Service::remove_addon(const std::string& url) { send({{"command", "remove_addon"}, {"url", url}}); }
+void Service::restore_addons() { send({{"command", "standard_addons"}}); }
 
 std::shared_ptr<const Catalogs> Service::board() const {
     const platform::Lock lock(mutex_);
@@ -206,6 +215,14 @@ std::shared_ptr<const Details> Service::details() const {
 std::shared_ptr<const AddonSubtitles> Service::subtitles() const {
     const platform::Lock lock(mutex_);
     return subtitles_;
+}
+std::shared_ptr<const Addons> Service::addons() const {
+    const platform::Lock lock(mutex_);
+    return addons_;
+}
+std::shared_ptr<const AddonPage> Service::addon_page() const {
+    const platform::Lock lock(mutex_);
+    return addon_page_;
 }
 uint32_t Service::version() const {
     const platform::Lock lock(mutex_);

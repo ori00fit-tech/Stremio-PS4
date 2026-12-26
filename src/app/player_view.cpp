@@ -8,6 +8,23 @@
 namespace app {
 using namespace ui;
 namespace {
+constexpr const char* kNames[][2] = {
+    {"en eng", "English"}, {"ar ara", "Arabic"}, {"fr fre fra", "French"}, {"es spa spl", "Spanish"},
+    {"de ger deu", "German"}, {"it ita", "Italian"}, {"pt por pob pb", "Portuguese"}, {"nl dut nld", "Dutch"},
+    {"tr tur", "Turkish"}, {"fa per fas", "Persian"}, {"ur urd", "Urdu"}, {"he heb", "Hebrew"},
+    {"ru rus", "Russian"}, {"uk ukr", "Ukrainian"}, {"pl pol", "Polish"}, {"cs cze ces", "Czech"},
+    {"sv swe", "Swedish"}, {"da dan", "Danish"}, {"no nor nob", "Norwegian"}, {"fi fin", "Finnish"},
+    {"el gre ell", "Greek"}, {"ro rum ron", "Romanian"}, {"hu hun", "Hungarian"}, {"bg bul", "Bulgarian"},
+    {"hr hrv", "Croatian"}, {"sr srp scc", "Serbian"}, {"ja jpn", "Japanese"}, {"ko kor", "Korean"},
+    {"zh chi zho", "Chinese"}, {"hi hin", "Hindi"}, {"id ind", "Indonesian"}, {"vi vie", "Vietnamese"},
+    {"th tha", "Thai"}, {"ms may msa", "Malay"}, {"sk slo slk", "Slovak"}, {"sl slv", "Slovenian"},
+    {"bs bos", "Bosnian"}, {"mk mac mkd", "Macedonian"}, {"sq alb sqi", "Albanian"}, {"et est", "Estonian"},
+    {"lv lav", "Latvian"}, {"lt lit", "Lithuanian"}, {"is ice isl", "Icelandic"}, {"ca cat", "Catalan"},
+    {"eu baq eus", "Basque"}, {"gl glg", "Galician"}, {"ka geo kat", "Georgian"}, {"hy arm hye", "Armenian"},
+    {"az aze", "Azerbaijani"}, {"ku kur", "Kurdish"}, {"bn ben", "Bengali"}, {"ta tam", "Tamil"},
+    {"te tel", "Telugu"}, {"ml mal", "Malayalam"}, {"si sin", "Sinhala"}, {"tl tgl fil", "Filipino"},
+    {"zht", "Chinese (traditional)"}, {"zhe ze", "Chinese and English"}};
+
 std::string clock(uint64_t ms, bool hours) {
     char buffer[32];
     const auto s = static_cast<unsigned long>(ms / 1000);
@@ -82,28 +99,19 @@ void draw_subtitle(ui::Canvas& c, const ui::Font& font, const std::string& text,
 }
 
 std::string language_name(const std::string& code) {
-    static constexpr const char* kNames[][2] = {
-        {"en eng", "English"}, {"ar ara", "Arabic"}, {"fr fre fra", "French"}, {"es spa spl", "Spanish"},
-        {"de ger deu", "German"}, {"it ita", "Italian"}, {"pt por pob pb", "Portuguese"}, {"nl dut nld", "Dutch"},
-        {"tr tur", "Turkish"}, {"fa per fas", "Persian"}, {"ur urd", "Urdu"}, {"he heb", "Hebrew"},
-        {"ru rus", "Russian"}, {"uk ukr", "Ukrainian"}, {"pl pol", "Polish"}, {"cs cze ces", "Czech"},
-        {"sv swe", "Swedish"}, {"da dan", "Danish"}, {"no nor nob", "Norwegian"}, {"fi fin", "Finnish"},
-        {"el gre ell", "Greek"}, {"ro rum ron", "Romanian"}, {"hu hun", "Hungarian"}, {"bg bul", "Bulgarian"},
-        {"hr hrv", "Croatian"}, {"sr srp scc", "Serbian"}, {"ja jpn", "Japanese"}, {"ko kor", "Korean"},
-        {"zh chi zho", "Chinese"}, {"hi hin", "Hindi"}, {"id ind", "Indonesian"}, {"vi vie", "Vietnamese"},
-        {"th tha", "Thai"}, {"ms may msa", "Malay"}, {"sk slo slk", "Slovak"}, {"sl slv", "Slovenian"},
-        {"bs bos", "Bosnian"}, {"mk mac mkd", "Macedonian"}, {"sq alb sqi", "Albanian"}, {"et est", "Estonian"},
-        {"lv lav", "Latvian"}, {"lt lit", "Lithuanian"}, {"is ice isl", "Icelandic"}, {"ca cat", "Catalan"},
-        {"eu baq eus", "Basque"}, {"gl glg", "Galician"}, {"ka geo kat", "Georgian"}, {"hy arm hye", "Armenian"},
-        {"az aze", "Azerbaijani"}, {"ku kur", "Kurdish"}, {"bn ben", "Bengali"}, {"ta tam", "Tamil"},
-        {"te tel", "Telugu"}, {"ml mal", "Malayalam"}, {"si sin", "Sinhala"}, {"tl tgl fil", "Filipino"},
-        {"zht", "Chinese (traditional)"}, {"zhe ze", "Chinese and English"}};
     if (code.empty() || code == "und") return "Unknown";
     for (const auto& [codes, name] : kNames)
         if ((' ' + std::string(codes) + ' ').find(' ' + code + ' ') != std::string::npos) return name;
     // "pt-BR"
     if (const size_t dash = code.find_first_of("-_"); dash == 2 || dash == 3) return language_name(code.substr(0, dash));
     return code;
+}
+
+std::vector<std::string> language_names() {
+    std::vector<std::string> names;
+    for (const auto& [codes, name] : kNames) names.push_back(name);
+    std::sort(names.begin(), names.end());
+    return names;
 }
 
 }  // namespace app

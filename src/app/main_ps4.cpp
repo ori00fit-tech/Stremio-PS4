@@ -70,6 +70,9 @@ private:
     std::unique_ptr<ui::ImageLoader> images_;
     std::unique_ptr<app::Shell> shell_;
     std::string crash_report_;
+    std::string folder_;   // of the data, "" when there is none
+    std::string address_;  // typed last, to correct it
+    std::unique_ptr<app::KeptSettings> settings_;
     bool redraw_ = true, exit_ = false;
     uint64_t draws_ = 0, draw_us_ = 0, slowest_us_ = 0;
 };
@@ -100,6 +103,21 @@ void App::act(const app::Shell::Action& action) {
             const auto result = input::edit_text("Search films and series", false, text, error, [this] { draw(); });
             if (result == input::KeyboardResult::Done) shell_->search(text);
             if (result == input::KeyboardResult::Failed) shell_->show_message(error);
+            break;
+        }
+        case Kind::AskAddress: {
+            std::string error;
+            const auto result = input::edit_text("Address of the add-on", false, address_, error, [this] { draw(); });
+            if (result == input::KeyboardResult::Done) shell_->check_addon(address_);
+            if (result == input::KeyboardResult::Failed) shell_->show_message(error);
+            break;
+        }
+        case Kind::ReadAddress: {
+            std::string text;
+            if (!folder_.empty()) platform::read_file(folder_ + "/addon.txt", text);
+            const size_t from = text.find_first_not_of(" \r\n\t\xEF\xBB\xBF");
+            if (from == std::string::npos) shell_->show_message("There is no address in " + folder_ + "/addon.txt");
+            else shell_->check_addon(text.substr(from, text.find_first_of("\r\n", from) - from));
             break;
         }
         case Kind::Play: {
@@ -140,15 +158,17 @@ int App::run() {
     if (const int rc = http_.init(); rc < 0)
         app::logf("http: %s failed 0x%08X", http_.failed_step(), static_cast<unsigned>(rc));
 
-    const std::string folder = data_folder();
+    folder_ = data_folder();
+    const std::string& folder = folder_;
     app::logf("data: '%s'", folder.c_str());
     const auto in = [&](const char* sub) { return folder.empty() ? std::string() : folder + sub; };
     const auto log = [](const std::string& line) { app::logf("%s", line.c_str()); };
     const network::WebFactory web = [this] { return std::make_unique<network::ConsoleWeb>(http_); };
-    player_ = std::make_unique<app::PlayerScreen>(display_, font_, pad_, http_, in("/settings.json"));
+    settings_ = std::make_unique<app::KeptSettings>(in("/settings.json"));
+    player_ = std::make_unique<app::PlayerScreen>(display_, font_, pad_, http_, *settings_);
     images_ = std::make_unique<ui::ImageLoader>(web, in("/images"), log);
     service_ = std::make_unique<stremio::Service>(stremio::Service::Options{web, in("/core"), in("/web"), log});
-    shell_ = std::make_unique<app::Shell>(*service_, *images_, font_, APP_VERSION);
+    shell_ = std::make_unique<app::Shell>(*service_, *images_, font_, *settings_, APP_VERSION);
     if (!crash_report_.empty()) shell_->show_message("The last run ended with an error. The report is in the log.");
     if (folder.empty()) shell_->show_message("No folder can be written to: nothing is kept.");
     platform::prepare_rust();

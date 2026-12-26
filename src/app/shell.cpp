@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "app/player_view.h"
 #include "ui/theme.h"
 
 namespace app {
@@ -16,8 +17,10 @@ constexpr int kPosterW = 200, kPosterH = 300, kGap = 26;
 constexpr int kRowTitle = 58, kRowHeight = kRowTitle + kPosterH + 80;
 constexpr int kRowsTop = 128, kFooter = 72;
 constexpr int kListRow = 84, kListGap = 8, kListRows = 5;
-const char* const kMenu[] = {"Watch history", "Load everything again", "Test screens", "Close the application"};
-constexpr int kMenuCount = 4;
+const char* const kMenu[] = {"Watch history", "Add-ons", "Settings", "Load everything again", "Test screens", "Close the application"};
+constexpr int kMenuCount = 6;
+constexpr int kSettingCount = 3;
+constexpr int kAddonRows = 7;  // on the screen
 
 std::string type_name(const std::string& type) {
     if (type == "movie") return "Films";
@@ -50,6 +53,33 @@ std::string clock_text(uint64_t ms) {
     if (s >= 3600) std::snprintf(text, sizeof text, "%lu:%02lu:%02lu", s / 3600, s / 60 % 60, s % 60);
     else std::snprintf(text, sizeof text, "%lu:%02lu", s / 60, s % 60);
     return text;
+}
+
+// "", then the languages.
+std::string next_language(const std::string& now, int step) {
+    auto names = language_names();
+    names.insert(names.begin(), "");
+    const auto at = std::find(names.begin(), names.end(), now);
+    const int count = static_cast<int>(names.size()), from = at == names.end() ? 0 : static_cast<int>(at - names.begin());
+    return names[static_cast<size_t>((from + step + count) % count)];
+}
+
+std::string offers_text(const stremio::Addon& addon) {
+    std::vector<std::string> parts;
+    for (const auto& o : addon.offers) {
+        if (o == "catalog") parts.push_back("lists");
+        else if (o == "meta") parts.push_back("descriptions");
+        else if (o == "stream") parts.push_back(addon.torrents ? "torrents (cannot be played here)" : "streams");
+        else if (o == "subtitles") parts.push_back("subtitles");
+    }
+    return joined(parts, ", ");
+}
+
+// Only the server: the rest may contain keys, and people send photos of the screen.
+std::string server_name(const std::string& url) {
+    const size_t from = url.find("://");
+    if (from == std::string::npos) return "";
+    return url.substr(from + 3, url.find('/', from + 3) - from - 3);
 }
 
 // First entry of a list of `count` that keeps `at` in view.
@@ -108,7 +138,7 @@ void Shell::press(Button button) {
         menu_at_ = 0;
         return;
     }
-    if (button == Button::Triangle && screen_ != Screen::Title) {
+    if (button == Button::Triangle && (screen_ == Screen::Home || screen_ == Screen::Search || screen_ == Screen::History)) {
         action_.kind = Action::Kind::AskSearch;
         return;
     }
@@ -120,6 +150,18 @@ void Shell::press(Button button) {
             else press_rows(rows(), button);
             return;
         case Screen::Title: return press_title(button);
+        case Screen::Addons: return press_addons(button);
+        case Screen::Settings: return press_settings(button);
+        case Screen::Addon:
+            if (button == Button::Circle) {
+                screen_ = Screen::Addons;
+                library_.close_addon();
+            }
+            if (button == Button::Cross && addon_ && addon_->found && !addon_->installed && !addon_->needs_configuration && !installing_) {
+                installing_ = true;
+                library_.install_addon();
+            }
+            return;
     }
 }
 
@@ -129,19 +171,77 @@ void Shell::press_menu(Button button) {
     if (button == Button::Down) menu_at_ = (menu_at_ + 1) % kMenuCount;
     if (button != Button::Cross) return;
     menu_ = false;
-    if (menu_at_ == 0) {
-        if (screen_ == Screen::Title) close_title();
-        screen_ = Screen::History;
-    }
+    if (menu_at_ < 4) leave_title();
+    if (menu_at_ == 0) screen_ = Screen::History;
     if (menu_at_ == 1) {
-        if (screen_ == Screen::Title) close_title();
+        screen_ = Screen::Addons;
+        removing_.clear();
+    }
+    if (menu_at_ == 2) screen_ = Screen::Settings;
+    if (menu_at_ == 3) {
         screen_ = Screen::Home;
         home_ = {};
         asked_from_ = asked_to_ = -1;
         library_.retry();
     }
-    if (menu_at_ == 2) action_.kind = Action::Kind::Tests;
-    if (menu_at_ == 3) action_.kind = Action::Kind::Exit;
+    if (menu_at_ == 4) action_.kind = Action::Kind::Tests;
+    if (menu_at_ == 5) action_.kind = Action::Kind::Exit;
+}
+
+void Shell::leave_title() {
+    if (screen_ == Screen::Title) close_title();
+    if (screen_ == Screen::Addon) library_.close_addon();
+}
+
+// "By address", "From the file", the add-ons, and maybe "Put back".
+int Shell::addon_lines() const {
+    return addons_ ? 2 + static_cast<int>(addons_->installed.size()) + addons_->standard_missing : 2;
+}
+
+void Shell::check_addon(const std::string& address) {
+    if (address.find_first_not_of(" \r\n\t") == std::string::npos) return;
+    addon_.reset();
+    message_.clear();
+    installing_ = false;
+    screen_ = Screen::Addon;
+    dirty_ = true;
+    library_.close_addon();  // the same address may have failed before
+    library_.check_addon(address);
+}
+
+void Shell::press_addons(Button button) {
+    const int count = addon_lines(), at = addon_at_ - 2;
+    const std::string removing = std::move(removing_);
+    removing_.clear();
+    if (button == Button::Circle) screen_ = Screen::Home;
+    if (button == Button::Up) addon_at_ = std::max(0, addon_at_ - 1);
+    if (button == Button::Down) addon_at_ = std::min(count - 1, addon_at_ + 1);
+    if (button == Button::Triangle || (button == Button::Cross && addon_at_ == 0)) action_.kind = Action::Kind::AskAddress;
+    if (button == Button::Cross && addon_at_ == 1) action_.kind = Action::Kind::ReadAddress;
+    if (at < 0 || !addons_) return;
+    if (at >= static_cast<int>(addons_->installed.size())) {
+        if (button == Button::Cross) library_.restore_addons();
+        return;
+    }
+    if (button != Button::Square) return;
+    const stremio::Addon& addon = addons_->installed[static_cast<size_t>(at)];
+    if (addon.is_protected) return show_message(addon.name + " is needed for the lists and cannot be removed.");
+    if (removing == addon.url) return library_.remove_addon(addon.url);
+    removing_ = addon.url;
+    show_message("Square again removes " + addon.name + ".");
+}
+
+void Shell::press_settings(Button button) {
+    if (button == Button::Circle) screen_ = Screen::Home;
+    if (button == Button::Up) setting_at_ = std::max(0, setting_at_ - 1);
+    if (button == Button::Down) setting_at_ = std::min(kSettingCount - 1, setting_at_ + 1);
+    const int step = button == Button::Left ? -1 : button == Button::Right || button == Button::Cross ? 1 : 0;
+    if (step == 0) return;
+    Settings& s = settings_.now;
+    if (setting_at_ == 0) s.subtitles = next_language(s.subtitles, step);
+    if (setting_at_ == 1) s.subtitle_size = next_subtitle_size(s.subtitle_size, step);
+    if (setting_at_ == 2) s.sound = next_language(s.sound, step);
+    if (!settings_.save()) show_message("This cannot be written: it is only for now.");
 }
 
 void Shell::press_rows(Rows& rows, Button button) {
@@ -305,8 +405,30 @@ void Shell::take_rows(Rows& rows, std::shared_ptr<const stremio::Catalogs> conte
     rows.row = std::clamp(rows.row, 0, std::max(0, static_cast<int>(rows.visible.size()) - 1));
 }
 
+void Shell::notice_new_rows() {
+    std::string known;
+    for (const auto& row : home_.content->rows)
+        if (row.type != stremio::kContinue) known += std::to_string(row.index) + row.addon + '\n' + row.type + '\n' + row.title + '\n';
+    if (known == rows_known_) return;
+    rows_known_ = known;
+    asked_from_ = asked_to_ = -1;
+}
+
 void Shell::take_content() {
     take_rows(home_, library_.board());
+    notice_new_rows();
+    addons_ = library_.addons();
+    addon_at_ = std::clamp(addon_at_, 0, addon_lines() - 1);
+    if (screen_ == Screen::Addon) {
+        addon_ = library_.addon_page();
+        if (installing_ && addon_->installed) {
+            installing_ = false;
+            screen_ = Screen::Addons;
+            addon_at_ = 1 + static_cast<int>(addons_->installed.size());  // it is the last one
+            show_message(addon_->addon.name + " is installed.");
+            library_.close_addon();
+        }
+    }
     take_rows(history_, library_.history());
     const auto found = library_.search_results();
     if (searching_ && found->query == query_) take_rows(search_, found);
@@ -363,7 +485,7 @@ bool Shell::update(uint64_t now) {
     const double seconds = std::min(0.05, static_cast<double>(now - moved_at_us_) / 1e6);
     moved_at_us_ = now;
     const double step = 1 - std::exp(-14 * seconds);
-    if (screen_ != Screen::Title) {
+    if (screen_ == Screen::Home || screen_ == Screen::Search || screen_ == Screen::History) {
         Rows& rows = this->rows();
         if (!rows.visible.empty()) {
             // Two rows fit: the one with the focus is the upper one, except at the end.
@@ -388,6 +510,12 @@ void Shell::draw(Canvas& c) {
     c.no_clip();
     if (screen_ == Screen::Title) {
         draw_title(c);
+    } else if (screen_ == Screen::Addons) {
+        draw_addons(c);
+    } else if (screen_ == Screen::Addon) {
+        draw_addon(c);
+    } else if (screen_ == Screen::Settings) {
+        draw_settings(c);
     } else {
         c.rect(0, 0, c.width(), c.height(), kBackground);
         const bool home = screen_ == Screen::Home, history = screen_ == Screen::History;
@@ -582,6 +710,106 @@ void Shell::draw_episodes(Canvas& c, int y) {
         c.text(font_, kMargin + 120, y + 53, 30, kText, v.title, right - 220);
         c.text(font_, right - 28 - Canvas::measure(font_, 24, v.released), y + 53, 24, kFaint, v.released);
     }
+}
+
+void Shell::draw_heading(Canvas& c, const std::string& title, const std::string& more) {
+    c.rect(0, 0, c.width(), c.height(), kBackground);
+    const int end = c.text(font_, kMargin, 92, 46, kText, title);
+    c.text(font_, end + 28, 92, 28, kMuted, more, c.width() - kMargin);
+}
+
+int Shell::draw_line(Canvas& c, int n, bool here) {
+    constexpr int kEach = 116;
+    const int y = kRowsTop + 16 + n * kEach;
+    c.rect(kMargin, y, c.width() - 2 * kMargin, kEach - 10, here ? kCardFocus : kCard);
+    if (here) c.rect(kMargin, y, 8, kEach - 10, kAccent);
+    return y + 46;
+}
+
+void Shell::draw_addons(Canvas& c) {
+    draw_heading(c, "Add-ons", "They bring the lists, the streams and the subtitles");
+    const int right = c.width() - kMargin - 28, count = addon_lines(), first = first_shown(addon_at_, count, kAddonRows);
+    const auto action = [&](int y, const char* name, const char* more) {
+        c.text(font_, kMargin + 32, y, 30, kText, name);
+        c.text(font_, kMargin + 32, y + 38, 22, kMuted, more, right);
+    };
+    const int added = addons_ ? static_cast<int>(addons_->installed.size()) : 0;
+    for (int i = first; i < std::min(count, first + kAddonRows); ++i) {
+        const int y = draw_line(c, i - first, i == addon_at_);
+        if (i == 0) {
+            action(y, "Add by address", "Type it with the keyboard of the console, a USB keyboard works too");
+        } else if (i == 1) {
+            action(y, "Add from the file addon.txt", "For long addresses: put one into /data/stremio-ps4/addon.txt, for example with FTP");
+        } else if (i - 2 >= added) {
+            action(y, "Put the first add-ons back", "Installs those that came with the application and were removed");
+        } else {
+            const stremio::Addon& a = addons_->installed[static_cast<size_t>(i - 2)];
+            const std::string side = a.is_protected ? "Always installed" : server_name(a.url);
+            const int side_x = right - Canvas::measure(font_, 22, side);
+            c.text(font_, side_x, y, 22, kFaint, side);
+            const int end = c.text(font_, kMargin + 32, y, 30, kText, one_line(a.name), side_x - 160);
+            c.text(font_, end + 16, y, 22, kFaint, a.version, side_x - 24);
+            const std::string offers = offers_text(a), text = one_line(a.description);
+            c.text(font_, kMargin + 32, y + 38, 22, kMuted, joined({offers, text}, "   \u00b7   "), right);
+        }
+    }
+    const int at = addon_at_ - 2;
+    const bool removable = at >= 0 && at < added && !addons_->installed[static_cast<size_t>(at)].is_protected;
+    if (at >= 0 && at < added) {
+        if (removable) draw_hints(c, {{"Square", "Remove"}, {"Triangle", "Add"}, {"Circle", "Back"}});
+        else draw_hints(c, {{"Triangle", "Add"}, {"Circle", "Back"}});
+    } else {
+        draw_hints(c, {{"Cross", at < 0 ? "Add" : "Put back"}, {"Circle", "Back"}});
+    }
+}
+
+void Shell::draw_addon(Canvas& c) {
+    draw_heading(c, "Add an add-on", "");
+    const int right = c.width() - kMargin;
+    if (!addon_ || (!addon_->found && addon_->error.empty())) {
+        c.text(font_, kMargin, 220, 34, kMuted, "Asking...");
+        return draw_hints(c, {{"Circle", "Back"}});
+    }
+    if (!addon_->found) {
+        c.text(font_, kMargin, 220, 34, kBad, "No add-on was found");
+        c.text(font_, kMargin, 270, 26, kMuted, one_line(addon_->error), right);
+        return draw_hints(c, {{"Circle", "Back"}});
+    }
+    const stremio::Addon& a = addon_->addon;
+    c.text(font_, kMargin, 230, 52, kText, one_line(a.name), right);
+    c.text(font_, kMargin, 284, 26, kFaint, a.version + "   \u00b7   " + server_name(a.url), right);
+    c.text(font_, kMargin, 340, 28, kBusy, "Has: " + offers_text(a), right);
+    int y = 400;
+    for (const auto& line : Canvas::wrap(font_, 28, a.description, right - kMargin, 7)) {
+        c.text(font_, kMargin, y, 28, kText, line);
+        y += 38;
+    }
+    y += 40;
+    const char* const text = addon_->installed ? "It is installed already."
+        : addon_->needs_configuration ? "It has to be configured first, on its website. Then add the address you get there."
+                                      : "It is made by others, and learns which titles you open. Only install what you trust.";
+    c.text(font_, kMargin, y, 26, addon_->needs_configuration ? kBad : kMuted, text, right);
+    if (addon_->installed || addon_->needs_configuration) return draw_hints(c, {{"Circle", "Back"}});
+    draw_hints(c, {{"Cross", installing_ ? "Installing..." : "Install"}, {"Circle", "Back"}});
+}
+
+void Shell::draw_settings(Canvas& c) {
+    draw_heading(c, "Settings", "For every film, until you choose something else");
+    const Settings& s = settings_.now;
+    const std::string lines[kSettingCount][3] = {
+        {"Subtitles", "Shown by themselves when there are any in this language", s.subtitles.empty() ? "Off" : s.subtitles},
+        {"Size of the subtitles", "Also with Square in the menu of the player", std::to_string(s.subtitle_size) + "%"},
+        {"Sound", "Used when the film has it; Square changes it while playing", s.sound.empty() ? "As in the film" : s.sound}};
+    const int right = c.width() - kMargin - 32;
+    for (int i = 0; i < kSettingCount; ++i) {
+        const bool here = i == setting_at_;
+        const int y = draw_line(c, i, here);
+        const std::string value = here ? "<   " + lines[i][2] + "   >" : lines[i][2];
+        c.text(font_, right - Canvas::measure(font_, 30, value), y + 16, 30, here ? kText : kMuted, value);
+        c.text(font_, kMargin + 32, y, 30, kText, lines[i][0]);
+        c.text(font_, kMargin + 32, y + 38, 22, kMuted, lines[i][1]);
+    }
+    draw_hints(c, {{"Left/Right", "Change"}, {"Circle", "Back"}});
 }
 
 void Shell::draw_menu(Canvas& c) {

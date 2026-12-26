@@ -22,11 +22,9 @@ namespace app {
 
 class PlayerScreen {
 public:
-    // `settings`: the file for them, "" for none.
     PlayerScreen(ui::Display& display, const ui::Font& font, input::Pad& pad, network::HttpClient& http,
-                 std::string settings)
-        : display_(display), font_(font), pad_(pad), http_(http), settings_path_(std::move(settings)),
-          settings_(load_settings(settings_path_)) {}
+                 KeptSettings& settings)
+        : display_(display), font_(font), pad_(pad), http_(http), kept_(settings), settings_(settings.now) {}
 
     // Is told what becomes of the film. Nothing is, when it never shows a picture.
     class Listener {
@@ -86,8 +84,8 @@ private:
     uint64_t bar_until_us_ = 0;
     int64_t target_ms_ = -1;       // where Left and Right lead to, -1: nowhere
     uint64_t target_set_us_ = 0;   // carried out a moment after the last press
-    const std::string settings_path_;
-    Settings settings_;
+    KeptSettings& kept_;
+    Settings& settings_;  // in there
     SubtitleMenu menu_;
     SubtitleChoice subtitles_;       // what is shown
     bool subtitles_decided_ = false; // by the user, or found in the language of last time

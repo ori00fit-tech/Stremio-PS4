@@ -60,6 +60,16 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     source.io = &io;
     source.open_timeout_ms = 120000;  // the network code gives up earlier
     source.start_ms = start_ms;
+    source.choose_sound = [wanted = settings_.sound](const std::vector<player::Track>& tracks, int usual) {
+        const auto fits = [&](int n) {
+            const auto& t = tracks[static_cast<size_t>(n)];
+            return t.supported && language_name(t.language) == wanted;
+        };
+        if (wanted.empty() || (usual >= 0 && fits(usual))) return usual;
+        for (int n = 0; n < static_cast<int>(tracks.size()); ++n)
+            if (fits(n)) return n;
+        return usual;
+    };
     const uint64_t opened_at = platform::now_us();
     player_.open(source);
 
@@ -234,7 +244,7 @@ void PlayerScreen::press_menu(uint32_t pressed) {
             show_subtitles(menu_.chosen());
         }
         if (result == SubtitleMenu::Result::Chosen || result == SubtitleMenu::Result::Size)
-            if (!save_settings(settings_path_, settings_)) app::logf("settings: cannot be written");
+            if (!kept_.save()) app::logf("settings: cannot be written");
     }
 }
 

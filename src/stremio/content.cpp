@@ -27,6 +27,12 @@ Progress progress(const std::string& s) {
     return s == "ready" ? Progress::Ready : s == "loading" ? Progress::Loading
          : s == "failed" ? Progress::Failed : Progress::Waiting;
 }
+Addon addon(const Json& a) {
+    Addon out{text(a, "url"), text(a, "name"), text(a, "version"), text(a, "description"), {}, flag(a, "protected"), flag(a, "torrents")};
+    for (const Json& o : list(a, "offers"))
+        if (o.is_string()) out.offers.push_back(o.get<std::string>());
+    return out;
+}
 }  // namespace
 
 bool parse(const std::string& source, Catalogs& out) {
@@ -90,6 +96,30 @@ bool parse(const std::string& source, AddonSubtitles& out) {
     out.loading = flag(json, "loading");
     for (const Json& f : list(json, "files"))
         out.files.push_back({text(f, "language"), text(f, "url"), text(f, "addon"), text(f, "label")});
+    return true;
+}
+
+bool parse(const std::string& source, Addons& out) {
+    const Json json = Json::parse(source, nullptr, false);
+    if (!json.is_object()) return false;
+    out = {};
+    out.standard_missing = flag(json, "standard_missing");
+    for (const Json& a : list(json, "installed")) out.installed.push_back(addon(a));
+    return true;
+}
+
+bool parse(const std::string& source, AddonPage& out) {
+    const Json json = Json::parse(source, nullptr, false);
+    if (!json.is_object()) return false;
+    out = {};
+    out.loading = flag(json, "loading");
+    out.needs_configuration = flag(json, "needs_configuration");
+    out.installed = flag(json, "installed");
+    out.error = text(json, "error");
+    if (const auto at = json.find("addon"); at != json.end() && at->is_object()) {
+        out.found = true;
+        out.addon = addon(*at);
+    }
     return true;
 }
 

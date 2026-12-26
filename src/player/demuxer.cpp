@@ -529,6 +529,12 @@ bool Demuxer::select(int audio, int subtitles) {
     return false;
 }
 
+bool Demuxer::start_with(int audio) {
+    if (!select(audio, -1)) return false;
+    impl_->info.audio_track = audio;
+    return true;
+}
+
 bool Demuxer::seek(int64_t time_us) {
     Impl& d = *impl_;
     const AVStream* stream = d.format->streams[d.video];
