@@ -81,6 +81,8 @@ private:
     void press_settings(Button button);
     void press_account(Button button);
     void follow_sign_in(uint64_t now_us);
+    void follow_episode(uint64_t now_us);
+    int like_the_last() const;  // stream of this episode, -1: none
     void leave_screen();  // for one from the menu
     int addon_lines() const;  // of the screen, with the actions around the add-ons
     // What add-ons there are decides which rows the home screen has.
@@ -136,6 +138,12 @@ private:
     std::shared_ptr<const stremio::AddonPage> addon_;
     int addon_at_ = 0, setting_at_ = 0;
     bool installing_ = false;
+
+    stremio::Stream played_;     // last
+    bool going_on_ = false;      // the next episode plays by itself, at
+    uint64_t next_at_us_ = 0;    // 0: its streams are not there yet
+    uint64_t seconds_told_ = 0;
+    int in_a_row_ = 0;           // episodes since the last button
     std::string sure_, sure_before_;  // what the last buttons asked to confirm
 
     std::shared_ptr<const stremio::Account> account_;

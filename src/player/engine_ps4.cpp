@@ -388,7 +388,8 @@ bool Engine::start_playing() {
     for (const Track& t : info_.subtitles)
         app::logf("engine: subtitles '%s' '%s' %s%s", t.language.c_str(), t.title.c_str(), t.codec.c_str(),
                   t.supported ? "" : ", not supported");
-    if (info_.hdr) app::logf("engine: HDR picture, shown without tone mapping");
+    hdr_ = info_.hdr ? std::make_unique<HdrTables>(info_.hlg) : nullptr;
+    if (hdr_) app::logf("engine: HDR picture, %s", info_.hlg ? "HLG" : "PQ");
     stats_.width = info_.width;
     stats_.height = info_.height;
     stats_.channels = info_.channels;
@@ -536,6 +537,7 @@ bool Engine::show(Nv12Image& image) {
     image.width = static_cast<int>(std::min(info_.width, frame.width) & ~1u);
     image.height = static_cast<int>(std::min(info_.height, frame.height) & ~1u);  // files may round it up
     image.deep = frame.deep;
+    image.hdr = hdr_.get();
     image.y = frame.data;
     image.uv = frame.data + size_t{frame.pitch} * frame.height;
     return true;

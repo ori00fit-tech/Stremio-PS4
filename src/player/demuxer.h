@@ -34,6 +34,7 @@ struct MediaInfo {
     std::vector<Track> audio, subtitles;
     int audio_track = -1;  // in `audio`, at the start
     bool hdr = false;
+    bool hlg = false;  // that kind of HDR, otherwise PQ
 };
 
 // One compressed picture: Annex B, starting with an access unit delimiter.

@@ -106,6 +106,7 @@ private:
     std::string read_error_;
     std::deque<VideoPacket> packets_;
     size_t packet_bytes_ = 0;
+    std::unique_ptr<HdrTables> hdr_;
     std::vector<int16_t> sound_;  // ring of stereo samples
     size_t sound_at_ = 0, sound_count_ = 0;
     int64_t sound_time_us_ = 0;   // of the first sample in the ring

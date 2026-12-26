@@ -19,8 +19,10 @@ constexpr int kRowsTop = 128, kFooter = 72;
 constexpr int kListRow = 84, kListGap = 8, kListRows = 5;
 const char* const kMenu[] = {"Library", "Watch history", "Add-ons", "Account", "Settings", "Load everything again", "Test screens", "Close the application"};
 constexpr int kMenuCount = 8;
-constexpr int kSettingCount = 3;
+constexpr int kSettingCount = 4;
 constexpr int kAddonRows = 7;  // on the screen
+constexpr uint64_t kSecondUs = 1000 * 1000, kNextEpisodeUs = 10 * kSecondUs;
+constexpr int kMostInARow = 4;  // then somebody has to be there
 constexpr uint64_t kCheckCodeUs = 4000 * 1000, kCodeLivesUs = 600ull * 1000 * 1000;
 
 std::string type_name(const std::string& type) {
@@ -135,6 +137,11 @@ void Shell::search(const std::string& query) {
 void Shell::press(Button button) {
     dirty_ = true;
     message_.clear();
+    in_a_row_ = 0;
+    if (going_on_) {
+        going_on_ = false;
+        if (button == Button::Circle) return show_message("Stopped. Cross plays the next episode.");
+    }
     sure_before_ = std::move(sure_);
     sure_.clear();
     if (menu_) return press_menu(button);
@@ -259,7 +266,7 @@ void Shell::press_account(Button button) {
         return;
     }
     if (button == Button::Cross && !account_->syncing) library_.sync();
-    if (button == Button::Square && sure("sign out", "Square again signs out and empties the library and history of this console."))
+    if (button == Button::Square && sure("sign out", "Square again signs out. What this console had before comes back."))
         library_.sign_out();
 }
 
@@ -290,6 +297,7 @@ void Shell::press_settings(Button button) {
     if (setting_at_ == 0) s.subtitles = next_language(s.subtitles, step);
     if (setting_at_ == 1) s.subtitle_size = next_subtitle_size(s.subtitle_size, step);
     if (setting_at_ == 2) s.sound = next_language(s.sound, step);
+    if (setting_at_ == 3) s.next_episode = !s.next_episode;
     if (!settings_.save()) show_message("This cannot be written: it is only for now.");
 }
 
@@ -370,7 +378,7 @@ void Shell::play(bool from_start) {
     const stremio::Stream& stream = details_->streams[static_cast<size_t>(stream_at_)];
     if (stream.url.empty()) return show_message("Cannot be played here: " + stream.reason);
     action_.kind = Action::Kind::Play;
-    action_.stream = stream;
+    action_.stream = played_ = stream;
     action_.start_ms = from_start ? 0 : resume_ms();
     action_.title = details_->name.empty() ? title_.name : details_->name;
     if (!episode_.empty()) action_.title += "  \u00b7  " + episode_name_;
@@ -387,7 +395,49 @@ void Shell::finished() {
     stream_at_ = 0;
     stream_chosen_ = false;
     library_.open_details(title_.type, title_.id, episode_);
-    show_message("The next episode. Cross plays it.");
+    going_on_ = settings_.now.next_episode && in_a_row_ < kMostInARow;
+    next_at_us_ = seconds_told_ = 0;
+    show_message(going_on_ ? "Looking for the next episode..." : in_a_row_ > 0 ? "Still watching? Cross plays the next episode."
+                                                                               : "The next episode. Cross plays it.");
+}
+
+// Only the same release: another one may be in another language.
+int Shell::like_the_last() const {
+    const auto& all = details_->streams;
+    for (const bool by_group : {true, false})
+        for (size_t i = 0; i < all.size(); ++i) {
+            const auto& s = all[i];
+            if (s.url.empty() || s.addon != played_.addon) continue;
+            if (by_group ? !s.group.empty() && s.group == played_.group : s.name == played_.name) return static_cast<int>(i);
+        }
+    return -1;
+}
+
+void Shell::follow_episode(uint64_t now) {
+    if (!going_on_ || !title_ready() || details_->video != episode_) return;
+    const int found = like_the_last();
+    if (found < 0) {
+        next_at_us_ = 0;
+        if (details_->streams_loading || details_->meta_loading) return;
+        going_on_ = false;
+        return show_message("The next episode does not have the same stream. Choose one.");
+    }
+    if (next_at_us_ == 0) next_at_us_ = now + kNextEpisodeUs;
+    stream_at_ = found;  // others may have come before it
+    stream_chosen_ = true;
+    if (now >= next_at_us_) {
+        going_on_ = false;
+        message_.clear();
+        const int before = in_a_row_;
+        play(false);
+        in_a_row_ = before + 1;
+        dirty_ = true;
+        return;
+    }
+    const uint64_t seconds = (next_at_us_ - now + kSecondUs - 1) / kSecondUs;
+    if (seconds == seconds_told_) return;
+    seconds_told_ = seconds;
+    show_message("The next episode in " + std::to_string(seconds) + ".   Cross: now.   Circle: stop.");
 }
 
 void Shell::close_title() {
@@ -497,6 +547,7 @@ void Shell::take_content() {
     const bool was_in = account_ && !account_->user.empty();
     account_ = library_.account();
     if (account_->code.empty()) code_.clear();
+    if (was_in && account_->user.empty()) asked_from_ = asked_to_ = -1;  // other rows come
     if (screen_ == Screen::Account && !was_in && !account_->user.empty() && version_known_) show_message("Signed in.");
     version_known_ = true;
     const auto found = library_.search_results();
@@ -552,6 +603,7 @@ bool Shell::update(uint64_t now) {
     }
     ask_for_rows();
     follow_sign_in(now);
+    follow_episode(now);
     const double seconds = std::min(0.05, static_cast<double>(now - moved_at_us_) / 1e6);
     moved_at_us_ = now;
     const double step = 1 - std::exp(-14 * seconds);
@@ -897,14 +949,15 @@ void Shell::draw_account(Canvas& c) {
                std::to_string(a.saved) + (a.saved == 1 ? " title" : " titles") + " in the library" + (a.syncing ? "   \u00b7   Exchanging..." : ""));
         const int y = lines(kMargin, 360, "The library, the history and the add-ons are those of your account, and the same on your "
                                           "other devices. They are exchanged when the application starts.");
-        lines(kMargin, y, "Signing out takes them off this console and tells Stremio to forget its key.");
+        lines(kMargin, y, "Signing out takes them off this console and tells Stremio to forget its key. The history and add-ons from "
+                          "before you signed in come back.");
         return draw_hints(c, {{"Cross", "Exchange now"}, {"Square", "Sign out"}, {"Circle", "Back"}});
     }
     if (a.code.empty()) {
         c.text(font_, kMargin, 220, 40, kText, a.asking ? "Asking for a code..." : "Not signed in");
         int y = lines(kMargin, 290, "You do not type your password here. The console shows a code, and you confirm it on a phone or "
                                     "computer where you are signed in to Stremio.");
-        c.text(font_, kMargin, y, 28, kBusy, "The history and add-ons of this console are then replaced by those of your account.", right);
+        c.text(font_, kMargin, y, 28, kBusy, "The history and add-ons of this console make room for those of your account, until you sign out.", right);
         lines(kMargin, y + 64, "The console talks to Stremio directly. The key it gets is kept in /data/stremio-ps4/core: do not "
                                "share that folder.");
         if (a.asking) return draw_hints(c, {{"Circle", "Back"}});
@@ -928,7 +981,8 @@ void Shell::draw_settings(Canvas& c) {
     const std::string lines[kSettingCount][3] = {
         {"Subtitles", "Shown by themselves when there are any in this language", s.subtitles.empty() ? "Off" : s.subtitles},
         {"Size of the subtitles", "Also with Square in the menu of the player", std::to_string(s.subtitle_size) + "%"},
-        {"Sound", "Used when the film has it; Square changes it while playing", s.sound.empty() ? "As in the film" : s.sound}};
+        {"Sound", "Used when the film has it; Square changes it while playing", s.sound.empty() ? "As in the film" : s.sound},
+        {"Next episode", "Ten seconds after the end, when it has the same stream", s.next_episode ? "Plays by itself" : "Waits for Cross"}};
     const int right = c.width() - kMargin - 32;
     for (int i = 0; i < kSettingCount; ++i) {
         const bool here = i == setting_at_;

@@ -24,12 +24,13 @@ Settings load_settings(const std::string& path) {
     if (const auto at = json.find("sound"); at != json.end() && at->is_string()) s.sound = at->get<std::string>();
     if (const auto at = json.find("subtitle_size"); at != json.end() && at->is_number_integer())
         s.subtitle_size = static_cast<int>(std::clamp<int64_t>(at->get<int64_t>(), kSmallestSubtitles, kLargestSubtitles));
+    if (const auto at = json.find("next_episode"); at != json.end() && at->is_boolean()) s.next_episode = at->get<bool>();
     return s;
 }
 
 bool save_settings(const std::string& path, const Settings& s) {
     if (path.empty()) return false;
-    const Json json = {{"subtitles", s.subtitles}, {"subtitle_size", s.subtitle_size}, {"sound", s.sound}};
+    const Json json = {{"subtitles", s.subtitles}, {"subtitle_size", s.subtitle_size}, {"sound", s.sound}, {"next_episode", s.next_episode}};
     return platform::replace_file(path, json.dump(-1, ' ', false, Json::error_handler_t::replace));
 }
 

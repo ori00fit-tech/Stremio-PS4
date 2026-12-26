@@ -11,7 +11,7 @@ use env::{Console, Host};
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures::executor::LocalPool;
 use futures::{select, StreamExt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use stremio_core::constants::*;
 use stremio_core::models::addon_details::{AddonDetails, Selected as AddonSelected};
 use stremio_core::models::catalogs_with_extra::{CatalogsWithExtra, Selected as CatalogsSelected};
@@ -27,7 +27,7 @@ use stremio_core::types::addon::{Descriptor, ExtraValue, ResourcePath};
 use stremio_core::types::api::{AuthRequest, LinkAuthKey};
 use stremio_core::types::content_settings::ContentSettingsBucket;
 use stremio_core::types::events::DismissedEventsBucket;
-use stremio_core::types::library::LibraryBucket;
+use stremio_core::types::library::{LibraryBucket, LibraryBucketRef};
 use stremio_core::types::notifications::NotificationsBucket;
 use stremio_core::types::player::VideoParams;
 use stremio_core::types::profile::Profile;
@@ -93,6 +93,9 @@ enum Command {
     CheckSignIn,
     CancelSignIn,
     SignOut,
+    /// Stremio did not hear that the key is not used any more.
+    #[serde(skip)]
+    NotTold,
     /// Exchanges the library and the add-ons with the account.
     Sync,
     Stop,
@@ -176,14 +179,69 @@ async fn stored<T: for<'de> Deserialize<'de> + 'static>(key: &str) -> Option<T> 
     })
 }
 
-async fn load_context() -> Ctx {
+/// What the console had before somebody signed in. It comes back when they sign out.
+const GUEST_STORAGE_KEY: &str = "guest";
+#[derive(Serialize, Deserialize)]
+struct Guest {
+    addons: Vec<Descriptor>,
+    library: LibraryBucket,
+    streams: StreamsBucket,
+}
+
+async fn store<T: Serialize>(key: &str, value: Option<&T>) -> bool {
+    let done = Console::set_storage(key, value).await;
+    if let Err(error) = &done {
+        env::log(&format!("storage: {key}: {error}"));
+    }
+    done.is_ok()
+}
+
+async fn keep_guest(core: &Core) -> bool {
+    let guest = {
+        let ctx = &core.model().expect("model").ctx;
+        Guest { addons: ctx.profile.addons.clone(), library: ctx.library.clone(), streams: ctx.streams.clone() }
+    };
+    store(GUEST_STORAGE_KEY, Some(&guest)).await
+}
+
+async fn forget_guest() {
+    store::<Guest>(GUEST_STORAGE_KEY, None).await;
+}
+
+/// Puts everything back where stremio-core looks for it. Whatever interrupts this, it is
+/// done again at the next start.
+async fn restore_guest(guest: Guest, profile: &Profile) {
+    let (recent, other) = guest.library.split_items_by_recent();
+    let uid = &guest.library.uid;
+    if store(PROFILE_STORAGE_KEY, Some(&Profile { addons: guest.addons, ..profile.clone() })).await
+        && store(LIBRARY_RECENT_STORAGE_KEY, Some(&LibraryBucketRef::new(uid, &recent))).await
+        && store(LIBRARY_STORAGE_KEY, Some(&LibraryBucketRef::new(uid, &other))).await
+        && store(STREAMS_STORAGE_KEY, Some(&guest.streams)).await
+    {
+        env::log("core: the history from before the account is back");
+        forget_guest().await;
+    }
+}
+
+/// `signed_out`: somebody just did.
+async fn load_context(signed_out: bool) -> Ctx {
     if let Err(error) = Console::migrate_storage_schema().await {
         env::log(&format!("storage: {error}"));
     }
-    let old = stored::<Profile>(PROFILE_STORAGE_KEY).await;
-    let fresh = old.is_none();
+    let mut old = stored::<Profile>(PROFILE_STORAGE_KEY).await;
+    let mut fresh = old.is_none() || signed_out;
+    if old.as_ref().is_none_or(|profile| profile.auth.is_none()) {
+        if let Some(guest) = stored::<Guest>(GUEST_STORAGE_KEY).await {
+            restore_guest(guest, &old.unwrap_or_default()).await;
+            old = stored::<Profile>(PROFILE_STORAGE_KEY).await;
+            fresh = false;
+        }
+    }
     let mut profile = old.unwrap_or_default();
     add_open_films(&mut profile, fresh);
+    if signed_out {
+        store(PROFILE_STORAGE_KEY, Some(&profile)).await;
+    }
     let uid = profile.uid();
     let mut library = LibraryBucket::new(uid.clone(), vec![]);
     for key in [LIBRARY_RECENT_STORAGE_KEY, LIBRARY_STORAGE_KEY] {
@@ -285,14 +343,20 @@ fn sync(core: &Core, session: &mut Session) {
 }
 
 /// Signs in once the code was confirmed.
-fn take_key(core: &Core, session: &mut Session) {
+async fn take_key(core: &Core, session: &mut Session) {
     let token = match &core.model().expect("model").link.data {
         Some(Loadable::Ready(LinkAuthKey { auth_key })) => auth_key.clone(),
         _ => return,
     };
     env::log("core: the code was confirmed, signing in");
-    session.account = AccountState { signing_in: true, ..Default::default() };
     dispatch(core, AppField::Link, Action::Unload);
+    // The account takes its place on the disk.
+    if !keep_guest(core).await {
+        let error = "Not signed in: the history of this console could not be put aside.".to_owned();
+        session.account = AccountState { error: Some(error), ..Default::default() };
+        return publish(core, &AppField::Link, session);
+    }
+    session.account = AccountState { signing_in: true, ..Default::default() };
     dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::Authenticate(AuthRequest::LoginWithToken { token })));
 }
 
@@ -310,7 +374,7 @@ fn account_error(error: &CtxError) -> String {
 }
 
 /// Keeps what the account page says up to date. True when it changed.
-fn follow_account(core: &Core, event: &Event, session: &mut Session) -> bool {
+fn follow_account(event: &Event, session: &mut Session) -> bool {
     let account = &mut session.account;
     match event {
         Event::UserAuthenticated { .. } => {
@@ -324,14 +388,10 @@ fn follow_account(core: &Core, event: &Event, session: &mut Session) -> bool {
         Event::UserLoggedOut { .. } => {
             env::log("core: signed out");
             *account = AccountState::default();
-            dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::InstallAddon(open_films())));
         }
         Event::Error { error, source } => match (source.as_ref(), error) {
             (Event::UserAuthenticated { .. }, _) => {
                 *account = AccountState { error: Some(format!("Could not sign in. {}", account_error(error))), ..Default::default() }
-            }
-            (Event::SessionDeleted { .. }, _) => {
-                account.error = Some("Signed out here, but Stremio could not be told.".to_owned());
             }
             (
                 Event::LibrarySyncWithAPIPlanned { .. }
@@ -524,6 +584,10 @@ fn execute(core: &Core, command: Command, session: &mut Session) {
             sync(core, session);
             publish(core, &AppField::Link, session);
         }
+        Command::NotTold => {
+            session.account.error = Some("Signed out here, but Stremio could not be told.".to_owned());
+            publish(core, &AppField::Link, session);
+        }
         Command::Stop => {}
     }
 }
@@ -570,8 +634,21 @@ fn publish(core: &Core, field: &AppField, session: &mut Session) {
     }
 }
 
+fn not_told(event: &RuntimeEvent<Console, App>) -> bool {
+    matches!(event, RuntimeEvent::CoreEvent(Event::Error { source, .. }) if matches!(**source, Event::SessionDeleted { .. }))
+}
+
 async fn run(mut commands: UnboundedReceiver<Command>) {
-    let ctx = load_context().await;
+    let mut signed_out = false;
+    while run_until_signed_out(&mut commands, signed_out).await {
+        signed_out = true;
+    }
+}
+
+/// False when the application ends. stremio-core cannot be given another library while it
+/// runs, so signing out starts it again.
+async fn run_until_signed_out(commands: &mut UnboundedReceiver<Command>, signed_out: bool) -> bool {
+    let ctx = load_context(signed_out).await;
     env::log(&format!(
         "core: {} add-ons: {}",
         ctx.profile.addons.len(),
@@ -597,15 +674,19 @@ async fn run(mut commands: UnboundedReceiver<Command>) {
         sync(&core, &mut session);
     }
     publish(&core, &AppField::Ctx, &mut session);
+    if signed_out {
+        load_catalogs(&core, || AppField::Board, vec![]);
+    }
     loop {
         select! {
             command = commands.next() => match command {
-                None | Some(Command::Stop) => return,
+                None | Some(Command::Stop) => return false,
                 Some(command) => execute(&core, command, &mut session),
             },
             batch = events.next() => {
                 let mut changed: Vec<AppField> = vec![];
-                for event in batch.unwrap_or_default() {
+                let mut rest = batch.unwrap_or_default().into_iter();
+                while let Some(event) = rest.next() {
                     match event {
                         RuntimeEvent::NewState(fields) => {
                             for field in fields {
@@ -618,8 +699,27 @@ async fn run(mut commands: UnboundedReceiver<Command>) {
                             if let Event::Error { error, .. } = &event {
                                 env::log(&format!("core: {}", serde_json::to_string(error).unwrap_or_default()));
                             }
-                            if follow_account(&core, &event, &mut session) && !changed.contains(&AppField::Link) {
+                            if let Event::Error { source, .. } = &event {
+                                if matches!(**source, Event::UserAuthenticated { .. }) {
+                                    forget_guest().await;
+                                }
+                            }
+                            let ended = matches!(event, Event::UserLoggedOut { .. });
+                            if follow_account(&event, &mut session) && !changed.contains(&AppField::Link) {
                                 changed.push(AppField::Link);
+                            }
+                            if ended {
+                                // What is still under way there: Stremio is being told.
+                                let mut left = futures::stream::iter(rest).chain(events.map(futures::stream::iter).flatten());
+                                Console::exec_concurrent(async move {
+                                    while let Some(event) = left.next().await {
+                                        if not_told(&event) {
+                                            env::log("core: Stremio could not be told of the sign-out");
+                                            let _ = self::commands().sender.unbounded_send(Command::NotTold);
+                                        }
+                                    }
+                                });
+                                return true;
                             }
                         }
                     }
@@ -628,7 +728,7 @@ async fn run(mut commands: UnboundedReceiver<Command>) {
                     catch_up(&core, &mut session.watching);
                 }
                 if changed.contains(&AppField::Link) {
-                    take_key(&core, &mut session);
+                    take_key(&core, &mut session).await;
                 }
                 // The page of a title says where its film was left.
                 if changed.contains(&AppField::Ctx) {
@@ -687,6 +787,7 @@ pub unsafe extern "C" fn core_fetch_done(id: u64, status: u32, body: *const u8, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stremio_core::types::library::LibraryItem;
     use std::collections::HashMap;
     use std::ffi::c_void;
 
@@ -698,6 +799,7 @@ mod tests {
         logs: Vec<String>,
         /// `stored`, before there was an account.
         before: HashMap<String, Vec<u8>>,
+        guest: Vec<u8>,
         /// Address and body.
         requests: Vec<(String, String)>,
         step: usize,
@@ -720,7 +822,7 @@ mod tests {
         }
         if url.contains("cdn.jsdelivr.net") && url.ends_with("/stream/movie/tt2285752.json") {
             return (200, r#"{"streams":[{"infoHash":"0123456789012345678901234567890123456789","name":"T"},
-                {"url":"http://plain/a.mp4"},{"url":"https://films/a.mp4","name":"720p","subtitles":[{"id":"1","lang":"ara","url":"https://films/a.srt"}]},
+                {"url":"http://plain/a.mp4"},{"url":"https://films/a.mp4","name":"720p","behaviorHints":{"bingeGroup":"g"},"subtitles":[{"id":"1","lang":"ara","url":"https://films/a.srt"}]},
                 {"url":"https://films/b.mp4","behaviorHints":{"notWebReady":true,"proxyHeaders":{"request":{"Referer":"x"}}}}]}"#);
         }
         if url.ends_with("/subtitles/movie/tt2285752.json") {
@@ -781,7 +883,11 @@ mod tests {
         if data.is_null() {
             stored.remove(&key);
         } else {
-            stored.insert(key, unsafe { std::slice::from_raw_parts(data, size) }.to_vec());
+            let data = unsafe { std::slice::from_raw_parts(data, size) }.to_vec();
+            if key == "guest" {
+                unsafe { console(user) }.guest = data.clone();
+            }
+            stored.insert(key, data);
         }
         true
     }
@@ -901,6 +1007,19 @@ mod tests {
         assert!(profile.addons.iter().all(|a| a.manifest.name != "Open Films"));
     }
 
+    /// Nothing is lost on the way to the disk and back.
+    #[test]
+    fn guest_is_kept_whole() {
+        let item: LibraryItem = serde_json::from_value(serde_json::json!({"_id": "tt9", "name": "Mine", "type": "movie",
+            "removed": false, "temp": false, "_ctime": null, "_mtime": "2024-01-01T00:00:00Z",
+            "state": {"lastWatched": null, "timeWatched": 0, "timeOffset": 5, "overallTimeWatched": 0, "timesWatched": 0,
+                      "flaggedWatched": 0, "duration": 9, "video_id": null, "watched": null, "noNotif": false}})).unwrap();
+        let guest = Guest { addons: vec![open_films()], library: LibraryBucket::new(None, vec![item]), streams: StreamsBucket::new(None) };
+        let again: Guest = serde_json::from_slice(&serde_json::to_vec(&guest).unwrap()).unwrap();
+        assert!(again.library == guest.library && again.addons == guest.addons && again.streams == guest.streams);
+        assert_eq!(again.library.split_items_by_recent().0[0].state.time_offset, 5);
+    }
+
     #[test]
     fn whole_way_to_a_stream() {
         let mut console = Console::default();
@@ -944,6 +1063,7 @@ mod tests {
         assert_eq!(streams.len(), 4);
         assert_eq!(streams[0]["url"], "https://films/a.mp4"); // the only playable one comes first
         assert_eq!(streams[0]["subtitles"][0]["language"], "ara");
+        assert_eq!((&streams[0]["group"], &streams[1]["group"]), (&"g".into(), &"".into()));
         assert!(streams[1..].iter().all(|s| s["url"] == "" && s["reason"] != ""));
         assert_eq!(details["streams_failed"], serde_json::json!(["WatchHub"])); // others said 404
         assert!(console.stored.contains_key("schema_version"));
@@ -952,7 +1072,7 @@ mod tests {
         let card = console.states.iter().find(|s| s.0 == "addon" && s.1["installed"] == true).unwrap();
         assert_eq!(card.1["addon"]["offers"][1], "stream");
         let names: Vec<_> = last("addons")["installed"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
-        assert!(names.contains(&"Cinemeta") && !names.contains(&"Mine") && names.last() == Some(&"Open Films"), "{names:?}");
+        assert!(names.contains(&"Cinemeta") && names.contains(&"Mine") && names.last() == Some(&"Open Films"), "{names:?}");
         assert!(!names.iter().any(|n| n.starts_with("Local Files")));
         assert!(console.stored.contains_key("profile"));
         // A refusal stays until the next address.
@@ -975,6 +1095,13 @@ mod tests {
         assert!(console.states.iter().all(|s| !s.1.to_string().contains("SECRET") && !s.1.to_string().contains("someone")));
         let stored: String = console.stored.values().map(|v| String::from_utf8_lossy(v)).collect();
         assert!(!stored.contains("SECRET") && !stored.contains("someone") && !stored.contains("tt1\""));
+        // What the console had before is back.
+        assert!(!console.stored.contains_key("guest") && logs.contains("before the account is back"));
+        let json = |stored: &HashMap<String, Vec<u8>>, key: &str| serde_json::from_slice::<serde_json::Value>(&stored[key]).unwrap();
+        assert_eq!(json(&console.stored, "library_recent"), json(&console.before, "library_recent"));
+        let guest: serde_json::Value = serde_json::from_slice(&console.guest).unwrap();
+        assert_eq!(json(&console.stored, "streams"), guest["streams"]);
+        assert_eq!(json(&console.stored, "profile")["addons"], json(&console.before, "profile")["addons"]);
         let library = console.states.iter().filter(|s| s.0 == "library").map(|s| &s.1);
         assert!(library.clone().any(|l| l["rows"][0]["items"][0]["id"] == "tt2285752" && l["rows"][1]["items"][0]["name"] == "Kept"));
         assert_eq!(library.last().unwrap()["rows"], serde_json::json!([]));

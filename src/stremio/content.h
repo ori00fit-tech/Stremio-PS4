@@ -55,6 +55,7 @@ struct Stream {
     std::string reason;
     std::vector<Subtitles> subtitles;
     bool last = false;   // played last time
+    std::string group;   // the same in every episode of one release
 };
 
 struct Details {

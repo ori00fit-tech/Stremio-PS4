@@ -1,5 +1,7 @@
 #include "player/demuxer.h"
 
+#include "player/hevc_sps.h"
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavcodec/bsf.h>
@@ -316,7 +318,11 @@ bool Demuxer::Impl::open_video() {
     info.height = static_cast<uint32_t>(height);
     info.profile = profile > 0 ? static_cast<uint32_t>(profile) & 0xFF : 0;
     info.level = level > 0 ? static_cast<uint32_t>(level) : 0;
-    info.hdr = p->color_trc == AVCOL_TRC_SMPTE2084 || p->color_trc == AVCOL_TRC_ARIB_STD_B67;
+    int transfer = p->color_trc;
+    if (p->codec_id == AV_CODEC_ID_HEVC && (transfer == AVCOL_TRC_UNSPECIFIED || transfer == AVCOL_TRC_RESERVED0))
+        transfer = hevc_transfer(p->extradata, static_cast<size_t>(p->extradata_size));
+    info.hlg = transfer == AVCOL_TRC_ARIB_STD_B67;
+    info.hdr = info.hlg || transfer == AVCOL_TRC_SMPTE2084;
     const AVRational rate = stream->avg_frame_rate.num > 0 ? stream->avg_frame_rate : stream->r_frame_rate;
     if (rate.num > 0 && rate.den > 0) frame_us = av_rescale(1000000, rate.den, rate.num);
 

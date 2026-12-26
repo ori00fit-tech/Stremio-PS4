@@ -119,6 +119,8 @@ struct StreamView<'a> {
     subtitles: Vec<SubtitlesView<'a>>,
     /// Played last time.
     last: bool,
+    /// The same in every episode of one release.
+    group: &'a str,
 }
 
 #[derive(Serialize)]
@@ -473,6 +475,7 @@ fn stream<'a>(addon: &'a str, stream: &'a Stream) -> StreamView<'a> {
             .map(|s| SubtitlesView { language: &s.lang, url: s.url.as_str() })
             .collect(),
         last: false,
+        group: stream.behavior_hints.binge_group.as_deref().unwrap_or(""),
     }
 }
 

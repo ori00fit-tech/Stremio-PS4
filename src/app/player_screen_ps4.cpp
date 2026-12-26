@@ -74,6 +74,12 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     player_.open(source);
 
     player::Rect rect{};
+    // Time spent on the colours of HDR, and how long those pictures were to be seen.
+    constexpr int kHdrWindow = 48;
+    uint64_t hdr_us = 0, hdr_from_ms = 0;
+    uint32_t hdr_dropped = 0;
+    int hdr_pictures = 0;
+    bool hdr_told = false, hdr_too_slow = false;
     bool started = false, bar_shown = false, opening_busy = false, jumped = false;
     uint64_t told_at = 0, awake_at = 0, picture_at = 0, bar_drawn_at = 0;
     while (!stop_ && (player_.state() == State::Opening || player_.state() == State::Playing)) {
@@ -111,6 +117,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
                 canvas.rect(0, 0, canvas.width(), canvas.height(), 0);
                 listener.started();
             }
+            if (jumped) hdr_pictures = 0;
             if (jumped || now - told_at > kSecond) {
                 listener.at(player_.position_ms(), player_.duration_ms(), jumped);
                 told_at = now;
@@ -124,7 +131,25 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             canvas.rect(0, to.y, to.x, to.h, 0);
             canvas.rect(to.x + to.w, to.y, canvas.width() - to.x - to.w, to.h, 0);
             rect = to;
+            if (hdr_too_slow) image.hdr = nullptr;
+            const uint64_t draw_from = platform::now_us();
             converter_.draw(image, canvas.row(0), canvas.stride(), rect);
+            if (image.hdr) {
+                const uint64_t at = player_.position_ms();
+                const uint32_t dropped = player_.stats().dropped_frames;
+                if (hdr_pictures == 0) hdr_us = 0, hdr_from_ms = at, hdr_dropped = dropped;
+                hdr_us += platform::now_us() - draw_from;
+                if (++hdr_pictures > kHdrWindow) {
+                    // Pale colours are better than a film that stutters.
+                    const uint64_t shown_us = (at - hdr_from_ms) * 1000;
+                    hdr_too_slow = hdr_us > shown_us * 6 / 10 || (dropped > hdr_dropped + 4 && hdr_us > shown_us * 3 / 10);
+                    if (hdr_too_slow || !hdr_told)
+                        app::logf("play: HDR colours take %.1f ms, a picture lasts %.1f ms%s", static_cast<double>(hdr_us) / 1000 / hdr_pictures,
+                                  static_cast<double>(at - hdr_from_ms) / kHdrWindow, hdr_too_slow ? ": too slow, left out" : "");
+                    hdr_told = true;
+                    hdr_pictures = 0;
+                }
+            }
         }
         const bool waiting = started && !player_.paused() && now > picture_at + kSlow;
         const bool bar = started && !menu_.is_open() && (player_.paused() || waiting || target_ms_ >= 0 || now < bar_until_us_);

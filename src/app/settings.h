@@ -14,6 +14,7 @@ struct Settings {
     std::string subtitles;     // name of the language, "": none
     int subtitle_size = 100;   // percent
     std::string sound;         // name of the language, "": as in the film
+    bool next_episode = true;  // plays by itself
 };
 
 // What is missing or makes no sense is as in a new Settings.

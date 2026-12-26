@@ -26,6 +26,7 @@
 #include "platform/files.h"
 #include "player/decoder_config.h"
 #include "player/frame_order.h"
+#include "player/hevc_sps.h"
 #include "player/run_check.h"
 #include "player/subtitles.h"
 #include "player/yuv.h"
@@ -151,6 +152,120 @@ void test_deep_colours() {
             CHECK(std::fabs(want - ((a[x] >> 16) & 0xFF)) <= 1.0);
         }
     }
+}
+
+// Against the formulas themselves: BT.2100, BT.2390, BT.2087.
+void test_hdr_colours() {
+    const auto pq = [](double l) { const double p = std::pow(l, 2610.0 / 16384); return std::pow((3424.0 / 4096 + 2413.0 / 128 * p) / (1 + 2392.0 / 128 * p), 2523.0 / 32); };
+    const auto light = [](double e) { const double p = std::pow(e, 32 / 2523.0); return std::pow(std::fmax(p - 3424.0 / 4096, 0) / (2413.0 / 128 - 2392.0 / 128 * p), 16384 / 2610.0); };
+    const auto shown = [&](double e, bool hlg) {  // light of 0..1 on the screen
+        e = std::fmin(1, std::fmax(0, e));
+        if (hlg) e = pq(0.1 * std::pow(e <= 0.5 ? e * e / 3 : (std::exp((e - 0.55991073) / 0.17883277) + 0.28466892) / 12, 1.2));
+        const double top = pq(0.1), white = pq(0.0203) / top, ks = 1.5 * white - 0.5;
+        e = std::fmin(1, e / top);
+        if (e > ks) {
+            const double t = (e - ks) / (1 - ks);
+            e = (2 * t * t * t - 3 * t * t + 1) * ks + (t * t * t - 2 * t * t + t) * (1 - ks) + (3 * t * t - 2 * t * t * t) * white;
+        }
+        return light(e * top) / 0.0203;
+    };
+    const auto signal = [](double l) { l = std::fmin(1, std::fmax(0, l)); return 255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * std::pow(l, 1 / 2.4) - 0.055); };
+    std::mt19937 rng(8);
+    for (const bool hlg : {false, true}) {
+        const auto tables = std::make_unique<player::HdrTables>(hlg);
+        double worst = 0, sum = 0;
+        int count = 0;
+        for (int round = 0; round < 400; ++round) {
+            uint16_t y[32], uv[32];
+            uint32_t out[33];
+            const int width = 1 + static_cast<int>(rng() % 32), spread = round % 2 ? 60 : 300;
+            for (int i = 0; i < 32; ++i) y[i] = 64 + rng() % 877, uv[i] = 512 - spread + rng() % (2 * spread);
+            out[width] = 7;
+            player::hdr_row(y, uv, out, width, *tables);
+            CHECK(out[width] == 7);
+            for (int x = 0; x < width; ++x) {
+                const double l = (y[x] - 64) / 876.0, cb = (uv[x & ~1] - 512) / 896.0, cr = (uv[x | 1] - 512) / 896.0;
+                const double r = shown(l + 1.4746 * cr, hlg), g = shown(l - 0.16455 * cb - 0.57135 * cr, hlg), b = shown(l + 1.8814 * cb, hlg);
+                const double want[3] = {signal(1.660491 * r - 0.587641 * g - 0.07285 * b), signal(-0.12455 * r + 1.1329 * g - 0.008349 * b),
+                                        signal(-0.018151 * r - 0.100579 * g + 1.11873 * b)};
+                for (int i = 0; i < 3; ++i) {
+                    const double off = std::fabs(want[i] - ((out[x] >> (16 - 8 * i)) & 0xFF));
+                    worst = std::fmax(worst, off);
+                    sum += off;
+                    ++count;
+                }
+            }
+        }
+        std::printf("hdr %s: %.2f of 255 from the formula, at most %.1f\n", hlg ? "hlg" : "pq", sum / count, worst);
+        // Most where a colour nearly leaves BT.709: there one step of the source is as much.
+        CHECK(sum / count < 0.5 && worst < 13);
+        // Greys stay grey and never get darker; black and the brightest are the screen's.
+        uint32_t before = 0;
+        for (int v = 64; v <= 940; ++v) {
+            const uint16_t y[2] = {static_cast<uint16_t>(v), static_cast<uint16_t>(v)}, uv[2] = {512, 512};
+            uint32_t out[2];
+            player::hdr_row(y, uv, out, 2, *tables);
+            const uint32_t red = (out[0] >> 16) & 0xFF;
+            CHECK(out[0] == (0xFF000000u | red * 0x010101u) && red >= before && (v > 64 || red == 0));
+            before = red;
+        }
+        CHECK(before == 255);
+    }
+}
+
+void test_hevc_transfer() {
+    // 320x180, 10 bits, PQ, written by x265.
+    const std::vector<uint8_t> sps = {0x42,0x01,0x01,0x02,0x20,0x00,0x00,0x03,0x00,0x90,0x00,0x00,0x03,0x00,0x00,0x03,0x00,0x3c,0xa0,0x0a,0x08,0x0c,0x1f,0x3b,0x65,0x95,0x95,0x29,0x30,0xbc,0x05,0xa8,0x48,0x80,0x48,0x20,0x00,0x00,0x03,0x00,0x20,0x00,0x00,0x03,0x03,0x01};
+    std::vector<uint8_t> codes = {0, 0, 0, 1, 0x40, 1, 9, 0, 0, 1};
+    codes.insert(codes.end(), sps.begin(), sps.end());
+    CHECK(player::hevc_transfer(codes.data(), codes.size()) == 16);
+    codes.insert(codes.end(), {0, 0, 0, 1, 0x44, 1, 3});
+    CHECK(player::hevc_transfer(codes.data(), codes.size()) == 16);
+    std::vector<uint8_t> record(23);
+    record[0] = 1, record[22] = 2;
+    record.insert(record.end(), {0x20, 0, 1, 0, 2, 0x40, 1, 0x21, 0, 1, 0, static_cast<uint8_t>(sps.size())});
+    record.insert(record.end(), sps.begin(), sps.end());
+    CHECK(player::hevc_transfer(record.data(), record.size()) == 16);
+    CHECK(player::hevc_transfer(nullptr, 0) == 2);
+
+    // What x265 does not write: lists of pictures told as changes of the one before.
+    std::vector<bool> bits;
+    const auto put = [&](uint32_t v, int n) { while (n-- > 0) bits.push_back(v >> n & 1); };
+    const auto ue = [&](uint32_t v) { int n = 0; while ((v + 1) >> (n + 1)) ++n; put(0, n); put(v + 1, n + 1); };
+    put(1, 8);  // one layer
+    for (int i = 0; i < 12; ++i) put(0xFF, 8);
+    ue(0), ue(1), ue(320), ue(180), put(0, 1), ue(2), ue(2), ue(4), put(1, 1);
+    for (int i = 0; i < 9; ++i) ue(i % 3);
+    put(0, 1), put(0, 2), put(0, 1);
+    ue(3);
+    ue(2), ue(1), ue(0), put(1, 1), ue(1), put(1, 1), ue(1), put(1, 1);  // -1, -3 and 2
+    put(1, 1), put(1, 1), ue(0);  // by -1: with -1 itself, 4 pictures
+    for (int i = 0; i < 4; ++i) put(1, 1);
+    put(1, 1), put(0, 1), ue(0);  // by +1: one becomes the picture itself and goes
+    for (int i = 0; i < 5; ++i) i == 1 ? put(1, 2) : put(1, 1);
+    put(1, 1), ue(1), put(5, 8), put(1, 1);  // one far away
+    put(0, 2), put(1, 1), put(1, 1), put(255, 8), put(9, 32), put(1, 1), put(0, 1);
+    put(1, 1), put(5, 3), put(0, 1), put(1, 1), put(9, 8), put(18, 8), put(9, 8), put(1, 8);
+    std::vector<uint8_t> written = {0, 0, 1, 0x42, 1};
+    int zeros = 0;
+    for (size_t i = 0; i + 8 <= bits.size(); i += 8) {
+        uint8_t v = 0;
+        for (size_t k = 0; k < 8; ++k) v = static_cast<uint8_t>(v << 1 | (bits[i + k] ? 1 : 0));
+        if (zeros >= 2 && v <= 3) written.push_back(3), zeros = 0;
+        written.push_back(v);
+        zeros = v ? 0 : zeros + 1;
+    }
+    CHECK(player::hevc_transfer(written.data(), written.size()) == 18);
+
+    // Damaged ones end, whatever they say.
+    std::mt19937 rng(9);
+    for (const auto& good : {codes, record, written})
+        for (int round = 0; round < 20000; ++round) {
+            std::vector<uint8_t> bad(good.begin(), good.begin() + static_cast<long>(round % 2 ? good.size() : rng() % good.size()));
+            for (int i = 0; i < 3 && !bad.empty(); ++i) bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
+            const int transfer = player::hevc_transfer(bad.data(), bad.size());
+            CHECK(transfer >= 0 && transfer <= 255);
+        }
 }
 
 // Several threads draw one picture in parts: together they must give the same.
@@ -634,7 +749,7 @@ public:
         if (type == "series")
             for (int n = 0; n < 25; ++n) d->videos.push_back({"v" + std::to_string(n), "Episode", "2020-01-01", n < 20 ? n / 10 + 1 : 0, n % 10 + 1});
         if (!d->video.empty()) {
-            d->streams = {{"Add-on", "720p", "a\nb", "https://a/film.mp4", "", {}}, {"Add-on", "", "", "", "torrent", {}}};
+            d->streams = {{"Add-on", "720p", "a\nb", "https://a/film.mp4", "", {}, false, "g"}, {"Add-on", "", "", "", "torrent", {}, false, ""}};
             d->streams_failed = {"Other"};
         }
         d->resume_ms = d->streams.empty() ? 0 : resume;
@@ -872,6 +987,8 @@ void test_subtitle_menu(const ui::Font& font) {
         CHECK(app::load_settings(path).subtitles.empty() && app::load_settings(path).subtitle_size == 100);
     }
     CHECK(platform::write_file(path, "{\"subtitle_size\":99999999999}") && app::load_settings(path).subtitle_size == app::kLargestSubtitles);
+    CHECK(app::load_settings(path).next_episode);
+    CHECK(app::save_settings(path, {"", 100, "", false}) && !app::load_settings(path).next_episode);
     platform::remove_file(path);
     CHECK(!app::save_settings("", {}));
 
@@ -1065,6 +1182,50 @@ void test_shell(const ui::Font& font) {
         platform::remove_file("shell-settings.json");
     }
     {
+        // The next episode plays by itself.
+        FakeLibrary library;
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        const auto wait = [&](int seconds) {
+            for (int i = 0; i < seconds * 10; ++i) shell.update(now += 100000);
+            shell.draw(c);
+        };
+        library.watch({{"show", "series", "Show", "", "", "", "v12", 40}});
+        settle(shell);
+        for (const Button b : {Button::Up, Button::Up, Button::Up, Button::Cross}) shell.press(b);
+        settle(shell);
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().kind == Kind::Play);
+        for (const char* next : {"v13", "v14", "v15", "v16"}) {
+            shell.finished();
+            wait(9);
+            CHECK(shell.take_action().kind == Kind::None && library.details()->video == next);
+            wait(2);
+            const auto action = shell.take_action();
+            CHECK(action.kind == Kind::Play && !action.stream.url.empty());
+        }
+        // Nobody has pressed anything for long.
+        shell.finished();
+        wait(30);
+        CHECK(shell.take_action().kind == Kind::None);
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().kind == Kind::Play);
+        // Circle stops it, and does not leave the page.
+        shell.finished();
+        wait(3);
+        shell.press(Button::Circle);
+        wait(30);
+        CHECK(shell.take_action().kind == Kind::None);
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().title.find("2x9") != std::string::npos);
+        settings.now.next_episode = false;
+        shell.finished();
+        wait(30);
+        CHECK(shell.take_action().kind == Kind::None && library.details()->video == "v19");
+    }
+    {
         // The library, and the account.
         FakeLibrary library;
         app::KeptSettings settings("");
@@ -1244,6 +1405,8 @@ int main(int argc, char** argv) {
     test_yuv();
     test_scaling();
     test_deep_colours();
+    test_hdr_colours();
+    test_hevc_transfer();
     test_drawing_in_parts();
     test_decoder_limits();
     test_subtitles();
