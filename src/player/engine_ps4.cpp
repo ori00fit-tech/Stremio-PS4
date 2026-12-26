@@ -589,9 +589,9 @@ void Engine::select_tracks(int audio, int subtitles) {
 }
 
 std::string Engine::subtitle() const {
-    if (subtitle_choice_ < 0) return text_at(file_cues_, position_us_);
+    if (subtitle_choice_ < 0) return text_at(file_cues_, position_us_ - subtitle_delay_us_);
     Lock lock(*this);
-    return text_at(cues_, position_us_);
+    return text_at(cues_, position_us_ - subtitle_delay_us_);
 }
 
 VideoPlayer::Stats Engine::stats() const {

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 #include "app/log.h"
 #include "network/network_io_ps4.h"
@@ -27,20 +28,27 @@ bool is_arabic_script(const std::string& language) {
 }
 }  // namespace
 
-void PlayerScreen::play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms,
+bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms,
                         Listener& listener) {
     stop_ = false;
     download_at_us_ = 0;
-    file_subtitles_ = target_ms_ = -1;
+    target_ms_ = -1;
     note_.clear();
+    subtitles_ = {};
+    subtitles_decided_ = menu_drawn_ = false;
+    subtitle_delay_ms_ = 0;
+    addon_subtitles_.reset();
+    menu_ = {};
     player_.set_subtitles({});
+    player_.set_subtitle_delay(0);
     app::logf("play: '%s' from %s, %lu subtitle files, from %lu ms on", title.c_str(),
               network::server_of(stream.url).c_str(), static_cast<unsigned long>(stream.subtitles.size()), start_ms);
-    loop(stream, title, start_ms, listener);
+    const bool finished = loop(stream, title, start_ms, listener);
     drop_download();
+    return finished;
 }
 
-void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title, uint64_t start_ms,
+bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title, uint64_t start_ms,
                         Listener& listener) {
     auto canvas = display_.canvas();
     draw_player_page(canvas, font_, title, "Opening...", "", false);
@@ -65,8 +73,10 @@ void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             sceSystemServicePowerTick();
         }
         pad_.poll();
-        press(pad_.pressed(), stream);
-        manage_download(stream);
+        if (menu_.is_open()) press_menu(pad_.pressed());
+        else press(pad_.pressed());
+        if (started) collect_subtitles(stream, listener);
+        manage_download();
         if (!started && io.server_busy() != opening_busy) {
             opening_busy = !opening_busy;
             draw_player_page(canvas, font_, title, "Opening...", opening_busy ? "The server is busy, trying again..." : "", false);
@@ -107,12 +117,13 @@ void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             converter_.draw(image, canvas.row(0), canvas.stride(), rect);
         }
         const bool waiting = started && !player_.paused() && now > picture_at + kSlow;
-        const bool bar = started && (player_.paused() || waiting || target_ms_ >= 0 || now < bar_until_us_);
+        const bool bar = started && !menu_.is_open() && (player_.paused() || waiting || target_ms_ >= 0 || now < bar_until_us_);
         if (fresh) {
             // In black bars below the picture if there are any, but above ours.
             const int bottom = std::min(canvas.height() - 48, bar ? canvas.height() - kPlayerBar - 8 : canvas.height());
             const std::string text = player_.subtitle();
-            if (!text.empty()) draw_subtitle(canvas, font_, text, ui::kMargin, 0, canvas.width() - 2 * ui::kMargin, bottom);
+            if (!text.empty()) draw_subtitle(canvas, font_, text, ui::kMargin, 0, canvas.width() - 2 * ui::kMargin, bottom,
+                                              settings_.subtitle_size);
         }
         // Without new pictures the bar still follows the buttons.
         const bool draw_bar = bar && (fresh || !bar_shown || now - bar_drawn_at > 100 * 1000);
@@ -124,21 +135,23 @@ void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             b.duration_ms = player_.duration_ms();
             b.paused = player_.paused();
             b.sound = sound_name();
-            b.subtitles = subtitles_name(stream);
+            b.subtitles = subtitles_name();
             b.note = !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : "Waiting for the network...";
             draw_player_bar(canvas, font_, b);
             bar_drawn_at = now;
         }
         bar_shown = bar;
-        if (fresh || draw_bar) display_.present();
+        const bool menu_changes = started && (menu_.is_open() ? fresh || menu_dirty_ || !menu_drawn_ : menu_drawn_);
+        if (menu_changes) draw_menu(canvas, fresh);
+        if (fresh || draw_bar || menu_changes) display_.present();
         else sceKernelUsleep(1000);
     }
 
     const bool failed = player_.state() == State::Failed;
     const std::string error = player_.error();
     const uint64_t position = player_.position_ms();
+    const bool finished = player_.state() == State::Finished;
     if (started) {
-        const bool finished = player_.state() == State::Finished;
         listener.at(finished ? player_.duration_ms() : position, player_.duration_ms(), jumped);
         listener.ended(failed && !stop_);
     }
@@ -148,7 +161,7 @@ void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     app::logf("play: ended at %lu ms%s, %u pictures, %u dropped, %u stalls, sound errors %u, %u requests (%u failed), %.1f MB",
               position, stop_ ? " by the user" : failed ? " with an error" : "", s.video_frames, s.dropped_frames, s.stalls,
               s.audio_errors, net.requests, net.failures, static_cast<double>(net.bytes) / (1 << 20));
-    if (!failed || stop_) return;
+    if (!failed || stop_) return started && finished;
     const auto& e = io.last_error();
     char detail[256] = "";
     if (*e.step || e.status)
@@ -156,6 +169,7 @@ void PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
                       e.step, static_cast<unsigned>(e.error));
     app::logf("play: %s. %s", error.c_str(), detail);
     show_failure(title, error, detail);
+    return false;
 }
 
 void PlayerScreen::show_failure(const std::string& title, const std::string& error, const std::string& detail) {
@@ -168,7 +182,7 @@ void PlayerScreen::show_failure(const std::string& title, const std::string& err
     } while (!(pad_.pressed() & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_CROSS)));
 }
 
-void PlayerScreen::press(uint32_t pressed, const stremio::Stream& stream) {
+void PlayerScreen::press(uint32_t pressed) {
     if (!pressed) return;
     if (pressed & ORBIS_PAD_BUTTON_CIRCLE) stop_ = true;
     if (player_.state() != State::Playing) return;
@@ -179,7 +193,7 @@ void PlayerScreen::press(uint32_t pressed, const stremio::Stream& stream) {
     if (pressed & ORBIS_PAD_BUTTON_L1) jump(-60000);
     if (pressed & ORBIS_PAD_BUTTON_R1) jump(60000);
     if (pressed & ORBIS_PAD_BUTTON_SQUARE) next_sound();
-    if (pressed & ORBIS_PAD_BUTTON_TRIANGLE) next_subtitles(stream);
+    if (pressed & ORBIS_PAD_BUTTON_TRIANGLE) menu_.open(subtitles_);
 }
 
 // Several presses add up to one jump: each one costs a request.
@@ -202,23 +216,87 @@ void PlayerScreen::next_sound() {
     }
 }
 
-// None, then the tracks of the film, then the files of the add-on.
-void PlayerScreen::next_subtitles(const stremio::Stream& stream) {
+void PlayerScreen::press_menu(uint32_t pressed) {
+    constexpr struct { uint32_t bit; Button button; } kButtons[] = {
+        {ORBIS_PAD_BUTTON_UP, Button::Up},         {ORBIS_PAD_BUTTON_DOWN, Button::Down},
+        {ORBIS_PAD_BUTTON_LEFT, Button::Left},     {ORBIS_PAD_BUTTON_RIGHT, Button::Right},
+        {ORBIS_PAD_BUTTON_L1, Button::L1},         {ORBIS_PAD_BUTTON_R1, Button::R1},
+        {ORBIS_PAD_BUTTON_CROSS, Button::Cross},   {ORBIS_PAD_BUTTON_CIRCLE, Button::Circle},
+        {ORBIS_PAD_BUTTON_SQUARE, Button::Square}, {ORBIS_PAD_BUTTON_TRIANGLE, Button::Triangle}};
+    for (const auto& b : kButtons) {
+        if (!(pressed & b.bit)) continue;
+        menu_dirty_ = true;
+        const auto result = menu_.press(b.button, settings_, subtitle_delay_ms_);
+        if (result == SubtitleMenu::Result::Delay) player_.set_subtitle_delay(subtitle_delay_ms_);
+        if (result == SubtitleMenu::Result::Chosen) {
+            subtitles_decided_ = true;
+            settings_.subtitles = menu_.chosen().language;
+            show_subtitles(menu_.chosen());
+        }
+        if (result == SubtitleMenu::Result::Chosen || result == SubtitleMenu::Result::Size)
+            if (!save_settings(settings_path_, settings_)) app::logf("settings: cannot be written");
+    }
+}
+
+// Tracks of the film, files of the stream, files of the add-ons.
+void PlayerScreen::collect_subtitles(const stremio::Stream& stream, Listener& listener) {
+    auto fresh = listener.subtitles();
+    if (fresh == addon_subtitles_) return;
+    addon_subtitles_ = std::move(fresh);
+    std::vector<SubtitleChoice> all;
+    const auto& tracks = player_.info().subtitles;
+    for (size_t n = 0; n < tracks.size(); ++n)
+        if (tracks[n].supported)
+            all.push_back({SubtitleChoice::Kind::Track, static_cast<int>(n), "", language_name(tracks[n].language),
+                           tracks[n].title.empty() ? "In the film" : "In the film: " + tracks[n].title});
+    const auto add = [&](const stremio::Subtitles& s) {
+        const SubtitleChoice c{SubtitleChoice::Kind::File, -1, s.url, language_name(s.language),
+                               (s.addon.empty() ? "With the stream" : s.addon) + (s.label.empty() ? "" : ": " + s.label)};
+        if (std::none_of(all.begin(), all.end(), [&](const auto& o) { return o.same(c); })) all.push_back(c);
+    };
+    for (const auto& s : stream.subtitles) add(s);
+    const bool ours = addon_subtitles_->url == stream.url;  // not still those of the last film
+    if (ours)
+        for (const auto& s : addon_subtitles_->files) add(s);
+    app::logf("play: %lu subtitles to choose from%s", static_cast<unsigned long>(all.size()),
+              ours && addon_subtitles_->loading ? ", more to come" : "");
+    menu_.set_choices(std::move(all), ours && addon_subtitles_->loading);
+    menu_dirty_ = true;
+    if (subtitles_decided_) return;
+    if (const SubtitleChoice* found = choice_for(menu_.choices(), settings_.subtitles)) {
+        subtitles_decided_ = true;
+        show_subtitles(*found);
+        menu_.set_chosen(subtitles_);
+    }
+}
+
+void PlayerScreen::show_subtitles(const SubtitleChoice& choice) {
+    app::logf("play: subtitles '%s', %s", choice.language.c_str(), choice.label.c_str());
+    subtitles_ = choice;
     note_.clear();
     drop_download();
     download_at_us_ = 0;
-    const auto& tracks = player_.info().subtitles;
-    if (file_subtitles_ < 0) {
-        for (int n = player_.subtitle_track() + 1; n < static_cast<int>(tracks.size()); ++n)
-            if (tracks[static_cast<size_t>(n)].supported) return player_.select_tracks(player_.audio_track(), n);
-    }
-    if (player_.subtitle_track() >= 0) player_.select_tracks(player_.audio_track(), -1);
     player_.set_subtitles({});
-    if (++file_subtitles_ >= static_cast<int>(stream.subtitles.size())) file_subtitles_ = -1;
-    else {
-        note_ = "Loading subtitles...";
-        download_at_us_ = platform::now_us() + kSeekDelay;
+    if (player_.subtitle_track() != choice.track) player_.select_tracks(player_.audio_track(), choice.track);
+    if (choice.kind != SubtitleChoice::Kind::File) return;
+    note_ = "Loading subtitles...";
+    download_at_us_ = platform::now_us() + kSeekDelay;
+}
+
+void PlayerScreen::draw_menu(ui::Canvas& canvas, bool fresh) {
+    constexpr int kX = SubtitleMenu::kX, kY = SubtitleMenu::kY, kW = SubtitleMenu::kWidth, kH = SubtitleMenu::kHeight;
+    constexpr size_t kRow = size_t{kW} * sizeof(uint32_t);
+    under_menu_.resize(size_t{kW} * kH);
+    const auto under = [this](int y) { return under_menu_.data() + static_cast<size_t>(y) * kW; };
+    if (!menu_.is_open()) {
+        for (int y = 0; y < kH && !fresh; ++y) std::memcpy(canvas.row(kY + y) + kX, under(y), kRow);
+        menu_drawn_ = false;
+        return;
     }
+    for (int y = 0; y < kH && (fresh || !menu_drawn_); ++y) std::memcpy(under(y), canvas.row(kY + y) + kX, kRow);
+    menu_.draw(canvas, font_, settings_, subtitle_delay_ms_);
+    menu_drawn_ = true;
+    menu_dirty_ = false;
 }
 
 void PlayerScreen::Download::run(const std::string& url, const std::string& language) {
@@ -255,13 +333,13 @@ void PlayerScreen::drop_download() {
 }
 
 // Fetches the chosen file, a moment after the last press, and passes its text on.
-void PlayerScreen::manage_download(const stremio::Stream& stream) {
+void PlayerScreen::manage_download() {
     dropped_.erase(std::remove_if(dropped_.begin(), dropped_.end(), [](const auto& d) { return d->done.load(); }),
                    dropped_.end());
     const uint64_t now = platform::now_us();
     if (download_at_us_ != 0 && now >= download_at_us_ && dropped_.size() < kMaxDropped) {
         download_at_us_ = 0;
-        const auto& file = stream.subtitles[static_cast<size_t>(file_subtitles_)];
+        const SubtitleChoice file = subtitles_;
         download_ = std::make_unique<Download>(http_);
         const bool ok = download_->thread.start("subtitles", 256 * 1024,
                                                 [d = download_.get(), file] { d->run(file.url, file.language); });
@@ -290,12 +368,9 @@ std::string PlayerScreen::sound_name() const {
     return name;
 }
 
-std::string PlayerScreen::subtitles_name(const stremio::Stream& stream) const {
-    const int n = player_.subtitle_track();
-    const auto& tracks = player_.info().subtitles;
-    if (n >= 0 && n < static_cast<int>(tracks.size())) return language_name(tracks[static_cast<size_t>(n)].language);
-    if (file_subtitles_ >= 0) return language_name(stream.subtitles[static_cast<size_t>(file_subtitles_)].language);
-    return tracks.empty() && stream.subtitles.empty() ? "none" : "off";
+std::string PlayerScreen::subtitles_name() const {
+    if (subtitles_.kind != SubtitleChoice::Kind::Off) return subtitles_.language;
+    return menu_.choices().empty() ? "none" : "off";
 }
 
 }  // namespace app

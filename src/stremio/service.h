@@ -45,6 +45,7 @@ public:
     std::shared_ptr<const Catalogs> search_results() const override;
     std::shared_ptr<const Catalogs> history() const override;
     std::shared_ptr<const Details> details() const override;
+    std::shared_ptr<const AddonSubtitles> subtitles() const override;
     uint32_t version() const override;
 
 private:
@@ -69,6 +70,7 @@ private:
     bool stop_ = false;
     std::shared_ptr<const Catalogs> board_, search_, history_;
     std::shared_ptr<const Details> details_;
+    std::shared_ptr<const AddonSubtitles> subtitles_;
     uint32_t version_ = 0;
 };
 

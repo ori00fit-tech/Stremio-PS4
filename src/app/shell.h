@@ -7,13 +7,12 @@
 #include <string>
 #include <vector>
 
+#include "app/button.h"
 #include "stremio/library.h"
 #include "ui/canvas.h"
 #include "ui/image_loader.h"
 
 namespace app {
-
-enum class Button { Up, Down, Left, Right, Cross, Circle, Triangle, Square, L1, R1, Options };
 
 class Shell {
 public:
@@ -31,6 +30,8 @@ public:
     void start() { library_.load_board(); }
     void press(Button button);
     Action take_action();
+    // The film of the last Play was seen to its end: goes to the next episode, if any.
+    void finished();
     // The text the user typed for AskSearch.
     void search(const std::string& query);
     // A line at the bottom until the next button.

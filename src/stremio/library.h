@@ -36,6 +36,7 @@ public:
     virtual std::shared_ptr<const Catalogs> search_results() const = 0;
     virtual std::shared_ptr<const Catalogs> history() const = 0;  // the last played first
     virtual std::shared_ptr<const Details> details() const = 0;
+    virtual std::shared_ptr<const AddonSubtitles> subtitles() const = 0;
     virtual uint32_t version() const = 0;
 };
 

@@ -7,6 +7,7 @@ use stremio_core::models::common::{Loadable, ResourceError};
 use stremio_core::models::continue_watching_preview::ContinueWatchingPreview;
 use stremio_core::models::ctx::Ctx;
 use stremio_core::models::meta_details::MetaDetails;
+use stremio_core::models::player::Player;
 use stremio_core::runtime::EnvError;
 use stremio_core::types::addon::Descriptor;
 use stremio_core::types::library::LibraryItem;
@@ -113,6 +114,45 @@ struct StreamView<'a> {
 struct SubtitlesView<'a> {
     language: &'a str,
     url: &'a str,
+}
+
+/// What the add-ons have for the film that is being played.
+#[derive(Serialize)]
+pub struct AddonSubtitles<'a> {
+    /// Of the film.
+    url: Option<&'a Url>,
+    loading: bool,
+    files: Vec<AddonSubtitlesFile<'a>>,
+}
+
+#[derive(Serialize)]
+struct AddonSubtitlesFile<'a> {
+    language: &'a str,
+    url: &'a str,
+    addon: &'a str,
+    label: Option<&'a str>,
+}
+
+pub fn subtitles<'a>(player: &'a Player, ctx: &'a Ctx) -> AddonSubtitles<'a> {
+    let mut view = AddonSubtitles { url: None, loading: false, files: vec![] };
+    if let Some(StreamSource::Url { url }) = player.selected.as_ref().map(|s| &s.stream.source) {
+        view.url = Some(url);
+    }
+    for source in &player.subtitles {
+        match &source.content {
+            Some(Loadable::Loading) => view.loading = true,
+            Some(Loadable::Ready(files)) => view.files.extend(files.iter().filter(|f| f.url.scheme() == "https").map(|f| {
+                AddonSubtitlesFile {
+                    language: &f.lang,
+                    url: f.url.as_str(),
+                    addon: addon_name(ctx, &source.request.base),
+                    label: f.label.as_deref(),
+                }
+            })),
+            _ => {}
+        }
+    }
+    view
 }
 
 /// Some add-ons say it this way when they have nothing for a title.

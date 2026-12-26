@@ -48,6 +48,8 @@ public:
     int subtitle_track() const { return subtitle_choice_; }
     // Subtitles from a separate file, shown while no track of the file is chosen.
     void set_subtitles(std::vector<Cue> cues) { file_cues_ = std::move(cues); }
+    // How much later than in the file they are shown.
+    void set_subtitle_delay(int ms) { subtitle_delay_us_ = int64_t{ms} * 1000; }
     // What belongs under the picture on screen now, "" for nothing.
     std::string subtitle() const;
 
@@ -84,6 +86,7 @@ private:
     uint64_t opened_at_ = 0, open_timeout_us_ = 0;
     int audio_choice_ = -1, subtitle_choice_ = -1;
     std::vector<Cue> file_cues_;
+    int64_t subtitle_delay_us_ = 0;
     int64_t position_us_ = 0;
     FrameOrder order_;
     size_t announced_ = 0;       // packets of the queue known to order_

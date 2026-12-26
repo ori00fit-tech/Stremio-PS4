@@ -69,6 +69,7 @@ struct Service::Callbacks {
         if (name == "board") replace(s, s.board_, text);
         if (name == "search") replace(s, s.search_, text);
         if (name == "history") replace(s, s.history_, text);
+        if (name == "subtitles") replace(s, s.subtitles_, text);
         if (name == "details") replace(s, s.details_, text);
     }
 
@@ -81,7 +82,8 @@ Service::Service(Options options)
       board_(std::make_shared<Catalogs>()),
       search_(std::make_shared<Catalogs>()),
       history_(std::make_shared<Catalogs>()),
-      details_(std::make_shared<Details>()) {}
+      details_(std::make_shared<Details>()),
+      subtitles_(std::make_shared<AddonSubtitles>()) {}
 
 Service::~Service() {
     core_stop();
@@ -200,6 +202,10 @@ std::shared_ptr<const Catalogs> Service::history() const {
 std::shared_ptr<const Details> Service::details() const {
     const platform::Lock lock(mutex_);
     return details_;
+}
+std::shared_ptr<const AddonSubtitles> Service::subtitles() const {
+    const platform::Lock lock(mutex_);
+    return subtitles_;
 }
 uint32_t Service::version() const {
     const platform::Lock lock(mutex_);

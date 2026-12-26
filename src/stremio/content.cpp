@@ -76,9 +76,20 @@ bool parse(const std::string& source, Details& out) {
         out.videos.push_back({text(v, "id"), text(v, "title"), text(v, "released"), number(v, "season"), number(v, "episode")});
     for (const Json& s : list(json, "streams")) {
         Stream stream{text(s, "addon"), text(s, "name"), text(s, "description"), text(s, "url"), text(s, "reason"), {}, flag(s, "last")};
-        for (const Json& t : list(s, "subtitles")) stream.subtitles.push_back({text(t, "language"), text(t, "url")});
+        for (const Json& t : list(s, "subtitles")) stream.subtitles.push_back({text(t, "language"), text(t, "url"), "", ""});
         out.streams.push_back(std::move(stream));
     }
+    return true;
+}
+
+bool parse(const std::string& source, AddonSubtitles& out) {
+    const Json json = Json::parse(source, nullptr, false);
+    if (!json.is_object()) return false;
+    out = {};
+    out.url = text(json, "url");
+    out.loading = flag(json, "loading");
+    for (const Json& f : list(json, "files"))
+        out.files.push_back({text(f, "language"), text(f, "url"), text(f, "addon"), text(f, "label")});
     return true;
 }
 

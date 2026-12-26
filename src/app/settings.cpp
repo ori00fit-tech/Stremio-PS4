@@ -1,0 +1,29 @@
+#include "app/settings.h"
+
+#include <algorithm>
+
+#include "nlohmann/json.hpp"
+#include "platform/files.h"
+
+namespace app {
+using Json = nlohmann::json;
+
+Settings load_settings(const std::string& path) {
+    Settings s;
+    std::string text;
+    if (path.empty() || !platform::read_file(path, text)) return s;
+    const Json json = Json::parse(text, nullptr, false);
+    if (!json.is_object()) return s;
+    if (const auto at = json.find("subtitles"); at != json.end() && at->is_string()) s.subtitles = at->get<std::string>();
+    if (const auto at = json.find("subtitle_size"); at != json.end() && at->is_number_integer())
+        s.subtitle_size = static_cast<int>(std::clamp<int64_t>(at->get<int64_t>(), kSmallestSubtitles, kLargestSubtitles));
+    return s;
+}
+
+bool save_settings(const std::string& path, const Settings& s) {
+    if (path.empty()) return false;
+    const Json json = {{"subtitles", s.subtitles}, {"subtitle_size", s.subtitle_size}};
+    return platform::replace_file(path, json.dump(-1, ' ', false, Json::error_handler_t::replace));
+}
+
+}  // namespace app

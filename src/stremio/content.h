@@ -38,6 +38,14 @@ struct Video {
 
 struct Subtitles {
     std::string language, url;
+    std::string addon, label;  // "" when they come with the stream
+};
+
+// What the add-ons have for the film that is being played.
+struct AddonSubtitles {
+    std::string url;  // of the film
+    bool loading = false;
+    std::vector<Subtitles> files;
 };
 
 struct Stream {
@@ -63,5 +71,6 @@ struct Details {
 // False when `json` is not what core/src/view.rs writes.
 bool parse(const std::string& json, Catalogs& out);
 bool parse(const std::string& json, Details& out);
+bool parse(const std::string& json, AddonSubtitles& out);
 
 }  // namespace stremio

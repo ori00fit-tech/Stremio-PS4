@@ -110,8 +110,9 @@ void App::act(const app::Shell::Action& action) {
                 void started() override { library.play_started(url); }
                 void at(uint64_t ms, uint64_t length_ms, bool jumped) override { library.play_at(ms, length_ms, jumped); }
                 void ended(bool failed) override { library.play_ended(failed); }
+                std::shared_ptr<const stremio::AddonSubtitles> subtitles() override { return library.subtitles(); }
             } keeper(*service_, action.stream.url);
-            player_->play(action.stream, action.title, action.start_ms, keeper);
+            if (player_->play(action.stream, action.title, action.start_ms, keeper)) shell_->finished();
             break;
         }
         case Kind::Tests: app::run_tests(display_, font_, pad_, http_, crash_report_); break;
@@ -141,10 +142,10 @@ int App::run() {
 
     const std::string folder = data_folder();
     app::logf("data: '%s'", folder.c_str());
-    const auto in = [&](const char* sub) { return folder.empty() ? "" : folder + sub; };
+    const auto in = [&](const char* sub) { return folder.empty() ? std::string() : folder + sub; };
     const auto log = [](const std::string& line) { app::logf("%s", line.c_str()); };
     const network::WebFactory web = [this] { return std::make_unique<network::ConsoleWeb>(http_); };
-    player_ = std::make_unique<app::PlayerScreen>(display_, font_, pad_, http_);
+    player_ = std::make_unique<app::PlayerScreen>(display_, font_, pad_, http_, in("/settings.json"));
     images_ = std::make_unique<ui::ImageLoader>(web, in("/images"), log);
     service_ = std::make_unique<stremio::Service>(stremio::Service::Options{web, in("/core"), in("/web"), log});
     shell_ = std::make_unique<app::Shell>(*service_, *images_, font_, APP_VERSION);

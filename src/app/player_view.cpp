@@ -63,8 +63,9 @@ void draw_player_page(Canvas& c, const Font& font, const std::string& title, con
 }
 
 void draw_subtitle(ui::Canvas& c, const ui::Font& font, const std::string& text, int x, int y, int width,
-                   int height) {
-    constexpr int kSize = 50, kLine = 58, kOutline = 2;
+                   int height, int percent) {
+    constexpr int kOutline = 2;
+    const int kSize = 50 * percent / 100, kLine = 58 * percent / 100;
     const int room = width - 2 * kSize;
     const auto lines = ui::Canvas::wrap(font, kSize, text, room);
     int base = y + height - kSize - static_cast<int>(lines.size() - 1) * kLine;
@@ -89,10 +90,19 @@ std::string language_name(const std::string& code) {
         {"sv swe", "Swedish"}, {"da dan", "Danish"}, {"no nor nob", "Norwegian"}, {"fi fin", "Finnish"},
         {"el gre ell", "Greek"}, {"ro rum ron", "Romanian"}, {"hu hun", "Hungarian"}, {"bg bul", "Bulgarian"},
         {"hr hrv", "Croatian"}, {"sr srp scc", "Serbian"}, {"ja jpn", "Japanese"}, {"ko kor", "Korean"},
-        {"zh chi zho", "Chinese"}, {"hi hin", "Hindi"}, {"id ind", "Indonesian"}, {"vi vie", "Vietnamese"}};
+        {"zh chi zho", "Chinese"}, {"hi hin", "Hindi"}, {"id ind", "Indonesian"}, {"vi vie", "Vietnamese"},
+        {"th tha", "Thai"}, {"ms may msa", "Malay"}, {"sk slo slk", "Slovak"}, {"sl slv", "Slovenian"},
+        {"bs bos", "Bosnian"}, {"mk mac mkd", "Macedonian"}, {"sq alb sqi", "Albanian"}, {"et est", "Estonian"},
+        {"lv lav", "Latvian"}, {"lt lit", "Lithuanian"}, {"is ice isl", "Icelandic"}, {"ca cat", "Catalan"},
+        {"eu baq eus", "Basque"}, {"gl glg", "Galician"}, {"ka geo kat", "Georgian"}, {"hy arm hye", "Armenian"},
+        {"az aze", "Azerbaijani"}, {"ku kur", "Kurdish"}, {"bn ben", "Bengali"}, {"ta tam", "Tamil"},
+        {"te tel", "Telugu"}, {"ml mal", "Malayalam"}, {"si sin", "Sinhala"}, {"tl tgl fil", "Filipino"},
+        {"zht", "Chinese (traditional)"}, {"zhe ze", "Chinese and English"}};
     if (code.empty() || code == "und") return "Unknown";
     for (const auto& [codes, name] : kNames)
         if ((' ' + std::string(codes) + ' ').find(' ' + code + ' ') != std::string::npos) return name;
+    // "pt-BR"
+    if (const size_t dash = code.find_first_of("-_"); dash == 2 || dash == 3) return language_name(code.substr(0, dash));
     return code;
 }
 

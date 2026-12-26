@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stremio-ps4 VERSION 0.6.0 LANGUAGES C CXX)
+project(stremio-ps4 VERSION 0.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,7 +16,9 @@ endif()
 set(CORE_SOURCES
   src/app/m0_screen.cpp
   src/app/player_view.cpp
+  src/app/settings.cpp
   src/app/shell.cpp
+  src/app/subtitle_menu.cpp
   src/network/block_cache.cpp
   src/network/disk_cache.cpp
   src/network/http_error.cpp

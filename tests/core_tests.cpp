@@ -18,6 +18,8 @@
 #include "network/disk_cache.h"
 #include "network/http_error.h"
 #include "ui/theme.h"
+#include "app/settings.h"
+#include "app/subtitle_menu.h"
 #include "network/patience.h"
 #include "network/web.h"
 #include "platform/files.h"
@@ -624,6 +626,7 @@ public:
     std::shared_ptr<const stremio::Catalogs> board() const override { return board_; }
     std::shared_ptr<const stremio::Catalogs> search_results() const override { return found_; }
     std::shared_ptr<const stremio::Details> details() const override { return details_; }
+    std::shared_ptr<const stremio::AddonSubtitles> subtitles() const override { return nullptr; }
     uint32_t version() const override { return version_; }
 
     std::vector<std::pair<int, int>> asked;
@@ -670,6 +673,87 @@ public:
         return i;
     }
 };
+
+void test_subtitle_menu(const ui::Font& font) {
+    using app::Button;
+    using Kind = app::SubtitleChoice::Kind;
+    using Result = app::SubtitleMenu::Result;
+    const auto file = [](const char* language, const std::string& n, const char* label = "x") {
+        return app::SubtitleChoice{Kind::File, -1, "https://s/" + n, language, label};
+    };
+    const std::vector<app::SubtitleChoice> some{{Kind::Track, 0, "", "French", "In the film: Forced"},
+                                                {Kind::Track, 2, "", "French", "In the film"}, file("Arabic", "a1")};
+    CHECK(app::choice_for(some, "French") == &some[1] && !app::choice_for(some, "") && !app::choice_for(some, "Dutch"));
+
+    app::SubtitleMenu menu;
+    app::Settings settings;
+    int delay = 0;
+    const auto press = [&](std::initializer_list<Button> buttons) {
+        Result r = Result::None;
+        for (const Button b : buttons) r = menu.press(b, settings, delay);
+        return r;
+    };
+    CHECK(press({Button::Cross}) == Result::None);  // closed
+    menu.open({});
+    CHECK(press({Button::Right, Button::Up, Button::Cross}) == Result::Chosen && menu.chosen().kind == Kind::Off);
+    menu.set_choices(some, true);
+    CHECK(press({Button::Down, Button::Cross}) == Result::Chosen && menu.chosen().url == "https://s/a1");
+    CHECK(press({Button::Down, Button::Right, Button::Down, Button::Cross}) == Result::Chosen && menu.chosen().track == 2);
+    // More arrive: the focus stays on the same one.
+    auto more = some;
+    for (int n = 0; n < 30; ++n) more.push_back(file(n % 2 ? "Arabic" : "Dutch", "m" + std::to_string(n)));
+    more.insert(more.begin(), {Kind::Track, 5, "", "French", "new"});
+    menu.set_choices(more, false);
+    CHECK(press({Button::Cross}) == Result::Chosen && menu.chosen().track == 2);
+    // The language in use comes first the next time.
+    const auto chosen = menu.chosen();
+    press({Button::Circle});
+    CHECK(!menu.is_open());
+    menu.open(chosen);
+    CHECK(press({Button::Left, Button::Up, Button::Down, Button::Cross}) == Result::Chosen && menu.chosen().language == "French");
+    CHECK(press({Button::R1, Button::R1, Button::L1}) == Result::Delay && delay == 250);
+    for (int n = 0; n < 1000; ++n) menu.press(Button::L1, settings, delay);
+    CHECK(delay == -app::SubtitleMenu::kMostDelay);
+    CHECK(press({Button::Square}) == Result::Size && settings.subtitle_size == 115);
+    for (int n = 0; n < 100; ++n) {
+        menu.press(Button::Square, settings, delay);
+        CHECK(settings.subtitle_size >= app::kSmallestSubtitles && settings.subtitle_size <= app::kLargestSubtitles);
+    }
+
+    // Draws inside its place only, whatever was pressed.
+    std::vector<uint32_t> pixels(1920 * 1080);
+    ui::Canvas c(pixels.data(), 1920, 1080, 1920);
+    uint32_t random = 1;
+    for (int n = 0; n < 3000; ++n) {
+        random = random * 1103515245 + 12345;
+        const int what = static_cast<int>(random >> 16) % 13;
+        if (what < 10) menu.press(static_cast<Button>(what), settings, delay);
+        else if (what == 10) menu.set_choices(n % 3 == 0 ? std::vector<app::SubtitleChoice>{} : n % 3 == 1 ? some : more, n % 2);
+        else menu.open(menu.chosen());
+        if (n % 50) continue;
+        std::fill(pixels.begin(), pixels.end(), 7u);
+        menu.draw(c, font, settings, delay);
+        for (int y = 0; y < 1080; y += 3)
+            for (int x = 0; x < 1920; ++x)
+                CHECK(c.row(y)[x] == 7u || (x >= menu.kX && x < menu.kX + menu.kWidth && y >= menu.kY && y < menu.kY + menu.kHeight));
+    }
+
+    const std::string path = "settings-test.json";
+    CHECK(app::save_settings(path, {"Arabic", 130}));
+    CHECK(app::load_settings(path).subtitles == "Arabic" && app::load_settings(path).subtitle_size == 130);
+    for (const char* bad : {"", "[]", "{", "{\"subtitles\":3,\"subtitle_size\":\"x\"}"}) {
+        CHECK(platform::write_file(path, bad));
+        CHECK(app::load_settings(path).subtitles.empty() && app::load_settings(path).subtitle_size == 100);
+    }
+    CHECK(platform::write_file(path, "{\"subtitle_size\":99999999999}") && app::load_settings(path).subtitle_size == app::kLargestSubtitles);
+    platform::remove_file(path);
+    CHECK(!app::save_settings("", {}));
+
+    stremio::AddonSubtitles got;
+    CHECK(stremio::parse(R"({"url":"u","loading":true,"files":[{"language":"ara","url":"https://s","addon":"A","label":null},3]})", got));
+    CHECK(got.url == "u" && got.loading && got.files.size() == 2 && got.files[0].addon == "A" && got.files[0].label.empty());
+    CHECK(app::language_name("pt-BR") == "Portuguese" && app::language_name("x-y") == "x-y" && app::language_name("zht") != "zht");
+}
 
 void test_shell(const ui::Font& font) {
     using app::Button;
@@ -754,7 +838,19 @@ void test_shell(const ui::Font& font) {
         CHECK(shell.take_action().title.find("2x3") != std::string::npos);
         for (const Button b : {Button::Circle, Button::Down, Button::Cross}) shell.press(b);
         CHECK(library.details()->video == "v13");
+        // Seen to its end: the next one, but nothing after the last season, only specials.
+        shell.finished();
+        settle(shell);
+        CHECK(library.details()->video == "v14");
+        for (int n = 0; n < 20; ++n) {
+            shell.finished();
+            settle(shell);
+        }
+        CHECK(library.details()->video == "v19");
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().title.find("2x10") != std::string::npos);
         for (const Button b : {Button::Circle, Button::Circle}) shell.press(b);
+        shell.finished();  // not on a title: nothing
         // It was played last and comes first now: the focus stays on it.
         library.watch({{"show", "series", "Show", "", "", "", "v13", 0}, {"film", "movie", "Film", "", "", "", "", 56}});
         settle(shell);
@@ -822,6 +918,7 @@ void test_screens(const char* preview_dir) {
     both.set_fallback(&wide);
     CHECK(ui::Canvas::measure(both, 40, "\u0633") != without);
     test_shell(both);
+    test_subtitle_menu(both);
     for (const auto& line : ui::Canvas::wrap(both, 30, "many words in a row that do not fit into one line", 200))
         CHECK(ui::Canvas::measure(both, 30, line) <= 200);
     CHECK(ui::Canvas::wrap(both, 30, "a b c d e f g h i j k l m", 60, 2).size() == 2);

@@ -222,6 +222,20 @@ void Shell::play(bool from_start) {
     if (!episode_.empty()) action_.title += "  \u00b7  " + episode_name_;
 }
 
+void Shell::finished() {
+    if (screen_ != Screen::Title || !title_ready() || episode_.empty()) return;
+    const auto& all = details_->videos;
+    auto at = std::find_if(all.begin(), all.end(), [this](const auto& v) { return v.id == episode_; });
+    // The specials come last; nothing leads from the last season to them.
+    if (at == all.end() || at + 1 == all.end() || ((at + 1)->season == 0 && at->season != 0)) return;
+    episode_ = (at + 1)->id;
+    name_episode();
+    stream_at_ = 0;
+    stream_chosen_ = false;
+    library_.open_details(title_.type, title_.id, episode_);
+    show_message("The next episode. Cross plays it.");
+}
+
 void Shell::close_title() {
     screen_ = came_from_;
     library_.close_details();

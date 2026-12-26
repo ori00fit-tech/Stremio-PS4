@@ -26,6 +26,7 @@ use stremio_core::types::content_settings::ContentSettingsBucket;
 use stremio_core::types::events::DismissedEventsBucket;
 use stremio_core::types::library::LibraryBucket;
 use stremio_core::types::notifications::NotificationsBucket;
+use stremio_core::types::player::VideoParams;
 use stremio_core::types::profile::Profile;
 use stremio_core::types::search_history::SearchHistoryBucket;
 use stremio_core::types::server_urls::ServerUrlsBucket;
@@ -170,11 +171,12 @@ fn playing(details: &MetaDetails, url: &str) -> Option<PlayerSelected> {
             .map(|s| (source.request.clone(), s.clone())),
         _ => None,
     })?;
+    let (request_type, request_id) = (request.path.r#type.clone(), request.path.id.clone());
     Some(PlayerSelected {
         stream,
         stream_request: Some(request),
         meta_request: Some(meta.request.clone()),
-        subtitles_path: None,
+        subtitles_path: Some(ResourcePath::without_extra(SUBTITLES_RESOURCE_NAME, &request_type, &request_id)),
     })
 }
 
@@ -266,7 +268,18 @@ fn execute(core: &Core, command: Command, watching: &mut Watching) {
             *watching = Watching::default();
             let selected = playing(&core.model().expect("model").meta_details, &url);
             match selected {
-                Some(selected) => dispatch(core, AppField::Player, Action::Load(ActionLoad::Player(Box::new(selected)))),
+                Some(selected) => {
+                    dispatch(core, AppField::Player, Action::Load(ActionLoad::Player(Box::new(selected))));
+                    // Without a word about the file the add-ons would not be asked for subtitles.
+                    let video_params = Some(VideoParams {
+                        hash: None,
+                        size: None,
+                        filename: None,
+                        fps_milli: None,
+                        embedded_subtitle_signature: None,
+                    });
+                    dispatch(core, AppField::Player, Action::Player(ActionPlayer::VideoParamsChanged { video_params }));
+                }
                 None => env::log("core: this film cannot be kept in the history"),
             }
         }
@@ -288,7 +301,8 @@ fn execute(core: &Core, command: Command, watching: &mut Watching) {
     }
 }
 
-fn publish(core: &Core, field: &AppField) {
+/// `subtitles`: what was last sent. The player changes every second, they do not.
+fn publish(core: &Core, field: &AppField, subtitles: &mut String) {
     let model = core.model().expect("model");
     let (part, json) = match field {
         AppField::Board | AppField::ContinueWatching => {
@@ -300,10 +314,16 @@ fn publish(core: &Core, field: &AppField) {
         AppField::Search => ("search", serde_json::to_string(&view::catalogs(&model.search, &model.ctx))),
         AppField::MetaDetails => ("details", serde_json::to_string(&view::details(&model.meta_details, &model.ctx))),
         AppField::Ctx => ("history", serde_json::to_string(&view::history(&model.ctx))),
-        AppField::Player => return,
+        AppField::Player => ("subtitles", serde_json::to_string(&view::subtitles(&model.player, &model.ctx))),
     };
     match json {
-        Ok(json) => env::publish(part, &json),
+        Ok(json) if part == "subtitles" && json == *subtitles => {}
+        Ok(json) => {
+            env::publish(part, &json);
+            if part == "subtitles" {
+                *subtitles = json;
+            }
+        }
         Err(error) => env::log(&format!("view: {part}: {error}")),
     }
 }
@@ -329,7 +349,8 @@ async fn run(mut commands: UnboundedReceiver<Command>) {
     // Several changes often come at once; each part is only sent on once then.
     let mut events = events.ready_chunks(64).fuse();
     let mut watching = Watching::default();
-    publish(&core, &AppField::Ctx);
+    let mut subtitles = String::new();
+    publish(&core, &AppField::Ctx, &mut subtitles);
     loop {
         select! {
             command = commands.next() => match command {
@@ -358,7 +379,7 @@ async fn run(mut commands: UnboundedReceiver<Command>) {
                 if changed.contains(&AppField::Ctx) && !changed.contains(&AppField::MetaDetails) {
                     changed.push(AppField::MetaDetails);
                 }
-                changed.iter().for_each(|field| publish(&core, field));
+                changed.iter().for_each(|field| publish(&core, field, &mut subtitles));
             },
         }
     }
@@ -438,6 +459,9 @@ mod tests {
             return (200, r#"{"streams":[{"infoHash":"0123456789012345678901234567890123456789","name":"T"},
                 {"url":"http://plain/a.mp4"},{"url":"https://films/a.mp4","name":"720p","subtitles":[{"id":"1","lang":"ara","url":"https://films/a.srt"}]},
                 {"url":"https://films/b.mp4","behaviorHints":{"notWebReady":true,"proxyHeaders":{"request":{"Referer":"x"}}}}]}"#);
+        }
+        if url.ends_with("/subtitles/movie/tt2285752.json") {
+            return (200, r#"{"subtitles":[{"id":"7","lang":"ara","url":"https://subs/7","m":"i"},{"id":"8","lang":"eng","url":"https://subs/8","label":"Eight"}]}"#);
         }
         if url.contains("watchhub") {
             return (0, "no network");
@@ -558,6 +582,14 @@ mod tests {
         assert!(streams[1..].iter().all(|s| s["url"] == "" && s["reason"] != ""));
         assert_eq!(details["streams_failed"], serde_json::json!(["WatchHub"])); // others said 404
         assert!(console.stored.contains_key("schema_version"));
+
+        // The add-on's own subtitles, asked for once per film and gone after it.
+        let subtitles: Vec<_> = console.states.iter().filter(|s| s.0 == "subtitles").map(|s| &s.1).collect();
+        let full = subtitles.iter().find(|s| s["files"].as_array().unwrap().len() == 2).expect("subtitles");
+        assert_eq!((&full["url"], &full["loading"]), (&"https://films/a.mp4".into(), &false.into()));
+        assert_eq!(full["files"][0], serde_json::json!({"language":"ara","url":"https://subs/7","addon":"OpenSubtitles v3","label":null}));
+        assert_eq!(full["files"][1]["label"], "Eight");
+        assert_eq!(*subtitles.last().unwrap(), &serde_json::json!({"url":null,"loading":false,"files":[]}));
         assert!(console.logs[0].contains("Open Films"));
     }
 }

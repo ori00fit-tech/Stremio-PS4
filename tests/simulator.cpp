@@ -114,6 +114,13 @@ int main(int argc, char** argv) {
         unsigned at = 0, length = 0;
         if (std::sscanf(step.c_str(), "watch=%u/%u", &at, &length) == 2) {
             service.play_started(playing);
+            // What the add-ons have for it, as the player's menu gets it.
+            for (int n = 0; n < 100 && (service.subtitles()->url != playing || service.subtitles()->loading || service.subtitles()->files.empty()); ++n)
+                usleep(100 * 1000);
+            const auto subtitles = service.subtitles();
+            std::printf("SUBTITLES %zu, first '%s' from %s\n", subtitles->files.size(),
+                        subtitles->files.empty() ? "" : subtitles->files[0].language.c_str(),
+                        subtitles->files.empty() ? "" : subtitles->files[0].addon.c_str());
             for (uint64_t ms = playing_from; ms < at * 60000ull; ms += 60000) service.play_at(ms, length * 60000ull, false);
             service.play_at(at * 60000ull, length * 60000ull, false);
             service.play_ended(false);
