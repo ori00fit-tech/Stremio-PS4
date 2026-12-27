@@ -19,7 +19,7 @@ use stremio_core::types::library::LibraryItem;
 use stremio_core::types::resource::{MetaItem, MetaItemPreview, Stream, StreamSource};
 use url::Url;
 
-use crate::server::Server;
+use crate::server::{Server, State};
 use crate::AccountState;
 
 const ITEMS_PER_ROW: usize = 60;
@@ -121,6 +121,8 @@ struct StreamView<'a> {
     reason: &'static str,
     /// It comes from the streaming server.
     server: bool,
+    /// The console gets it from others who share it.
+    torrent: bool,
     subtitles: Vec<SubtitlesView<'a>>,
     /// Played last time.
     last: bool,
@@ -475,7 +477,8 @@ fn stream<'a>(addon: &'a str, stream: &'a Stream, server: &Server) -> StreamView
         addon,
         name: stream.name.as_deref().unwrap_or(""),
         description: stream.description.as_deref().unwrap_or(""),
-        server: matches!(film, Some(Ok(_))),
+        server: matches!(film, Some(Ok(_))) && server.state != State::None,
+        torrent: matches!(film, Some(Ok(_))) && server.state == State::None,
         url: film.and_then(Result::ok).map_or(Cow::Borrowed(url), Cow::Owned),
         reason,
         subtitles: stream

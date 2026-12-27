@@ -34,6 +34,7 @@ struct PlayerFacts {
     int sound_delay_ms = 0;  // as the user wants it
     uint32_t requests = 0, failures = 0;
     uint64_t bytes = 0;
+    std::string torrent;  // instead of the three above
     uint64_t free_application = 0, free_video = 0;  // bytes
 };
 constexpr int kFactsX = 72, kFactsY = 48, kFactsWidth = 860, kFactsHeight = 500;

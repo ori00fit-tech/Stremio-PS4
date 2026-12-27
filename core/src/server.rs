@@ -1,5 +1,6 @@
 //! The streaming server: Stremio's own program, on a computer of the user in the same
-//! network. It fetches torrents and gives them to us as a film over HTTP.
+//! network. It fetches torrents and gives them to us as a film over HTTP. Without one the
+//! console can fetch them itself, when the user wants that: src/torrent.
 use std::net::Ipv4Addr;
 
 use http::Request;
@@ -7,7 +8,7 @@ use serde::Serialize;
 use stremio_core::runtime::Env;
 use stremio_core::types::resource::{Stream, StreamSource};
 use stremio_core::types::streams::ConvertedStreamSource;
-use url::{Host, Url};
+use url::{form_urlencoded, Host, Url};
 
 use crate::env::{self, Console};
 
@@ -27,6 +28,23 @@ pub struct Server {
     pub state: State,
     version: String,
     error: String,
+    /// The console fetches torrents itself. A server goes first.
+    #[serde(skip)]
+    pub inside: bool,
+}
+
+/// The address of a torrent for the console's own engine: src/torrent/link.h reads it.
+fn link(stream: &Stream) -> Result<String, &'static str> {
+    let StreamSource::Torrent { info_hash, file_idx, announce, file_must_include } = &stream.source else {
+        return Err("torrent, not understood");
+    };
+    if file_idx.is_none() && !file_must_include.is_empty() {
+        return Err("torrent, names its file in a way that is not supported yet");
+    }
+    let hash: String = info_hash.iter().map(|b| format!("{b:02x}")).collect();
+    let file = file_idx.map_or(-1, i64::from);
+    let trackers = form_urlencoded::Serializer::new(String::new()).extend_pairs(announce.iter().map(|a| ("tr", a))).finish();
+    Ok(format!("torrent:{hash}/{file}?{trackers}"))
 }
 
 /// What people type: "192.168.1.5" is enough. Without encryption only an address inside
@@ -65,7 +83,7 @@ fn parse_address(text: &str) -> Result<Url, &'static str> {
 impl Server {
     /// "" for none. The answer comes with `checked`.
     pub fn set(&mut self, text: &str) {
-        *self = Server::default();
+        *self = Server { inside: self.inside, ..Server::default() };
         if text.trim().is_empty() {
             return;
         }
@@ -121,7 +139,8 @@ impl Server {
                     _ => Err("torrent, not understood"),
                 }
             }
-            (State::None, _) => Err("torrent, needs a streaming server: see Settings"),
+            (State::None, _) if self.inside => link(stream),
+            (State::None, _) => Err("torrent, turned off: see Torrents in Settings"),
             (State::Checking, _) => Err("torrent, asking your streaming server"),
             _ => Err("torrent, your streaming server does not answer"),
         }
@@ -131,6 +150,25 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn torrents_inside() {
+        let stream = |json: &str| serde_json::from_str::<Stream>(json).unwrap();
+        let hash = "0123456789ABCDEF012345678901234567890123";
+        let with = stream(&format!(r#"{{"infoHash":"{hash}","fileIdx":3,"sources":["tracker:udp://a.b:1/x?k=1&l","dht:{hash}"]}}"#));
+        let mut server = Server::default();
+        assert!(server.film(&with).is_err());
+        server.inside = true;
+        let small = hash.to_lowercase();
+        assert_eq!(server.film(&with).unwrap(), format!("torrent:{small}/3?tr=tracker%3Audp%3A%2F%2Fa.b%3A1%2Fx%3Fk%3D1%26l&tr=dht%3A{hash}"));
+        assert_eq!(server.film(&stream(&format!(r#"{{"infoHash":"{hash}"}}"#))).unwrap(), format!("torrent:{small}/-1?"));
+        assert!(server.film(&stream(&format!(r#"{{"infoHash":"{hash}","fileMustInclude":["E01"]}}"#))).is_err());
+        // A server goes first, also when it does not answer. Without one the choice still holds.
+        server.set("x");
+        assert!(server.film(&with).is_err());
+        server.set("");
+        assert!(server.film(&with).is_ok());
+    }
 
     #[test]
     fn addresses_of_servers() {

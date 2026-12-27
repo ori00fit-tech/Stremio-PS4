@@ -252,6 +252,7 @@ void Service::sign_in() { send({{"command", "sign_in"}}); }
 void Service::check_sign_in() { send({{"command", "check_sign_in"}}); }
 void Service::cancel_sign_in() { send({{"command", "cancel_sign_in"}}); }
 void Service::sign_out() { send({{"command", "sign_out"}}); }
+void Service::set_torrents(bool on) { send({{"command", "torrents"}, {"on", on}}); }
 void Service::set_server(const std::string& address) { send({{"command", "server"}, {"address", address}}); }
 void Service::sync() { send({{"command", "sync"}}); }
 void Service::restore_addons() { send({{"command", "standard_addons"}}); }

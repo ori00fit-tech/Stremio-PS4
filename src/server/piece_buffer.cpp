@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <new>
 
 namespace server {
 namespace {
@@ -15,7 +16,7 @@ PieceBuffer::PieceBuffer(uint64_t size, uint32_t piece_size, uint32_t places)
       piece_size_(piece_size),
       end_(pieces_),
       places_(std::max(places, 4u)),
-      data_(places_.size() * piece_size) {
+      data_(new (std::nothrow) uint8_t[places_.size() * piece_size]) {
     stats_.places = static_cast<uint32_t>(places_.size());
 }
 

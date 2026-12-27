@@ -11,7 +11,9 @@
 #include "app/log.h"
 #include "network/network_io_ps4.h"
 #include "network/patience.h"
+#include "network/tracker_web_ps4.h"
 #include "platform/memory_ps4.h"
+#include "torrent/link.h"
 #include "ui/theme.h"
 
 namespace app {
@@ -22,6 +24,7 @@ constexpr uint64_t kBarTime = 4 * kSecond;
 constexpr uint64_t kSeekDelay = 400 * 1000;  // also before fetching subtitles
 constexpr uint64_t kLogEvery = 300ull * 1000 * 1000;  // a line about a long film
 constexpr size_t kMaxDropped = 4;
+constexpr uint64_t kKeptFree = 100 * 1024 * 1024;  // of the memory, by a torrent
 constexpr uint64_t kSlow = 700 * 1000;  // without a new picture: waiting for the network
 
 bool is_arabic_script(const std::string& language) {
@@ -46,10 +49,26 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
     player_.set_subtitles({});
     player_.set_subtitle_delay(0);
     app::logf("play: '%s' from %s, %lu subtitle files, from %lu ms on", title.c_str(),
-              network::server_of(stream.url).c_str(), static_cast<unsigned long>(stream.subtitles.size()), start_ms);
+              stream.torrent ? "others who share it" : network::server_of(stream.url).c_str(), static_cast<unsigned long>(stream.subtitles.size()), start_ms);
     const bool finished = loop(stream, title, start_ms, listener);
     drop_download();
     return finished;
+}
+
+std::unique_ptr<torrent::Torrent> PlayerScreen::start_torrent(const std::string& link) {
+    left_.erase(std::remove_if(left_.begin(), left_.end(), [](const auto& t) { return t->over(); }), left_.end());
+    torrent::Source source;
+    if (!torrent::parse_link(link, source)) return nullptr;
+    // The rest is for the player and for pictures.
+    const uint64_t free = platform::free_memory().application, most = free > kKeptFree ? free - kKeptFree : 0;
+    torrent::Options options;
+    options.memory = std::min<uint64_t>(options.memory, most);
+    options.most_memory = std::min<uint64_t>(128 * 1024 * 1024, most);
+    options.fetchers = [this] { return std::make_unique<network::TrackerWeb>(http_); };
+    auto torrent = std::make_unique<torrent::Torrent>(options);
+    app::logf("torrent: %lu trackers, up to %lu MB of %lu MB", static_cast<unsigned long>(source.trackers.size()), options.memory >> 20, free >> 20);
+    torrent->start(source);  // when it fails, its state says so
+    return torrent;
 }
 
 bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title, uint64_t start_ms,
@@ -58,6 +77,13 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     draw_player_page(canvas, font_, title, "Opening...", "", false);
     display_.present();
 
+    std::unique_ptr<torrent::Torrent> torrent;
+    if (stream.torrent && !(torrent = start_torrent(stream.url))) {
+        show_failure(title, "The address of this torrent is not understood", "");
+        return false;
+    }
+    std::unique_ptr<torrent::TorrentIo> torrent_io;
+    if (torrent) torrent_io = std::make_unique<torrent::TorrentIo>(*torrent);
     network::NetworkIo io(http_, stream.server ? network::server_of(stream.url) : "");
     watched_.erase(std::remove_if(watched_.begin(), watched_.end(), [](const auto& w) { return w->done.load(); }), watched_.end());
     struct Watching {
@@ -71,11 +97,13 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     const ServerWatch& watch = *watch_;
     if (stream.server) watch_->start(stream.url);
     else watch_->done = true;
-    std::string opening_text;
+    const auto news = [&] { return torrent ? torrent::status_text(torrent->stats()) : watch.text(); };
+    uint64_t news_at = 0;
+    std::string opening_text, latest;
     player::Source source;
-    source.path = stream.url;
-    source.io = &io;
-    source.open_timeout_ms = stream.server ? 300000 : 120000;  // the network code gives up earlier
+    source.path = torrent ? "film" : stream.url;
+    source.io = torrent ? static_cast<player::MediaIo*>(torrent_io.get()) : &io;
+    source.open_timeout_ms = stream.server || torrent ? 300000 : 120000;  // the network code gives up earlier
     source.start_ms = start_ms;
     source.choose_sound = [wanted = settings_.sound](const std::vector<player::Track>& tracks, int usual) {
         const auto fits = [&](int n) {
@@ -112,7 +140,8 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         else press(pad_.pressed());
         if (started) collect_subtitles(stream, listener);
         manage_download();
-        if (const std::string text = started ? "" : io.server_busy() ? "The server is busy, trying again..." : watch.text(); text != opening_text) {
+        if (now > news_at + kSecond / 2) news_at = now, latest = news();
+        if (const std::string text = started ? "" : io.server_busy() ? "The server is busy, trying again..." : latest; text != opening_text) {
             opening_text = text;
             draw_player_page(canvas, font_, title, "Opening...", text, false);
             display_.present();
@@ -198,7 +227,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             b.paused = player_.paused();
             b.sound = sound_name();
             b.subtitles = subtitles_name();
-            b.note = !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : stream.server && !watch.text().empty() ? watch.text() : "Waiting for the network...";
+            b.note = !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : !latest.empty() ? latest : "Waiting for the network...";
             draw_player_bar(canvas, font_, b);
             bar_drawn_at = now;
         }
@@ -208,14 +237,14 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             facts_at = now;
             facts_pixels_.resize(size_t{kFactsWidth} * kFactsHeight);
             ui::Canvas panel(facts_pixels_.data(), kFactsWidth, kFactsHeight, kFactsWidth);
-            draw_player_facts(panel, font_, facts(io));
+            draw_player_facts(panel, font_, facts(io, torrent.get()));
         }
         const bool facts_changes = started && (facts_open_ ? fresh || new_facts : facts_drawn_);
         if (facts_changes) draw_facts(canvas, fresh);
         if (started && now > logged_at + kLogEvery) {
             logged_at = now;
             std::string line;
-            for (const auto& [name, value] : facts_lines(facts(io))) line += "; " + name + ": " + value;
+            for (const auto& [name, value] : facts_lines(facts(io, torrent.get()))) line += "; " + name + ": " + value;
             app::logf("play: at %lu s%s", player_.position_ms() / 1000, line.c_str());
         }
         const bool menu_changes = started && (menu_open() ? fresh || menu_dirty_ || !menu_drawn_ : menu_drawn_);
@@ -238,6 +267,23 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     app::logf("play: ended at %lu ms%s, %u pictures, %u dropped, %u stalls, sound errors %u, %u requests (%u failed), %.1f MB",
               position, stop_ ? " by the user" : failed ? " with an error" : "", s.video_frames, s.dropped_frames, s.stalls,
               s.audio_errors, net.requests, net.failures, static_cast<double>(net.bytes) / (1 << 20));
+    if (torrent) {
+        const auto t = torrent->stats();
+        const std::string why = torrent->error();
+        app::logf("torrent: %d of %d trackers answered, %d addresses, %d connected, %d give, %.1f MB, %.1f wasted, %u broken pieces, %u places of %u KB, longest wait %u ms, loop %u ms",
+                  t.answered, t.trackers, t.known, t.connected, t.giving, static_cast<double>(t.received) / 1e6, static_cast<double>(t.wasted) / 1e6,
+                  t.spoiled, t.pieces.places, t.piece_length >> 10, t.pieces.longest_wait_ms, t.longest_loop_ms);
+        const uint64_t leaving = platform::now_us();
+        torrent->leave();
+        app::logf("torrent: left after %lu ms, %lu MB are free", (platform::now_us() - leaving) / 1000, platform::free_memory().application >> 20);
+        left_.push_back(std::move(torrent));
+        if (!failed || stop_) return started && finished;
+        const std::string reason = !why.empty() ? why
+                                 : s.video_frames == 0 && t.received < 1000000 ? "Those who share it do not give it to you now. Try a stream that more people share" : error;
+        app::logf("play: %s. %s", error.c_str(), reason.c_str());
+        show_failure(title, reason, reason == error ? "" : "(" + error + ")");
+        return false;
+    }
     if (!failed || stop_) return started && finished;
     const auto& e = io.last_error();
     char detail[256] = "";
@@ -405,12 +451,19 @@ void PlayerScreen::draw_facts(ui::Canvas& canvas, bool fresh) {
     facts_drawn_ = facts_open_;
 }
 
-PlayerFacts PlayerScreen::facts(const network::NetworkIo& io) const {
+PlayerFacts PlayerScreen::facts(const network::NetworkIo& io, const torrent::Torrent* torrent) const {
     const auto& i = player_.info();
     const auto s = player_.stats();
     const auto net = io.stats();
     const auto memory = platform::free_memory();
     PlayerFacts f;
+    if (torrent) {
+        const auto t = torrent->stats();
+        char line[128];
+        std::snprintf(line, sizeof line, "%d of %d give, %.1f MB a second, %.0f MB, %u of %u pieces", t.giving, t.connected, t.bytes_a_second / 1e6,
+                      static_cast<double>(t.received) / 1e6, t.pieces.held, t.pieces.places);
+        f.torrent = line;
+    }
     f.container = i.format;
     f.video = std::string(i.codec == player::VideoCodec::H264 ? "H.264" : "HEVC") + ", profile " + std::to_string(i.profile) +
               ", level " + std::to_string(i.level) + (i.hdr ? i.hlg ? ", HLG" : ", HDR10 (PQ)" : "");

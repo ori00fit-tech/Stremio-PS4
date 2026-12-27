@@ -40,6 +40,7 @@
 #include "server/piece_buffer.h"
 #include "server/pretend_swarm.h"
 #include "stremio/addons/manifest.h"
+#include "torrent/link.h"
 #include "torrent/pretend_seeder.h"
 #include "torrent/torrent.h"
 #include "ui/display_ps4.h"
@@ -883,9 +884,7 @@ void Tests::run_sintel() {
     torrent::Torrent engine(options);
     torrent::Source source;
     torrent::parse_hash("08ada5a7a6183aae1e09d831df6748d566095a10", source.hash);
-    source.trackers = {"udp://tracker.opentrackr.org:1337/announce", "udp://explodie.org:6969/announce", "udp://open.stealth.si:80/announce",
-                       "udp://tracker.torrent.eu.org:451/announce", "udp://exodus.desync.com:6969/announce", "udp://open.demonii.com:1337/announce",
-                       "udp://tracker.empire-js.us:1337", "http://tracker.opentrackr.org:1337/announce"};
+    source.trackers = torrent::kPublicTrackers;
     std::string problem;
     if (!engine.start(source) || !open_torrent(kSintel, engine, problem)) {
         lines = {problem.empty() ? "Stopped" : problem, "The other torrent test needs no internet: it tells whether the engine works"};

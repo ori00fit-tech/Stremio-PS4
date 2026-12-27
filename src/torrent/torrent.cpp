@@ -101,15 +101,23 @@ bool Torrent::start(const Source& source) {
 }
 
 void Torrent::stop() {
+    leave();
+    trackers_.stop();
+}
+
+void Torrent::leave() {
     stopped_ = true;
     {
         const platform::Lock lock(mutex_);
         if (buffer_) buffer_->cancel();
     }
-    trackers_.stop();
+    trackers_.ask_to_stop();
     thread_.join();
     const platform::Lock lock(mutex_);
     fresh_.clear();
+    stats_.pieces = buffer_ ? buffer_->stats() : stats_.pieces;
+    film_ = nullptr;
+    buffer_ = nullptr;
     if (state_ != State::Failed) state_ = State::Idle;
 }
 
@@ -196,6 +204,7 @@ void Torrent::manage(uint64_t now) {
                 continue;
             }
             p.slow |= a != nullptr;
+            p.lost |= now - p.heard_us > 30 * kSecond;
             release(p, r);
             put_block(p.out, 8, r.piece, r.block * kBlock, r.size);
             p.requests.erase(p.requests.begin() + static_cast<std::ptrdiff_t>(i));
@@ -232,6 +241,9 @@ void Torrent::admit(uint64_t now) {
 
     int connecting = 0;
     for (const Peer& p : peers_) connecting += p.phase != Peer::Phase::Open;
+    // Everybody is gone: that is our network. Those who failed meanwhile are not to blame.
+    if (connecting == static_cast<int>(peers_.size()))
+        for (auto& k : known_) k.second.next_us = std::min(k.second.next_us, now + 10 * kSecond);
     // Full of peers who give nothing: the one who has done so the longest makes room.
     if (peers_.size() >= static_cast<size_t>(options_.connections)) {
         Peer* idle = nullptr;
@@ -295,7 +307,7 @@ bool Torrent::flush(Peer& peer, uint64_t now) {
 }
 
 bool Torrent::pump(Peer& peer, uint64_t now, bool& busy) {
-    if (peer.liar || !flush(peer, now)) return false;
+    if (peer.liar || peer.lost || !flush(peer, now)) return false;
     if (peer.phase == Peer::Phase::Connecting) return now - peer.since_us < 6 * kSecond;
     if (peer.phase == Peer::Phase::Greeting && now - peer.since_us > 12 * kSecond) return false;
     if (now - peer.heard_us > 150 * kSecond) return false;
@@ -449,15 +461,18 @@ void Torrent::metadata_arrived() {
     const int file = choose_file(info_, source_.file);
     if (file < 0) return fail("There is no film in this torrent");
     const Info::File& f = info_.files[static_cast<size_t>(file)];
-    const auto places = static_cast<uint32_t>(std::clamp<uint64_t>(options_.memory / info_.piece_length, 0, 4096));
+    const auto fit = [&](uint64_t memory) { return static_cast<uint32_t>(std::min<uint64_t>(memory / info_.piece_length, 4096)); };
+    const uint32_t places = std::max(fit(options_.memory), std::min(fit(options_.most_memory), 6u));
     if (places < 4) return fail("The pieces of this torrent are too large for the memory");
     auto buffer = std::make_shared<server::PieceBuffer>(info_.size, info_.piece_length, places);
+    if (!buffer->good()) return fail("There is not enough memory for this torrent");
     buffer->end_at(f.offset + f.length);
     metadata_ = {};
     const platform::Lock lock(mutex_);
     buffer_ = buffer;
     film_ = std::make_shared<FileView>(buffer, f.offset, f.length);
     file_name_ = f.path;
+    stats_.piece_length = info_.piece_length;
     if (stopped_) buffer_->cancel();
     state_ = State::Ready;
 }

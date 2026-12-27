@@ -37,6 +37,8 @@ public:
     void start(const Hash& hash, const std::string& peer_id, const std::vector<std::string>& urls, FetcherFactory fetchers,
                Found found, std::function<bool()> lonely);
     void stop();
+    void ask_to_stop();  // does not wait
+    bool over() const { return running_ == 0; }
     int count() const { return static_cast<int>(trackers_.size()); }
     int answered() const { return answered_; }
 
@@ -59,7 +61,7 @@ private:
     Found found_;
     std::function<bool()> lonely_;
     std::atomic<bool> stopped_{false};
-    std::atomic<int> answered_{0};
+    std::atomic<int> answered_{0}, running_{0};
     platform::Mutex mutex_{"trackers"};  // guards the list
     std::vector<Tracker> trackers_;
     std::vector<std::unique_ptr<Fetcher>> fetchers_;

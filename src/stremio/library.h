@@ -48,6 +48,8 @@ public:
     virtual void sign_out() = 0;
     // The streaming server, as people write its address; "" for none. server() has the answer.
     virtual void set_server(const std::string& address) = 0;
+    // Whether this console gets torrents itself, when there is no streaming server.
+    virtual void set_torrents(bool on) = 0;
     virtual void sync() = 0;  // exchanges the library and the add-ons with the account
 
     // The newest content, never null. `version` grows with every change.

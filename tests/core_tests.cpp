@@ -32,6 +32,7 @@
 #include "server/piece_buffer.h"
 #include "server/pretend_swarm.h"
 #include "server/socket.h"
+#include "torrent/link.h"
 #include "torrent/metadata.h"
 #include "torrent/pretend_seeder.h"
 #include "torrent/torrent.h"
@@ -702,6 +703,22 @@ void test_torrent_parts() {
     CHECK(interval == 900 && peers.size() == 2 && peers[0].host == 0x01020304 && peers[0].port == 6881 && peers[1].port == 80);
     peers.clear();
     CHECK(parse_answer("d5:peersld2:ip7:1.2.3.44:porti99eeee", peers, interval) && peers.size() == 1 && peers[0].host == 0x01020304 && peers[0].port == 99);
+    // The address the core makes of a torrent.
+    Source link;
+    const std::string hash = "0123456789abcdef012345678901234567890123";
+    CHECK(is_link("torrent:x") && !is_link("https://torrent:x/") && !is_link(""));
+    CHECK(parse_link("torrent:" + hash + "/3?tr=tracker%3Audp%3A%2F%2Fa.b%3A1%2Fx%3Fk%3D1%26l&tr=dht%3A" + hash, link));
+    CHECK(link.file == 3 && link.hash[0] == 0x01 && link.trackers == std::vector<std::string>{"tracker:udp://a.b:1/x?k=1&l"});
+    CHECK(parse_link("torrent:" + hash + "/-1?", link) && link.file == -1 && link.trackers == kPublicTrackers);
+    CHECK(parse_link("torrent:" + hash + "/0?tr=%&tr=%4&tr=http://t/%zz", link) && link.trackers == std::vector<std::string>{"http://t/%zz"});
+    for (const std::string& bad : std::vector<std::string>{hash + "/1?", "torrent:" + hash, "torrent:" + hash + "?x/1", "torrent:12/1?", "torrent:" + hash + "/", "torrent:" + hash + "/1x?", "torrent:" + hash + "/-2?"})
+        CHECK(!parse_link(bad, link));
+    Stats s;
+    CHECK(status_text(s) == "Looking for people who share it...");
+    s.known = 12;
+    CHECK(status_text(s) == "12 people found, connecting...");
+    s.state = State::Ready, s.connected = 3, s.giving = 1, s.bytes_a_second = 1.26e6;
+    CHECK(status_text(s) == "1 person shares it with you, 1.3 MB a second");
     CHECK(!parse_answer("d14:failure reason2:noe", peers, interval) && !parse_answer("<html>", peers, interval));
 }
 
@@ -1440,6 +1457,8 @@ public:
         if (account_->user.empty()) set_account({});
     }
     void sign_out() override { set_account({}); }
+    bool torrents = false;
+    void set_torrents(bool on) override { torrents = on; }
     void set_server(const std::string& address) override {
         auto s = std::make_shared<stremio::Server>();
         s->address = address;
@@ -1861,7 +1880,15 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.start();
         settle(shell);
         for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
-        for (int i = 0; i < 6; ++i) shell.press(Button::Down);
+        for (int i = 0; i < 5; ++i) shell.press(Button::Down);
+        CHECK(!settings.now.torrents);
+        shell.press(Button::Cross);
+        CHECK(library.torrents && app::load_settings("server-settings.json").torrents);
+        settle(shell);
+        shell.draw(c);
+        if (preview_dir) write_ppm(std::string(preview_dir) + "/torrents.ppm", c);
+        shell.press(Button::Down);
+        shell.press(Button::Down);
         shell.press(Button::Cross);
         CHECK(shell.take_action().kind == Kind::AskServer);
         for (const char* address : {"x", " 192.168.1.5 "}) {

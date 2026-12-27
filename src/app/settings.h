@@ -19,6 +19,9 @@ struct Settings {
     bool next_episode = true;  // plays by itself
     int sound_delay = 0;       // ms
     stremio::StreamOrder streams = stremio::StreamOrder::Best;
+    // This console gets torrents itself. Only when the user wants it: the others see its
+    // address on the internet.
+    bool torrents = false;
     std::string server;  // address of the streaming server as it was typed, "": none
 };
 

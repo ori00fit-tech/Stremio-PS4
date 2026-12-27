@@ -114,7 +114,7 @@ int stated_sharing(const std::string& text) {
 
 void order_streams(std::vector<Stream>& streams, StreamOrder order) {
     const auto group = [&](const Stream& s) { 
-        const bool weak = s.server && s.sharing >= 0 && s.sharing < kFewSharing;
+        const bool weak = (s.server || s.torrent) && s.sharing >= 0 && s.sharing < kFewSharing;
         return s.url.empty() ? 2 : order != StreamOrder::AsListed && (weak || s.height > kMostHeight) ? 1 : 0;
     };
     std::stable_sort(streams.begin(), streams.end(), [&](const Stream& a, const Stream& b) {
@@ -179,6 +179,7 @@ bool parse(const std::string& source, Details& out) {
         stream.height = stated_height(stream.name + "\n" + stream.description);
         stream.size = size_of(s);
         stream.server = flag(s, "server");
+        stream.torrent = flag(s, "torrent");
         stream.sharing = stated_sharing(stream.name + "\n" + stream.description);
         if (stream.size == 0) stream.size = stated_size(stream.name + "\n" + stream.description);
         out.streams.push_back(std::move(stream));

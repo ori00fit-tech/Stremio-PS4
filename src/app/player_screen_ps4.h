@@ -17,6 +17,7 @@
 #include "player/converter_ps4.h"
 #include "player/engine_ps4.h"
 #include "stremio/content.h"
+#include "torrent/torrent.h"
 #include "ui/display_ps4.h"
 
 namespace network {
@@ -74,6 +75,9 @@ private:
         platform::Thread thread;  // last
     };
 
+    // What the film comes from, instead of the network.
+    std::unique_ptr<torrent::Torrent> start_torrent(const std::string& link);
+
     bool loop(const stremio::Stream& stream, const std::string& title, uint64_t start_ms, Listener& listener);
     void show_failure(const std::string& title, const std::string& error, const std::string& detail);
     void press(uint32_t pressed);
@@ -85,7 +89,7 @@ private:
     void show_subtitles(const SubtitleChoice& choice);
     void draw_menu(ui::Canvas& canvas, bool fresh);
     void draw_facts(ui::Canvas& canvas, bool fresh);
-    PlayerFacts facts(const network::NetworkIo& io) const;
+    PlayerFacts facts(const network::NetworkIo& io, const torrent::Torrent* torrent) const;
     void drop_download();
     void manage_download();
     std::string sound_name() const;
@@ -103,6 +107,7 @@ private:
     std::vector<std::unique_ptr<Download>> dropped_;
     std::unique_ptr<ServerWatch> watch_;
     std::vector<std::unique_ptr<ServerWatch>> watched_;
+    std::vector<std::unique_ptr<torrent::Torrent>> left_;  // still ending
 
     bool stop_ = false;
     uint64_t bar_until_us_ = 0;

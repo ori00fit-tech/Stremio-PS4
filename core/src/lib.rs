@@ -101,6 +101,8 @@ enum Command {
     NotTold,
     /// The streaming server of the user, "" for none.
     Server { address: String },
+    /// Whether the console fetches torrents itself.
+    Torrents { on: bool },
     #[serde(skip)]
     ServerChecked { address: Url, result: Result<String, String> },
     /// Exchanges the library and the add-ons with the account.
@@ -661,6 +663,10 @@ fn execute(core: &Core, command: Command, session: &mut Session, server: &mut Se
             server.set(&address);
             publish_server(core, session, server);
         }
+        Command::Torrents { on } => {
+            server.inside = on;
+            publish(core, &AppField::MetaDetails, session, server);
+        }
         Command::ServerChecked { address, result } => {
             if server.checked(&address, result) {
                 publish_server(core, session, server);
@@ -1073,6 +1079,10 @@ mod tests {
                     command(r#"{"command":"play_started","url":"https://films/a.mp4"}"#);
                     command(r#"{"command":"play_at","time":54000,"duration":5400000,"jumped":false}"#);
                     command(r#"{"command":"play_ended","failed":false}"#);
+                    // Without the server at home the console gets torrents itself, for a while.
+                    command(r#"{"command":"server","address":""}"#);
+                    command(r#"{"command":"torrents","on":true}"#);
+                    command(r#"{"command":"server","address":"192.168.1.5"}"#);
                 }
                 5 => command(r#"{"command":"forget","id":"tt2285752"}"#),
                 6 => {
@@ -1199,6 +1209,10 @@ mod tests {
         // The playable ones come first. The torrent comes from the server at home.
         let torrent = "http://192.168.1.5:11470/0123456789012345678901234567890123456789/-1?";
         assert_eq!((&streams[0]["url"], &streams[0]["server"], &streams[0]["reason"]), (&torrent.into(), &true.into(), &"".into()));
+        assert_eq!(streams[0]["torrent"], false);
+        let torrents: Vec<_> = console.states.iter().filter(|s| s.0 == "details").filter_map(|s| s.1["streams"].as_array()).flatten()
+            .filter(|s| s["name"] == "T").map(|s| (s["torrent"] == true, s["url"].as_str().unwrap())).collect();
+        assert!(torrents.contains(&(true, "torrent:0123456789012345678901234567890123456789/-1?")) && torrents.contains(&(false, "")));
         assert_eq!((&streams[1]["url"], &streams[1]["server"], &streams[1]["last"]), (&"https://films/a.mp4".into(), &false.into(), &true.into()));
         assert_eq!(streams[1]["subtitles"][0]["language"], "ara");
         assert_eq!((&streams[1]["group"], &streams[0]["group"]), (&"g".into(), &"".into()));

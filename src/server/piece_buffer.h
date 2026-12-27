@@ -28,7 +28,9 @@ public:
     };
 
     // `places`: how many pieces fit into memory, at least 4.
+    // Without good() nothing else may be used.
     PieceBuffer(uint64_t size, uint32_t piece_size, uint32_t places);
+    bool good() const { return data_ != nullptr; }
 
     // Nothing from this position on is fetched in advance. Before anything else.
     void end_at(uint64_t position) { end_ = (position + piece_size_ - 1) / piece_size_; }
@@ -86,7 +88,7 @@ private:
     Head heads_[kHeads];
     std::vector<uint64_t> awaited_;  // pieces, one for each reader that waits
     std::vector<Place> places_;
-    std::vector<uint8_t> data_;
+    const std::unique_ptr<uint8_t[]> data_;  // null: there was not enough memory
     Stats stats_;
 };
 

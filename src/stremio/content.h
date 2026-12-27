@@ -60,6 +60,7 @@ struct Stream {
     uint64_t size = 0;   // bytes, 0 when nothing says it
     int sharing = -1;    // how many have the torrent, -1 when nothing says it
     bool server = false; // it comes from the streaming server of the user
+    bool torrent = false;  // this console gets it from others: `url` is for torrent/link.h
 };
 
 constexpr int kMostHeight = 1080;  // the console's decoder takes no more
@@ -93,7 +94,7 @@ struct Addon {
     std::string url, name, version, description;
     std::vector<std::string> offers;  // "catalog", "stream"...
     bool is_protected = false;        // cannot be removed
-    bool torrents = false;            // which need the streaming server
+    bool torrents = false;
 };
 
 struct Addons {

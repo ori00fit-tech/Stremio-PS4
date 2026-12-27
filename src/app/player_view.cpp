@@ -61,7 +61,7 @@ std::vector<std::pair<std::string, std::string>> facts_lines(const PlayerFacts& 
             {"Sync", (f.has_sync ? text("picture %+d ms", f.sync_ms) : f.paused ? "paused" : "nothing to compare with") +
                          (f.sound_delay_ms ? ", sound " + delay_text(f.sound_delay_ms) : "")},
             {"Drawing", drawing},
-            {"Network", text("%u requests, %u failed, %.1f MB", f.requests, f.failures, mb(f.bytes))},
+            {f.torrent.empty() ? "Network" : "Torrent", !f.torrent.empty() ? f.torrent : text("%u requests, %u failed, %.1f MB", f.requests, f.failures, mb(f.bytes))},
             {"Free memory", text("%lu MB, for video %lu MB", number(f.free_application >> 20), number(f.free_video >> 20))}};
 }
 

@@ -52,6 +52,7 @@ public:
     void cancel_sign_in() override;
     void sign_out() override;
     void set_server(const std::string& address) override;
+    void set_torrents(bool on) override;
     void sync() override;
     std::shared_ptr<const Catalogs> board() const override;
     std::shared_ptr<const Catalogs> search_results() const override;

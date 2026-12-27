@@ -29,6 +29,7 @@ public:
         : library_(library), images_(images), font_(font), settings_(settings), version_(std::move(version)) {}
 
     void start() {
+        if (settings_.now.torrents) library_.set_torrents(true);
         if (!settings_.now.server.empty()) library_.set_server(settings_.now.server);
         library_.load_board();
     }

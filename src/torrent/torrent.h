@@ -28,6 +28,7 @@ struct Source {
 
 struct Options {
     uint64_t memory = 64 * 1024 * 1024;  // for the film
+    uint64_t most_memory = 0;            // when its pieces are so large that `memory` holds only a few
     int connections = 40;
     uint32_t give_up_ms = 90 * 1000;     // when nobody has described the torrent until then
     bool allow_local = false;            // peers in the own network and on this device
@@ -43,6 +44,7 @@ struct Stats {
     uint64_t received = 0, wasted = 0;              // bytes of the film; of these, for nothing
     double bytes_a_second = 0;
     uint32_t spoiled = 0;                           // pieces with a wrong checksum
+    uint32_t piece_length = 0;
     uint32_t longest_loop_ms = 0;                   // of the thread
     server::PieceBuffer::Stats pieces;
 };
@@ -55,6 +57,10 @@ public:
     bool start(const Source& source);
     // May take some seconds while a name is being looked up.
     void stop();
+    // The same without waiting: gives the memory back and tells everything to end. Then
+    // the object is to be kept until it is over().
+    void leave();
+    bool over() const { return trackers_.over(); }
     void add_peers(const std::vector<Address>& peers);
 
     State state() const { return state_; }
@@ -85,7 +91,7 @@ private:
         uint64_t received = 0;
         // Its speed while something was asked of it; idle time says nothing.
         double busy_us = 0, busy_bytes = 0, rate = 0;
-        bool liar = false;
+        bool liar = false, lost = false;  // lost: has not said a word for long
         bool slow = false;  // let requests wait too long
     };
     struct Known {

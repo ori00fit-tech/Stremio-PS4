@@ -1,6 +1,7 @@
 #include "torrent/trackers.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 #include "server/socket.h"
@@ -84,13 +85,24 @@ void Trackers::start(const Hash& hash, const std::string& peer_id, const std::ve
     fetchers_.clear();
     for (size_t i = 0; i < threads; ++i) fetchers_.push_back(fetchers ? fetchers() : nullptr);
     for (size_t i = 0; i < threads; ++i)
-        threads_[i].start("tracker", 512 * 1024, [this, f = fetchers_[i].get()] { run(f); });
+    {
+        ++running_;
+        const bool ok = threads_[i].start("tracker", 512 * 1024, [this, f = fetchers_[i].get()] {
+            run(f);
+            --running_;
+        });
+        if (!ok) --running_;
+    }
 }
 
-void Trackers::stop() {
+void Trackers::ask_to_stop() {
     stopped_ = true;
     for (const auto& f : fetchers_)
         if (f) f->cancel();
+}
+
+void Trackers::stop() {
+    ask_to_stop();
     for (auto& t : threads_) t.join();
 }
 
