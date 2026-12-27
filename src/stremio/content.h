@@ -61,7 +61,7 @@ struct Stream {
     int sharing = -1;    // how many have the torrent, -1 when nothing says it
     std::string codec = {};  // of the video, when it is one the console cannot play: "AV1", "VP9", "H.264 10-bit"
     std::string format = {};  // "HEVC", "H.264", "" when nothing says it
-    bool filmed = false; // in a cinema, with a camera
+    std::string flaw = {};  // why it is not worth suggesting although it plays, for people
     bool server = false; // it comes from the streaming server of the user
     bool local = false;    // a file: `url` and those of the subtitles are paths
     bool torrent = false;  // this console gets it from others: `url` is for torrent/link.h
@@ -77,6 +77,7 @@ std::string stated_wrong_codec(const std::string& text);  // empty: nothing says
 constexpr int kFewSharing = 5;  // less than this is likely to stop
 
 std::string stated_format(const std::string& text, bool* ten_bits = nullptr);  // as Stream::format
+std::string stated_flaw(const std::string& text);  // as Stream::flaw
 int stated_minutes(const std::string& runtime);  // "24 min", "1h 32min"; 0: not understood
 
 // Megabits a second, from size and length. 0 when one of them is not known, or when they

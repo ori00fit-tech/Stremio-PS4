@@ -58,6 +58,16 @@ std::vector<Word> words_of(const std::string& text) {
     }
     return words;
 }
+// Also without the points: "x264.10bit" is one word otherwise.
+std::vector<std::string> pieces_of(const std::string& text) {
+    std::vector<std::string> pieces;
+    for (const Word& w : words_of(text))
+        for (size_t from = 0, to; from < w.text.size(); from = to + 1) {
+            to = std::min(w.text.find('.', from), w.text.size());
+            pieces.push_back(w.text.substr(from, to - from));
+        }
+    return pieces;
+}
 }  // namespace
 
 int stated_height(const std::string& text) {
@@ -68,9 +78,11 @@ int stated_height(const std::string& text) {
         for (const int height : {4320, 2160, 1440, 1080, 720, 576, 540, 480, 360, 240})
             if (last == std::to_string(height) + "p" || last == std::to_string(height) + "i") return height;
         if (guess) continue;
-        if (last == "4k" || last == "uhd" || last == "3840x2160") guess = 2160;
-        if (last == "fhd" || last == "fullhd" || last == "1920x1080") guess = 1080;
-        if (last == "1280x720") guess = 720;
+        if (last == "4k" || last == "uhd") guess = 2160;
+        if (last == "fhd" || last == "fullhd") guess = 1080;
+        // Without its black bars it is lower: "1920x800".
+        for (const auto& [width, height] : {std::pair{"3840x", 2160}, {"1920x", 1080}, {"1280x", 720}})
+            if (last.compare(0, 5, width) == 0 && last.size() > 7 && last.find_first_not_of("0123456789", 5) == std::string::npos) guess = height;
     }
     return guess;
 }
@@ -124,12 +136,12 @@ int stated_sharing(const std::string& text) {
 }
 
 std::string stated_format(const std::string& text, bool* ten_bits) {
-    const auto words = words_of(text);
+    const auto pieces = pieces_of(text);
     std::string format;
     bool ten = false;
-    for (size_t i = 0; i < words.size(); ++i) {
-        const std::string& w = words[i].text;
-        const std::string next = i + 1 < words.size() ? words[i + 1].text : "";
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const std::string& w = pieces[i];
+        const std::string next = i + 1 < pieces.size() ? pieces[i + 1] : "";
         if (w == "hevc" || w == "x265" || w == "h265" || (w == "h" && next == "265")) format = "HEVC";
         const bool hi10 = w == "hi10p" || w == "hi10";
         if (format.empty() && (hi10 || w == "avc" || w == "x264" || w == "h264" || (w == "h" && next == "264"))) format = "H.264";
@@ -137,6 +149,29 @@ std::string stated_format(const std::string& text, bool* ten_bits) {
     }
     if (ten_bits) *ten_bits = ten;
     return format;
+}
+
+std::string stated_flaw(const std::string& text) {
+    const auto pieces = pieces_of(text);
+    const auto one_of = [](const std::string& piece, std::initializer_list<const char*> names) {
+        return std::any_of(names.begin(), names.end(), [&](const char* n) { return piece == n; });
+    };
+    bool filmed = false, twice = false, dolby = false, hdr = false;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const std::string& p = pieces[i];
+        const std::string next = i + 1 < pieces.size() ? pieces[i + 1] : "";
+        filmed |= one_of(p, {"cam", "hdcam", "camrip", "hdts", "hdtc", "telesync", "telecine", "tsrip"}) || (p == "hd" && one_of(next, {"ts", "tc", "cam"}));
+        // Alone "ts" may be the kind of file.
+        filmed |= one_of(p, {"ts", "tc"}) && one_of(next, {"x264", "h264", "x265", "h265", "hevc", "avc", "h"});
+        twice |= one_of(p, {"hsbs", "sbs", "htab", "hou", "halfsbs", "fullsbs"}) || (p == "3d" && one_of(next, {"half", "full", "tab", "ou", "bluray", "1080p"}));
+        dolby |= one_of(p, {"dv", "dovi", "dolbyvision"}) || (p == "dolby" && next == "vision");
+        hdr |= p.compare(0, 3, "hdr") == 0 && p != "hdrip";
+    }
+    if (filmed) return "filmed in a cinema";
+    if (twice) return "3D, the picture is there twice";
+    // Its colours can only be shown by devices that know Dolby Vision.
+    if (dolby && !hdr) return "Dolby Vision, colours may be wrong";
+    return "";
 }
 
 int stated_minutes(const std::string& runtime) {
@@ -170,7 +205,7 @@ int suggested(const std::vector<Stream>& streams, int minutes, double line, cons
     const auto wanted = [&](const Stream& s) {
         if (s.url.empty() || !s.codec.empty() || s.height > kMostHeight) return false;
         if (std::find(tried.begin(), tried.end(), s.url) != tried.end()) return false;
-        return s.last || (s.height > 0 && !s.filmed && !((s.server || s.torrent) && s.sharing >= 0 && s.sharing < kFewSharing));
+        return s.last || (s.height > 0 && s.flaw.empty() && !((s.server || s.torrent) && s.sharing >= 0 && s.sharing < kFewSharing));
     };
     const auto better = [&](const Stream& a, const Stream& b) {
         if (a.last != b.last) return a.last;
@@ -261,8 +296,7 @@ bool parse(const std::string& source, Details& out) {
         stream.codec = stated_wrong_codec(all);
         stream.format = stated_format(all, &ten_bits);
         if (stream.codec.empty() && stream.format == "H.264" && ten_bits) stream.codec = "H.264 10-bit";
-        for (const Word& w : words_of(all))
-            for (const char* camera : {"cam", "hdcam", "camrip", "hdts", "telesync"}) stream.filmed = stream.filmed || w.text == camera;
+        stream.flaw = stated_flaw(all);
         stream.sharing = stated_sharing(stream.name + "\n" + stream.description);
         if (stream.size == 0) stream.size = stated_size(stream.name + "\n" + stream.description);
         out.streams.push_back(std::move(stream));

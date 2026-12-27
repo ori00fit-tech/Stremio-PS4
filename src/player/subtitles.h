@@ -1,4 +1,4 @@
-// Text subtitles: separate SRT and WebVTT files, and the text packets inside MKV and
+// Text subtitles: separate SRT, WebVTT and ASS files, and the text packets inside MKV and
 // MP4. Platform independent.
 #pragma once
 
@@ -23,8 +23,8 @@ struct Cue {
 // A subtitle file whose language nothing says: UTF-8, or an old one for Windows.
 bool looks_arabic(const std::string& file);
 
-// Reads a whole SRT or WebVTT file, in the order of the start times. Bytes that are
-// not UTF-8 are taken as Windows-1252, or as Windows-1256 for languages in Arabic
+// Reads a whole SRT, WebVTT or ASS file, in the order of the start times. Bytes that are
+// neither UTF-8 nor UTF-16 are taken as Windows-1252, or as Windows-1256 for languages in Arabic
 // script. Broken entries are left out.
 std::vector<Cue> parse_subtitles(const std::string& file, bool arabic = false);
 

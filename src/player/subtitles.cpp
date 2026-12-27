@@ -56,6 +56,24 @@ std::string from_windows_1252(const std::string& s) {
     return out;
 }
 
+// Some editors of Windows save files like this, with a mark at the beginning.
+bool is_utf16(const std::string& s) { return s.compare(0, 2, "\xFF\xFE") == 0 || s.compare(0, 2, "\xFE\xFF") == 0; }
+
+std::string from_utf16(const std::string& s) {
+    const size_t high = s[0] == '\xFF' ? 1 : 0;
+    const auto unit = [&](size_t i) { return static_cast<uint32_t>(static_cast<uint8_t>(s[i + high]) << 8 | static_cast<uint8_t>(s[i + 1 - high])); };
+    std::string out;
+    for (size_t i = 2; i + 1 < s.size(); i += 2) {
+        uint32_t c = unit(i);
+        if (c >= 0xD800 && c < 0xDC00 && i + 3 < s.size() && unit(i + 2) >= 0xDC00 && unit(i + 2) < 0xE000) {
+            c = 0x10000 + ((c - 0xD800) << 10) + (unit(i + 2) - 0xDC00);
+            i += 2;
+        }
+        ui::append_utf8(out, c >= 0xD800 && c < 0xE000 ? 0xFFFD : c);
+    }
+    return out;
+}
+
 // "01:02:03,456", "01:02:03.456" or "02:03.456".
 bool parse_time(const char*& at, int64_t& us) {
     int64_t total = 0;
@@ -185,6 +203,28 @@ bool vtt_at_top(const std::string& times) {
     return line >= 0 && end != times.c_str() + at + 6 && line < (*end == '%' ? 40 : 5);
 }
 
+bool is_ass(const std::string& s) { return s.find("[Events]") != std::string::npos && s.find("\nDialogue:") != std::string::npos; }
+
+std::vector<Cue> parse_ass(const std::string& s) {
+    const AssStyles styles = parse_ass_header(s.substr(0, s.find("[Events]")));
+    std::vector<Cue> cues;
+    for (size_t at = s.find("[Events]"); at < s.size();) {
+        const size_t end = std::min(s.find_first_of("\r\n", at), s.size());
+        const std::string line = s.substr(at, end - at);
+        at = end + 1;
+        if (line.compare(0, 9, "Dialogue:") != 0) continue;
+        // Layer, start, end, style and so on; inside MKV the times are missing and a number is in front.
+        const size_t layer = line.find(','), start = line.find(',', layer + 1), stop = line.find(',', start + 1);
+        if (layer == std::string::npos || start == std::string::npos || stop == std::string::npos) continue;
+        Cue cue;
+        const char *from = line.c_str() + layer + 1, *to = line.c_str() + start + 1;
+        if (!parse_time(from, cue.start_us) || !parse_time(to, cue.end_us) || cue.end_us <= cue.start_us) continue;
+        read_ass("0,0," + line.substr(stop + 1), styles, cue);
+        if (!cue.text.empty()) cues.push_back(std::move(cue));
+    }
+    return cues;
+}
+
 std::vector<std::string> fields(const std::string& line, size_t from) {
     std::vector<std::string> all;
     while (from <= line.size()) {
@@ -259,7 +299,13 @@ void read_ass(const std::string& event, const AssStyles& styles, Cue& cue) {
     if (text.find("\\p1") == std::string::npos) cue.text = plain_text(text);
 }
 
-bool looks_arabic(const std::string& file) {
+bool looks_arabic(const std::string& all) {
+    std::string file = is_utf16(all) ? from_utf16(all) : all;
+    if (is_ass(file)) {  // the names of its styles and commands are English
+        std::string texts;
+        for (const Cue& cue : parse_ass(is_utf8(file) ? file : from_windows_1256(file))) texts += cue.text + '\n';
+        file = std::move(texts);
+    }
     size_t arabic = 0, other = 0;
     if (is_utf8(file)) {
         for (size_t i = 0; i < file.size();) {
@@ -279,9 +325,9 @@ bool looks_arabic(const std::string& file) {
 }
 
 std::vector<Cue> parse_subtitles(const std::string& file, bool arabic) {
-    std::string s = file.compare(0, 3, "\xEF\xBB\xBF") == 0 ? file.substr(3) : file;
+    std::string s = is_utf16(file) ? from_utf16(file) : file.compare(0, 3, "\xEF\xBB\xBF") == 0 ? file.substr(3) : file;
     if (!is_utf8(s)) s = arabic ? from_windows_1256(s) : from_windows_1252(s);
-    std::vector<Cue> cues;
+    std::vector<Cue> cues = is_ass(s) ? parse_ass(s) : std::vector<Cue>{};
     Cue cue;
     bool inside = false;
     const auto add = [&] {
@@ -292,7 +338,7 @@ std::vector<Cue> parse_subtitles(const std::string& file, bool arabic) {
         inside = false;
         cue = {};
     };
-    for (size_t at = 0; at < s.size();) {
+    for (size_t at = cues.empty() ? 0 : s.size(); at < s.size();) {
         size_t end = s.find_first_of("\r\n", at);
         if (end == std::string::npos) end = s.size();
         const std::string line = s.substr(at, end - at);

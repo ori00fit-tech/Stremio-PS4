@@ -880,6 +880,52 @@ void test_server() {
     CHECK(streams[0].size == 200 && streams[1].size == 100 && streams[2].size == 900);
 }
 
+void test_subtitle_files() {
+    using namespace player;
+    const std::string marhaba = "\u0645\u0631\u062D\u0628\u0627 \u0628\u0643 \u0641\u064A \u0627\u0644\u0641\u064A\u0644\u0645 \u0627\u0644\u062C\u062F\u064A\u062F";
+    const std::string ass = "\uFEFF[Script Info]\r\nPlayResY: 720\r\n[V4+ Styles]\r\nFormat: Name, Fontname, Alignment\r\nStyle: Default,A Font With A Long English Name,2\r\nStyle: Sign,Arial,8\r\n"
+        "[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n"
+        "Dialogue: 0,0:01:05.50,0:01:07.00,Sign,,0,0,0,,{\\blur3\\c&HFFFFFF&}up\\Nhere, now\r\n"
+        "Comment: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,no\r\n"
+        "Dialogue: 0,0:00:01.00,0:00:02.25,Default,,0,0,0,,{\\fad(100,100)}" + marhaba + "\r\n"
+        "Dialogue: 0,0:00:03.00,0:00:02.00,Default,,0,0,0,,backwards\r\nDialogue: broken\r\nDialogue: 0,x,y,z";
+    auto cues = parse_subtitles(ass);
+    CHECK(cues.size() == 2 && cues[0].start_us == 1000000 && cues[0].end_us == 2250000 && cues[0].text == marhaba && !cues[0].top);
+    CHECK(cues.size() == 2 && cues[1].text == "up\nhere, now" && cues[1].top && cues[1].start_us == 65500000);
+    CHECK(looks_arabic(ass) && !looks_arabic("[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,Only English in here, as long as you like"));
+    // As Windows writes them, in both orders.
+    for (const bool big : {false, true}) {
+        std::string wide = big ? "\xFE\xFF" : "\xFF\xFE";
+        const std::string srt = "1\r\n00:00:01,000 --> 00:00:02,000\r\n" + marhaba + "\U0001F600\r\n";
+        for (size_t i = 0; i < srt.size();) {
+            const uint32_t c = ui::next_codepoint(srt, i);
+            for (const uint32_t u : c < 0x10000 ? std::vector<uint32_t>{c} : std::vector<uint32_t>{0xD800 + ((c - 0x10000) >> 10), 0xDC00 + (c & 0x3FF)}) {
+                wide += static_cast<char>(big ? u >> 8 : u);
+                wide += static_cast<char>(big ? u : u >> 8);
+            }
+        }
+        cues = parse_subtitles(wide);
+        CHECK(cues.size() == 1 && cues[0].text == marhaba + "\U0001F600" && looks_arabic(wide));
+        for (size_t cut = 0; cut < 80; ++cut) parse_subtitles(wide.substr(0, cut));
+    }
+    for (size_t cut = 0; cut < ass.size(); ++cut) parse_subtitles(ass.substr(0, cut));
+}
+
+// The ways in which releases are named.
+void test_names() {
+    using namespace stremio;
+    bool ten = false;
+    for (const char* name : {"Film.2020.1080p.BluRay.x264.10bit-GRP", "Show.S01E02.Hi10P.x264", "Film x264 10-bit", "Film.DDP5.1.10bit.H.264"})
+        CHECK(stated_format(name, &ten) == "H.264" && ten);
+    for (const char* name : {"Film.2020.720p.10bit.BluRay.HEVC.x265-GRP", "FHD 1080 x265 10 bit", "Film.DTS5.1.x265.10bit"}) CHECK(stated_format(name, &ten) == "HEVC" && ten);
+    CHECK(stated_format("Film.2020.1080p.WEB-DL.DDP5.1.H.264-GRP", &ten) == "H.264" && !ten);
+    for (const char* name : {"Film.2024.CAM.1080p", "Film 1080p HD-TS x264", "Film.2024.1080p.HDTC", "Film.1080p.TS.x264", "Film.TELESYNC"}) CHECK(stated_flaw(name) == "filmed in a cinema");
+    for (const char* name : {"Film.2010.3D.1080p.HSBS.x264", "Film 1080p Half-SBS 3D", "Film.3D.BluRay"}) CHECK(stated_flaw(name).find("3D") == 0);
+    for (const char* name : {"Film.1080p.DV.HEVC", "Film.Dolby.Vision.H265", "Film.HDRip.DV.x265"}) CHECK(stated_flaw(name).find("Dolby") == 0);
+    for (const char* name : {"Film.1080p.DV.HDR10.HEVC", "Film 1080p.ts", "Film.2020.1080p.DTS.x264", "Step Up 3D (2010) 720p", "Film.HDR.2160p", "Camera 1080p", "Film.DVDRip"}) CHECK(stated_flaw(name).empty());
+    CHECK(stated_height("Film 1920x800 x264") == 1080 && stated_height("1280x536") == 720 && stated_height("3840x1600") == 2160 && stated_height("1920x") == 0 && stated_height("1920x800abc") == 0);
+}
+
 void test_films() {
     using app::comes_before;
     CHECK(comes_before("Show 2.mkv", "Show 10.mkv") && !comes_before("Show 10.mkv", "Show 2.mkv") && comes_before("a", "B") && comes_before("Show 02", "show 3"));
@@ -899,7 +945,7 @@ void test_films() {
     put("Series/E10.MP4", "x");
     put("Series/E2.mp4", "x");
     std::vector<std::string> told;
-    const std::vector<app::Films::Root> roots{{"no-such-folder", "USB disk 1"}, {root, "USB disk 2"}};
+    const std::vector<app::Films::Root> roots{{"no-such-folder", "USB disk 1"}, {root, "USB disk 2"}, {root + "/Series/.hidden", "USB disk 3"}};
     const auto log = [&](const std::string& line) { told.push_back(line); };
     {
         app::Films films(roots, "test-films.json", log);
@@ -977,7 +1023,7 @@ void test_streams() {
         add(2160, 900, 900);                  // 0: too large
         add(1080, 700, 900).codec = "AV1";    // 1
         add(1080, 700, 3);                    // 2: hardly anybody
-        add(1080, 700, 900).filmed = true;    // 3
+        add(1080, 700, 900).flaw = "filmed";  // 3
         add(0, 700, 900);                     // 4: unknown picture
         CHECK(stremio::suggested(all, 24, 0) == -1);
         add(720, 300, 500);                   // 5
@@ -1001,7 +1047,7 @@ void test_streams() {
     {
         stremio::Details d;
         CHECK(stremio::parse(R"({"streams":[{"name":"1080p x264 10bit","url":"a"},{"name":"HDCAM 1080p","url":"b"},{"name":"720p HEVC 10bit","url":"c"}]})", d));
-        CHECK(d.streams[0].codec == "H.264 10-bit" && d.streams[1].filmed && d.streams[2].codec.empty() && d.streams[2].format == "HEVC" && !d.streams[2].filmed);
+        CHECK(d.streams[0].codec == "H.264 10-bit" && !d.streams[1].flaw.empty() && d.streams[2].codec.empty() && d.streams[2].format == "HEVC" && d.streams[2].flaw.empty());
     }
     CHECK(app::line_after(0, 4.1e6) == 4100 && app::line_after(4000, 1e6) == 3200 && app::line_after(4000, 0) == 3200 && app::line_after(0, 1e30) == 1000000);
 
@@ -2483,6 +2529,8 @@ int main(int argc, char** argv) {
     test_torrent_parts();
     test_torrent();
     test_server();
+    test_subtitle_files();
+    test_names();
     test_films();
     test_streams();
     test_subtitle_pictures();

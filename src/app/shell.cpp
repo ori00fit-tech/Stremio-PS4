@@ -931,6 +931,7 @@ std::string stream_facts(const stremio::Stream& s, double rate) {
     if (s.height > stremio::kMostHeight) text += ", too large for this console";
     if (!s.codec.empty()) text += ", " + s.codec + ": this console cannot play it";
     else if (!s.format.empty()) text += ", " + s.format;
+    if (!s.flaw.empty()) text += ", " + s.flaw;
     char size[32] = "";
     if (rate > 0) std::snprintf(size, sizeof size, ", about %.1f Mbit/s", rate), text += size, size[0] = 0;
     if (s.size >= 1000000000) std::snprintf(size, sizeof size, ", %.1f GB", static_cast<double>(s.size) / 1e9);
@@ -1180,7 +1181,7 @@ void Shell::draw_films(Canvas& c) {
     const auto& lines = films_ ? films_->lines() : none;
     if (lines.empty()) {
         const bool roots = !films_ || films_->where().empty();
-        c.text(font_, kMargin, kRowsTop + 60, 34, kMuted, roots ? "No USB disk was found." : "There is no film in this folder.");
+        c.text(font_, kMargin, kRowsTop + 60, 34, kMuted, roots ? "No USB disk with files was found." : "There is no film in this folder.");
         const char* const help = roots ? "Use exFAT or FAT32: the console does not read NTFS. Films can also be copied into /data/stremio-ps4/films, for example with FTP."
                                        : "MKV, MP4, MOV and TS files are listed. The console cannot play AVI and WebM.";
         c.text(font_, kMargin, kRowsTop + 110, 26, kFaint, help, right);

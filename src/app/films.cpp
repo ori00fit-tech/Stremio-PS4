@@ -32,7 +32,7 @@ bool ends_as(const std::string& name, std::initializer_list<const char*> kinds) 
 bool is_film(const std::string& name) {
     return ends_as(name, {".mkv", ".mp4", ".m4v", ".mov", ".ts", ".m2ts", ".mts"});
 }
-bool is_text(const std::string& name) { return ends_as(name, {".srt", ".vtt"}); }
+bool is_text(const std::string& name) { return ends_as(name, {".srt", ".vtt", ".ass", ".ssa"}); }
 }  // namespace
 
 bool comes_before(const std::string& a, const std::string& b) {
@@ -99,7 +99,8 @@ void Films::refresh() {
         for (const Root& r : roots_) {
             int error = 0;
             char text[64];
-            if (platform::list_folder(r.path, found, &error)) lines_.push_back({r.name, r.path, true, 0, 0, 0});
+            // The console may keep the folder of a disk that is not there.
+            if (platform::list_folder(r.path, found, &error) && !found.empty()) lines_.push_back({r.name, r.path, true, 0, 0, 0});
             std::snprintf(text, sizeof text, " %lu entries, 0x%08X;", static_cast<unsigned long>(found.size()), static_cast<unsigned>(error));
             told += " " + r.path + text;
         }
