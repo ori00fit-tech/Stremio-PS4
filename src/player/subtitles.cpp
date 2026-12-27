@@ -89,6 +89,33 @@ bool parse_times(const std::string& line, Cue& cue) {
     return parse_time(start, cue.start_us) && parse_time(end, cue.end_us) && cue.end_us > cue.start_us;
 }
 
+// Some files write ".text" where they mean "text." in Arabic or Hebrew: a player that
+// begins every line at the left shows that in the right place, ours does not.
+std::string marks_last(const std::string& line) {
+    const auto is_mark = [](uint32_t c) {
+        return c == '.' || c == ',' || c == '!' || c == '?' || c == ':' || c == ';' || c == 0x060C || c == 0x061B || c == 0x061F;
+    };
+    const auto hidden = [](uint32_t c) { return (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069); };
+    std::vector<uint32_t> text;
+    for (size_t i = 0; i < line.size();) text.push_back(ui::next_codepoint(line, i));
+    size_t from = 0;
+    while (from < text.size() && hidden(text[from])) ++from;
+    size_t end = from, dots = 0;
+    for (; end < text.size() && is_mark(text[end]); ++end) dots += text[end] == '.';
+    if (end == from || dots > 1) return line;  // "...text" goes on from the line before
+    size_t letter = end, last = text.size();
+    while (letter < text.size() && (text[letter] == ' ' || hidden(text[letter]))) ++letter;
+    while (last > 0 && (text[last - 1] == ' ' || hidden(text[last - 1]))) --last;
+    const auto right_to_left = [](uint32_t c) { return (c >= 0x05D0 && c <= 0x05EA) || (c >= 0x0620 && c <= 0x064A) || (c >= 0x0671 && c <= 0x06D3); };
+    if (letter == text.size() || !right_to_left(text[letter]) || is_mark(text[last - 1])) return line;
+    std::string out;
+    for (size_t i = 0; i < from; ++i) ui::append_utf8(out, text[i]);
+    for (size_t i = letter; i < last; ++i) ui::append_utf8(out, text[i]);
+    for (size_t i = end; i > from; --i) ui::append_utf8(out, text[i - 1]);
+    for (size_t i = last; i < text.size(); ++i) ui::append_utf8(out, text[i]);
+    return out;
+}
+
 }  // namespace
 
 std::string plain_text(const std::string& s) {
@@ -126,7 +153,13 @@ std::string plain_text(const std::string& s) {
         out += c;
     }
     while (!out.empty() && (out.back() == '\n' || out.back() == ' ')) out.pop_back();
-    return out;
+    std::string lines;
+    for (size_t at = 0; at < out.size();) {
+        const size_t end = std::min(out.find('\n', at), out.size());
+        lines += (at ? "\n" : "") + marks_last(out.substr(at, end - at));
+        at = end + 1;
+    }
+    return lines;
 }
 
 namespace {

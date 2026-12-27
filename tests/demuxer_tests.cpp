@@ -408,6 +408,9 @@ int main(int argc, char** argv) {
     test_tracks(io);
     player::Demuxer missing;
     check(!missing.open(io, "https://test/none.mp4") && !missing.error().empty(), "missing file");
+    io.folder = argv[1];
+    player::Demuxer other;
+    check(!other.open(io, "https://test/av1.mkv") && other.error().find("AV1") != std::string::npos, "a codec we do not have");
     std::puts(g_failures ? "demuxer tests FAILED" : "demuxer tests passed");
     return g_failures != 0;
 }

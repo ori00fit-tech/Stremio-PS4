@@ -335,7 +335,9 @@ bool Demuxer::Impl::open_video() {
     if (p->codec_id == AV_CODEC_ID_H264) info.codec = VideoCodec::H264, name = "h264_mp4toannexb";
     else if (p->codec_id == AV_CODEC_ID_HEVC) info.codec = VideoCodec::Hevc, name = "hevc_mp4toannexb";
     else {
-        error = std::string("video codec not supported: ") + avcodec_get_name(p->codec_id);
+        std::string codec = avcodec_get_name(p->codec_id);
+        for (char& c : codec) c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+        error = "The video is " + codec + ", which this console cannot play. Please choose another source";
         return false;
     }
     if (const AVRational pixel = av_guess_sample_aspect_ratio(format, format->streams[video], nullptr); pixel.num > 0 && pixel.den > 0) {

@@ -1,6 +1,7 @@
 #include "stremio/content.h"
 
 #include <algorithm>
+#include <cctype>
 
 #include "nlohmann/json.hpp"
 
@@ -99,6 +100,16 @@ uint64_t stated_size(const std::string& text) {
     return 0;
 }
 
+std::string stated_wrong_codec(const std::string& text) {
+    const auto letter = [&](size_t i) { return i < text.size() && std::isalnum(static_cast<unsigned char>(text[i])); };
+    for (const char* name : {"AV1", "VP9"})
+        for (size_t i = 0; i + 3 <= text.size(); ++i)
+            if ((text[i] & ~32) == name[0] && (text[i + 1] & ~32) == name[1] && text[i + 2] == name[2] && !letter(i + 3) &&
+                (i == 0 || !letter(i - 1)))
+                return name;
+    return "";
+}
+
 // Add-ons for torrents write it after a symbol.
 int stated_sharing(const std::string& text) {
     for (const char* symbol : {"\U0001F464", "\U0001F465", "\U0001F331"}) {
@@ -115,7 +126,7 @@ int stated_sharing(const std::string& text) {
 void order_streams(std::vector<Stream>& streams, StreamOrder order) {
     const auto group = [&](const Stream& s) { 
         const bool weak = (s.server || s.torrent) && s.sharing >= 0 && s.sharing < kFewSharing;
-        return s.url.empty() ? 2 : order != StreamOrder::AsListed && (weak || s.height > kMostHeight) ? 1 : 0;
+        return s.url.empty() ? 2 : order != StreamOrder::AsListed && (weak || s.height > kMostHeight || !s.codec.empty()) ? 1 : 0;
     };
     std::stable_sort(streams.begin(), streams.end(), [&](const Stream& a, const Stream& b) {
         if (group(a) != group(b)) return group(a) < group(b);
@@ -180,6 +191,7 @@ bool parse(const std::string& source, Details& out) {
         stream.size = size_of(s);
         stream.server = flag(s, "server");
         stream.torrent = flag(s, "torrent");
+        stream.codec = stated_wrong_codec(stream.name + "\n" + stream.description);
         stream.sharing = stated_sharing(stream.name + "\n" + stream.description);
         if (stream.size == 0) stream.size = stated_size(stream.name + "\n" + stream.description);
         out.streams.push_back(std::move(stream));

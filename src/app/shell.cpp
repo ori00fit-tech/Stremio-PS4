@@ -846,6 +846,7 @@ namespace {
 std::string stream_facts(const stremio::Stream& s) {
     std::string text = s.height ? std::to_string(s.height) + "p" : "unknown quality";
     if (s.height > stremio::kMostHeight) text += ", too large for this console";
+    if (!s.codec.empty()) text += ", " + s.codec + ": this console cannot play it";
     char size[32] = "";
     if (s.size >= 1000000000) std::snprintf(size, sizeof size, ", %.1f GB", static_cast<double>(s.size) / 1e9);
     else if (s.size > 0) std::snprintf(size, sizeof size, ", %.0f MB", static_cast<double>(s.size) / 1e6);
@@ -896,7 +897,7 @@ void Shell::draw_streams(Canvas& c, int y) {
         const std::string facts = playable ? stream_facts(s) : "";
         const int facts_x = right - 28 - Canvas::measure(font_, 22, facts);
         c.text(font_, kMargin + 32, y + 68, 22, playable ? kMuted : faint, one_line(font_, s.description), facts_x - 24);
-        if (playable) c.text(font_, facts_x, y + 68, 22, s.height > stremio::kMostHeight ? kBad : kMuted, facts);
+        if (playable) c.text(font_, facts_x, y + 68, 22, s.height > stremio::kMostHeight || !s.codec.empty() ? kBad : kMuted, facts);
     }
 }
 

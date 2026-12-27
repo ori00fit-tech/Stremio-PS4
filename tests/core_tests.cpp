@@ -361,6 +361,13 @@ void test_subtitle_pictures() {
         app::draw_subtitle_picture(small, *picture, 100);
     }
 
+    // A full stop written before the Arabic text belongs after it.
+    const std::string word = "\u0645\u0639";
+    CHECK(player::plain_text("a\n." + word) == "a\n" + word + "." && player::plain_text("!\u061F " + word) == word + "\u061F!");
+    CHECK(player::plain_text("\u202B." + word + "\u202C") == "\u202B" + word + ".\u202C");
+    for (const std::string& same : {word + ".", "..." + word, "- " + word, std::string(".net"), "." + word + ".", std::string("..."), std::string(".5")})
+        CHECK(player::plain_text(same) == same);
+
     // Up or down.
     const auto styles = player::parse_ass_header("PlayResY: 1000\r\n[V4 Styles]\r\nFormat: Name, Alignment\r\nStyle: A, 6\r\nStyle: B,2\r\n");
     const auto top = [&](const char* style, const char* text) {
@@ -877,6 +884,14 @@ void test_streams() {
     CHECK(stated_size("\xF0\x9F\x92\xBE 2.5 GB") == 2500000000 && stated_size("1,4GiB x") == 1400000000 && stated_size("(700MB)") == 700000000);
     CHECK(stated_size("5.1 audio, 12 seeds") == 0 && stated_size("20 MB/s") == 0 && stated_size("GB") == 0 && stated_size("0 GB") == 0);
     CHECK(stated_size("99999999999999999999999 GB") == 0 && stated_size("50 MB/s, 3 GB") == 3000000000);
+
+    using stremio::stated_wrong_codec;
+    CHECK(stated_wrong_codec("Film.2020.1080p.AV1.Opus.mkv") == "AV1" && stated_wrong_codec("[av1]") == "AV1" && stated_wrong_codec("a\nVP9") == "VP9");
+    CHECK(stated_wrong_codec("HEVC x265").empty() && stated_wrong_codec("WMAV1 AV10 CAV1").empty() && stated_wrong_codec("av").empty());
+    std::vector<stremio::Stream> two(2);
+    two[0].url = two[1].url = "https://a/", two[0].height = two[1].height = 1080, two[0].size = 9, two[1].size = 5, two[0].codec = "AV1";
+    stremio::order_streams(two, stremio::StreamOrder::Best);
+    CHECK(two[0].codec.empty());
 
     const auto stream = [](const char* name, int height, uint64_t size, bool playable = true) {
         stremio::Stream s;

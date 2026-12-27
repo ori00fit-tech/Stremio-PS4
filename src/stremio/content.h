@@ -59,6 +59,7 @@ struct Stream {
     int height = 0;      // of the picture: 2160, 1080, 720... 0 when nothing says it
     uint64_t size = 0;   // bytes, 0 when nothing says it
     int sharing = -1;    // how many have the torrent, -1 when nothing says it
+    std::string codec = {};  // of the video, when it is one the console cannot play: "AV1", "VP9"
     bool server = false; // it comes from the streaming server of the user
     bool torrent = false;  // this console gets it from others: `url` is for torrent/link.h
 };
@@ -69,11 +70,12 @@ constexpr int kMostHeight = 1080;  // the console's decoder takes no more
 int stated_height(const std::string& text);
 uint64_t stated_size(const std::string& text);
 int stated_sharing(const std::string& text);  // -1: nothing says it
+std::string stated_wrong_codec(const std::string& text);  // empty: nothing says it
 constexpr int kFewSharing = 5;  // less than this is likely to stop
 
 enum class StreamOrder { Best, Smallest, AsListed };
 // Those that cannot be played come last, and just before them the pictures that are too
-// large, or torrents that hardly anybody shares. What does not say how good or large it is follows those that do. Otherwise the
+// large or in a codec the console does not know, or torrents that hardly anybody shares. What does not say how good or large it is follows those that do. Otherwise the
 // order of the add-ons stays.
 void order_streams(std::vector<Stream>& streams, StreamOrder order);
 
