@@ -129,7 +129,7 @@ int32_t RemoteFile::read(uint64_t position, uint8_t* out, uint32_t size) {
             waiting_since = now_ms();
             ++stats_.waits;
         }
-        const uint32_t limit = gathers_ ? kGatheringMs : busy_ ? kBusyServerMs : kLostNetworkMs;
+        const uint32_t limit = gathers_ ? kGatheringMs : busy_ ? kBusyServerMs : error_.status == 0 ? kNoNetworkMs : kLostNetworkMs;
         if (lost_.failing_ms(now_ms()) > limit && now_ms() - waiting_since > limit) {
             failed_ = true;
             break;

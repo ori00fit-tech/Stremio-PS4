@@ -194,6 +194,8 @@ void Torrent::manage(uint64_t now) {
     int connected = 0, giving = 0;
     all_rate_ += (static_cast<double>(received_ - counted_) / seconds - all_rate_) * std::min(1.0, seconds / 2);  // over about 2 s
     counted_ = received_;
+    uint64_t heard_us = 0;
+    bool asked = false;
     double known_rates = 0;
     int known = 0;
     for (Peer& p : peers_) {
@@ -202,6 +204,8 @@ void Torrent::manage(uint64_t now) {
         if (p.received) known_rates += p.rate, ++known;
         connected += p.phase == Peer::Phase::Open;
         giving += p.phase == Peer::Phase::Open && !p.choked;
+        heard_us = std::max(heard_us, p.heard_us);
+        asked |= !p.requests.empty();
         // What waits too long is asked of somebody else. An urgent piece has no time.
         for (size_t i = 0; i < p.requests.size();) {
             const Request r = p.requests[i];
@@ -217,6 +221,7 @@ void Torrent::manage(uint64_t now) {
             p.requests.erase(p.requests.begin() + static_cast<std::ptrdiff_t>(i));
         }
     }
+    const auto silent_ms = static_cast<uint32_t>(asked ? (now - std::min(now, heard_us)) / 1000 : 0);
     usual_rate_ = known ? std::max(known_rates / known, 1000.0) : 50000;
     for (auto a = active_.begin(); a != active_.end();) {
         a->urgent = buffer_->urgent(a->job);
@@ -243,6 +248,7 @@ void Torrent::manage(uint64_t now) {
     stats_.connected = connected;
     stats_.giving = giving;
     stats_.bytes_a_second = all_rate_;
+    stats_.silent_ms = silent_ms;
 }
 
 void Torrent::admit(uint64_t now) {

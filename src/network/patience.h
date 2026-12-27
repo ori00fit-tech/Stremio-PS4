@@ -21,6 +21,9 @@ inline bool may_pass(int status, int error, Cause cause) {
 inline bool is_busy(int status) { return status == 429 || status == 503; }
 
 constexpr uint32_t kLostNetworkMs = 60 * 1000, kBusyServerMs = 100 * 1000;
+// No answer from anybody. A router that starts again takes a few minutes, and whoever does
+// not want to wait can leave.
+constexpr uint32_t kNoNetworkMs = 300 * 1000;
 // A streaming server answers once others have sent it that part of the film.
 constexpr uint32_t kGatheringMs = 180 * 1000;
 
@@ -31,7 +34,7 @@ inline uint32_t busy_pause_ms(uint32_t retry_after) { return std::clamp(retry_af
 // For how long opening an address is tried. A wrong address should be reported soon,
 // but once the film has played the network is known to work and worth waiting for.
 inline uint32_t opening_limit_ms(bool worked_before, int status, bool gathers = false) {
-    return gathers ? kGatheringMs : is_busy(status) ? kBusyServerMs : worked_before ? kLostNetworkMs : status == 0 ? 10 * 1000 : 40 * 1000;
+    return gathers ? kGatheringMs : is_busy(status) ? kBusyServerMs : worked_before ? (status == 0 ? kNoNetworkMs : kLostNetworkMs) : status == 0 ? 10 * 1000 : 40 * 1000;
 }
 
 // Counts failures in a row.

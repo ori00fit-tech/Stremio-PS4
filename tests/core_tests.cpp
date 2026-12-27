@@ -740,6 +740,9 @@ void test_torrent_parts() {
     s.state = State::Ready, s.connected = 3, s.giving = 1, s.bytes_a_second = 1.26e6;
     CHECK(status_text(s) == "1 person shares it with you, 1.3 MB a second");
     CHECK(status_text(s, 1.5e6) == "1 person shares it with you, 1.3 MB a second; the film takes 1.5");
+    s.silent_ms = 12345;
+    CHECK(status_text(s) == "Nothing has arrived for 12 seconds. It goes on when the network is back.");
+    s.silent_ms = 0;
     std::string text(1000, 'x');
     for (size_t i = 0; i < text.size(); ++i) text[i] = static_cast<char>(i * 7);
     for (const size_t size : {0, 1, 55, 56, 63, 64, 65, 119, 120, 128, 700, 1000}) {
@@ -1397,7 +1400,7 @@ void test_patience() {
     p.worked();
     CHECK(!p.failing() && p.failed(now) == 0 && p.failing_ms(now + 7) == 7);
     CHECK(network::opening_limit_ms(false, 0) < network::opening_limit_ms(false, 429));
-    CHECK(network::opening_limit_ms(true, 0) == network::kLostNetworkMs);
+    CHECK(network::opening_limit_ms(true, 0) == network::kNoNetworkMs && network::opening_limit_ms(true, 500) == network::kLostNetworkMs);
     CHECK(network::is_busy(429) && network::is_busy(503) && !network::is_busy(500) && !network::is_busy(0));
     CHECK(network::busy_pause_ms(0) == 3000 && network::busy_pause_ms(5) == 5000 && network::busy_pause_ms(60) == 10000);
     CHECK(network::retry_after("HTTP/1.1 429 x\r\nRetry-After: 60\r\n") == 60 && network::retry_after("X: 1") == 0);

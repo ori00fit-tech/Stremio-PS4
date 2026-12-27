@@ -64,6 +64,9 @@ std::string status_text(const Stats& s, double film_rate) {
         else std::snprintf(line, sizeof line, "Connected to %d %s, asking what is in it...", s.connected, people(s.connected));
     } else if (s.connected == 0) {
         std::snprintf(line, sizeof line, "Nobody who shares it is connected now, trying again...");
+    } else if (s.silent_ms > 5000) {
+        // Everybody at once: that is the network. Their number would only mislead.
+        std::snprintf(line, sizeof line, "Nothing has arrived for %u seconds. It goes on when the network is back.", s.silent_ms / 1000);
     } else if (s.giving == 0) {
         std::snprintf(line, sizeof line, "Connected to %d %s, nobody gives anything yet", s.connected, people(s.connected));
     } else {

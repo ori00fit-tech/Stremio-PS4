@@ -44,6 +44,7 @@ struct Stats {
     int known = 0, connected = 0, giving = 0;       // peers
     uint64_t received = 0, wasted = 0;              // bytes of the film; of these, for nothing
     double bytes_a_second = 0;
+    uint32_t silent_ms = 0;                         // since any of those who were asked said anything
     uint32_t spoiled = 0;                           // pieces with a wrong checksum
     uint32_t piece_length = 0;
     uint32_t longest_loop_ms = 0;                   // of the thread
