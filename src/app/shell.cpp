@@ -388,6 +388,7 @@ void Shell::open_title(const stremio::Item& item) {
     stream_chosen_ = false;
     // An unfinished series goes on with its episode.
     if (unfinished) episode_ = title_.video;
+    tried_.clear();
     library_.open_details(title_.type, title_.id, unfinished ? title_.video : "");
 }
 
@@ -420,8 +421,27 @@ void Shell::play(bool from_start) {
     action_.kind = Action::Kind::Play;
     action_.stream = played_ = stream;
     action_.start_ms = from_start ? 0 : resume_ms();
+    from_start_ = from_start;
+    auto left = tried_;
+    left.push_back(stream.url);
+    action_.others = suggestion(*details_, left) >= 0;
     action_.title = details_->name.empty() ? title_.name : details_->name;
     if (!episode_.empty()) action_.title += "  \u00b7  " + episode_name_;
+}
+
+int Shell::suggestion(const stremio::Details& of, const std::vector<std::string>& tried) const {
+    return stremio::suggested(of.streams, stremio::stated_minutes(of.runtime), settings_.now.line_kb * 1000.0, tried);
+}
+
+void Shell::play_another() {
+    if (screen_ != Screen::Title || !title_ready() || shows_episodes()) return;
+    tried_.push_back(played_.url);
+    const int next = suggestion(*details_, tried_);
+    if (next < 0) return show_message("There is no other source to suggest.");
+    stream_at_ = next;
+    stream_chosen_ = true;
+    play(from_start_);
+    dirty_ = true;
 }
 
 void Shell::finished() {
@@ -434,6 +454,7 @@ void Shell::finished() {
     name_episode();
     stream_at_ = 0;
     stream_chosen_ = false;
+    tried_.clear();
     library_.open_details(title_.type, title_.id, episode_);
     going_on_ = settings_.now.next_episode && in_a_row_ < kMostInARow;
     next_at_us_ = seconds_told_ = 0;
@@ -519,6 +540,7 @@ void Shell::press_title(Button button) {
             name_episode();
             stream_at_ = 0;
             stream_chosen_ = false;
+            tried_.clear();
             library_.open_details(title_.type, title_.id, v.id);
         }
         return;
@@ -598,6 +620,12 @@ void Shell::take_content() {
     const auto before = details_;
     const auto sorted = std::make_shared<stremio::Details>(*fresh);
     stremio::order_streams(sorted->streams, settings_.now.streams);
+    suggested_ = suggestion(*sorted, tried_);
+    if (suggested_ > 0 && settings_.now.streams == stremio::StreamOrder::Best) {
+        const auto first = sorted->streams.begin();
+        std::rotate(first, first + suggested_, first + suggested_ + 1);
+        suggested_ = 0;
+    }
     details_ = sorted;
     seasons_.clear();
     for (const auto& v : details_->videos)
@@ -843,11 +871,13 @@ void Shell::draw_title(Canvas& c) {
 
 namespace {
 // Only what the add-on says.
-std::string stream_facts(const stremio::Stream& s) {
+std::string stream_facts(const stremio::Stream& s, double rate) {
     std::string text = s.height ? std::to_string(s.height) + "p" : "unknown quality";
     if (s.height > stremio::kMostHeight) text += ", too large for this console";
     if (!s.codec.empty()) text += ", " + s.codec + ": this console cannot play it";
+    else if (!s.format.empty()) text += ", " + s.format;
     char size[32] = "";
+    if (rate > 0) std::snprintf(size, sizeof size, ", about %.1f Mbit/s", rate), text += size, size[0] = 0;
     if (s.size >= 1000000000) std::snprintf(size, sizeof size, ", %.1f GB", static_cast<double>(s.size) / 1e9);
     else if (s.size > 0) std::snprintf(size, sizeof size, ", %.0f MB", static_cast<double>(s.size) / 1e6);
     text += size;
@@ -894,10 +924,12 @@ void Shell::draw_streams(Canvas& c, int y) {
         c.text(font_, side_x, y + 36, 24, playable ? kGood : faint, side);
         c.text(font_, kMargin + 32, y + 36, 28, playable ? kText : faint, one_line(font_, s.name.empty() ? s.addon : s.name),
                side_x - 24);
-        const std::string facts = playable ? stream_facts(s) : "";
+        const bool best = i == suggested_;
+        const std::string facts = playable ? (best ? s.last ? "Last time: " : "Recommended: " : "") +
+                                                 stream_facts(s, best ? stremio::needed_rate(s, stremio::stated_minutes(details_->runtime)) : 0) : "";
         const int facts_x = right - 28 - Canvas::measure(font_, 22, facts);
         c.text(font_, kMargin + 32, y + 68, 22, playable ? kMuted : faint, one_line(font_, s.description), facts_x - 24);
-        if (playable) c.text(font_, facts_x, y + 68, 22, s.height > stremio::kMostHeight || !s.codec.empty() ? kBad : kMuted, facts);
+        if (playable) c.text(font_, facts_x, y + 68, 22, s.height > stremio::kMostHeight || !s.codec.empty() ? kBad : best ? kGood : kMuted, facts);
     }
 }
 
@@ -1056,7 +1088,7 @@ void Shell::draw_account(Canvas& c) {
 }
 
 void Shell::draw_settings(Canvas& c) {
-    draw_heading(c, "Settings", "For every film, until you choose something else");
+    draw_heading(c, "Settings", data_note_.empty() ? "For every film, until you choose something else" : data_note_);
     const Settings& s = settings_.now;
     const auto server = library_.server();
     using State = stremio::Server::State;

@@ -25,6 +25,7 @@ constexpr uint64_t kSeekDelay = 400 * 1000;  // also before fetching subtitles
 constexpr uint64_t kLogEvery = 300ull * 1000 * 1000;  // a line about a long film
 constexpr size_t kMaxDropped = 4;
 constexpr uint64_t kKeptFree = 100 * 1024 * 1024;  // of the memory, by a torrent
+constexpr uint64_t kPatience = 30 * kSecond;  // without a first picture, before another source is offered
 constexpr uint64_t kSlow = 700 * 1000;  // without a new picture: waiting for the network
 
 bool is_arabic_script(const std::string& language) {
@@ -34,8 +35,9 @@ bool is_arabic_script(const std::string& language) {
 }  // namespace
 
 bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms,
-                        Listener& listener) {
-    stop_ = false;
+                        Listener& listener, bool others) {
+    stop_ = offered_ = another_ = false;
+    others_ = others;
     download_at_us_ = 0;
     target_ms_ = -1;
     note_.clear();
@@ -104,6 +106,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         return torrent::status_text(torrent->stats(), file && ms ? static_cast<double>(file->size()) * 1000 / static_cast<double>(ms) : 0);
     };
     uint64_t news_at = 0;
+    double fastest = 0;  // bytes a second
     std::string opening_text, latest;
     player::Source source;
     source.path = torrent ? "film" : stream.url;
@@ -145,10 +148,15 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         else press(pad_.pressed());
         if (started) collect_subtitles(stream, listener);
         manage_download();
-        if (now > news_at + kSecond / 2) news_at = now, latest = news();
-        if (const std::string text = started ? "" : io.server_busy() ? "The server is busy, trying again..." : latest; text != opening_text) {
+        if (now > news_at + kSecond / 2) {
+            news_at = now, latest = news();
+            if (torrent) fastest = std::max(fastest, torrent->stats().bytes_a_second);
+        }
+        const bool offer = others_ && !started && now - opened_at > kPatience;
+        if (const std::string text = started ? "" : io.server_busy() ? "The server is busy, trying again..." : latest; !started && (text != opening_text || offer != offered_)) {
             opening_text = text;
-            draw_player_page(canvas, font_, title, "Opening...", text, false);
+            offered_ = offer;
+            draw_player_page(canvas, font_, title, "Opening...", text, false, offer);
             display_.present();
         }
         if (target_ms_ >= 0 && now > target_set_us_ + kSeekDelay) {
@@ -278,6 +286,11 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     if (torrent) {
         const auto t = torrent->stats();
         const std::string why = torrent->error();
+        if (t.received > 8000000) {
+            settings_.line_kb = line_after(settings_.line_kb, fastest);
+            app::logf("torrent: at most %.1f MB a second, %.1f remembered", fastest / 1e6, settings_.line_kb / 1e3);
+            if (!kept_.save()) app::logf("settings: cannot be written");
+        }
         app::logf("torrent: %d of %d trackers answered, %d addresses, %d connected, %d give, %.1f MB, %.1f wasted, %u broken pieces, %u places of %u KB, longest wait %u ms, loop %u ms",
                   t.answered, t.trackers, t.known, t.connected, t.giving, static_cast<double>(t.received) / 1e6, static_cast<double>(t.wasted) / 1e6,
                   t.spoiled, t.pieces.places, t.piece_length >> 10, t.pieces.longest_wait_ms, t.longest_loop_ms);
@@ -314,17 +327,19 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
 
 void PlayerScreen::show_failure(const std::string& title, const std::string& error, const std::string& detail) {
     auto canvas = display_.canvas();
-    draw_player_page(canvas, font_, title, "This stream cannot be played", error + (detail.empty() ? "" : "\n" + detail), true);
+    draw_player_page(canvas, font_, title, "This stream cannot be played", error + (detail.empty() ? "" : "\n" + detail), true, others_);
     display_.present();
     do {
         sceKernelUsleep(10000);
         pad_.poll();
-    } while (!(pad_.pressed() & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_CROSS)));
+        another_ = others_ && (pad_.pressed() & ORBIS_PAD_BUTTON_TRIANGLE);
+    } while (!another_ && !(pad_.pressed() & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_CROSS)));
 }
 
 void PlayerScreen::press(uint32_t pressed) {
     if (!pressed) return;
     if (pressed & ORBIS_PAD_BUTTON_CIRCLE) stop_ = true;
+    if (player_.state() == State::Opening && offered_ && (pressed & ORBIS_PAD_BUTTON_TRIANGLE)) stop_ = another_ = true;
     if (player_.state() != State::Playing) return;
     bar_until_us_ = platform::now_us() + kBarTime;
     if (pressed & ORBIS_PAD_BUTTON_CROSS) player_.set_paused(!player_.paused());

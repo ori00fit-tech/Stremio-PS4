@@ -44,7 +44,10 @@ public:
     };
 
     // Returns when the user stops it or it ends; true when it was seen to its end.
-    bool play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms, Listener& listener);
+    // `others`: there are more sources to offer when this one does not start.
+    bool play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms, Listener& listener, bool others = false);
+    // The user left the last one for another source.
+    bool wants_another() const { return another_; }
 
 private:
     // A subtitle file of the add-on, fetched on a thread of its own.
@@ -110,6 +113,7 @@ private:
     std::vector<std::unique_ptr<torrent::Torrent>> left_;  // still ending
 
     bool stop_ = false;
+    bool others_ = false, offered_ = false, another_ = false;  // sources
     uint64_t bar_until_us_ = 0;
     int64_t target_ms_ = -1;       // where Left and Right lead to, -1: nowhere
     uint64_t target_set_us_ = 0;   // carried out a moment after the last press

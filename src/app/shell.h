@@ -23,6 +23,7 @@ public:
         stremio::Stream stream;  // Play
         std::string title;       // Play: for the player's screen
         uint64_t start_ms = 0;   // Play
+        bool others = false;     // Play: play_another() has one
     };
 
     Shell(stremio::Library& library, ui::Images& images, const ui::Font& font, KeptSettings& settings, std::string version)
@@ -37,6 +38,10 @@ public:
     Action take_action();
     // The film of the last Play was seen to its end: goes to the next episode, if any.
     void finished();
+    // The last Play did not start, and the user wants the next best source.
+    void play_another();
+    // Shown in the settings: where the data is, when that is worth a warning.
+    void set_data_note(const std::string& text) { data_note_ = text; }
     // The text the user typed for AskSearch.
     void search(const std::string& query);
     // The address of an add-on: typed for AskAddress, or from the file for ReadAddress.
@@ -73,6 +78,7 @@ private:
     void press_rows(Rows& rows, Button button);
     void press_title(Button button);
     void play(bool from_start);
+    int suggestion(const stremio::Details& of, const std::vector<std::string>& tried) const;  // stream, -1: none
     void name_episode();
     Rows& rows() {
         return screen_ == Screen::Search ? search_ : screen_ == Screen::History ? history_ : screen_ == Screen::Library ? saved_ : home_;
@@ -145,6 +151,10 @@ private:
     int addon_at_ = 0, setting_at_ = 0;
     bool installing_ = false;
 
+    int suggested_ = -1;         // stream, -1: none
+    std::vector<std::string> tried_;  // addresses of this title that did not start
+    bool from_start_ = false;    // the last Play
+    std::string data_note_;
     stremio::Stream played_;     // last
     bool going_on_ = false;      // the next episode plays by itself, at
     uint64_t next_at_us_ = 0;    // 0: its streams are not there yet

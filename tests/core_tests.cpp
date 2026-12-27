@@ -893,6 +893,55 @@ void test_streams() {
     stremio::order_streams(two, stremio::StreamOrder::Best);
     CHECK(two[0].codec.empty());
 
+    // The source to begin with.
+    using stremio::stated_format;
+    using stremio::stated_minutes;
+    bool ten = false;
+    CHECK(stated_format("Film.1080p.HEVC.10bit-X", &ten) == "HEVC" && ten && stated_format("x265", &ten) == "HEVC" && !ten);
+    CHECK(stated_format("WEB H.264 AAC") == "H.264" && stated_format("AVC") == "H.264" && stated_format("[Hi10P]", &ten) == "H.264" && ten);
+    CHECK(stated_format("H.265 10-bit", &ten) == "HEVC" && ten && stated_format("1080p").empty() && stated_format("").empty());
+    CHECK(stated_minutes("24 min") == 24 && stated_minutes("1h 32min") == 92 && stated_minutes("2h") == 120 && stated_minutes("45") == 45);
+    CHECK(stated_minutes("") == 0 && stated_minutes("long") == 0 && stated_minutes("99999999999 min") == 0);
+    {
+        std::vector<stremio::Stream> all;
+        const auto add = [&](int height, uint64_t mb, int sharing) -> stremio::Stream& {
+            stremio::Stream s;
+            s.url = "torrent:" + std::to_string(all.size()), s.torrent = true, s.height = height, s.size = mb * 1000000, s.sharing = sharing;
+            all.push_back(s);
+            return all.back();
+        };
+        CHECK(stremio::suggested(all, 24, 0) == -1);
+        add(2160, 900, 900);                  // 0: too large
+        add(1080, 700, 900).codec = "AV1";    // 1
+        add(1080, 700, 3);                    // 2: hardly anybody
+        add(1080, 700, 900).filmed = true;    // 3
+        add(0, 700, 900);                     // 4: unknown picture
+        CHECK(stremio::suggested(all, 24, 0) == -1);
+        add(720, 300, 500);                   // 5
+        add(1080, 1900, 400);                 // 6: 10.6 Mbit/s
+        CHECK(stremio::suggested(all, 24, 0) == 5 && stremio::suggested(all, 24, 4e6) == 6 && stremio::suggested(all, 24, 1e6) == 5);
+        add(1080, 700, 40);                   // 7: 3.9 Mbit/s
+        add(1080, 750, 120);                  // 8
+        CHECK(stremio::suggested(all, 24, 0) == 8 && stremio::suggested(all, 24, 0, {"torrent:8"}) == 7 && stremio::suggested(all, 24, 0, {"torrent:8", "torrent:7"}) == 5);
+        CHECK(stremio::suggested(all, 24, 100e6, {"torrent:8", "torrent:7", "torrent:6"}) == 5);
+        add(1080, 0, -1).torrent = false;     // 9: a direct one, of unknown size
+        CHECK(stremio::suggested(all, 24, 0) == 8 && stremio::suggested(all, 0, 0) == 9);
+        add(1080, 5400, 800);                 // 10: 30 Mbit/s, on any line
+        CHECK(stremio::suggested(all, 24, 100e6, {"torrent:8", "torrent:7", "torrent:6", "torrent:9"}) == 5);
+        all[10].size = 40000000000;           // a whole season
+        CHECK(stremio::needed_rate(all[10], 24) == 0 && std::fabs(stremio::needed_rate(all[7], 24) - 3.89) < 0.01);
+        all[7].last = true;
+        CHECK(stremio::suggested(all, 24, 0) == 7);
+        all[7].codec = "AV1";
+        CHECK(stremio::suggested(all, 24, 0) == 8);
+    }
+    {
+        stremio::Details d;
+        CHECK(stremio::parse(R"({"streams":[{"name":"1080p x264 10bit","url":"a"},{"name":"HDCAM 1080p","url":"b"},{"name":"720p HEVC 10bit","url":"c"}]})", d));
+        CHECK(d.streams[0].codec == "H.264 10-bit" && d.streams[1].filmed && d.streams[2].codec.empty() && d.streams[2].format == "HEVC" && !d.streams[2].filmed);
+    }
+    CHECK(app::line_after(0, 4.1e6) == 4100 && app::line_after(4000, 1e6) == 3200 && app::line_after(4000, 0) == 3200 && app::line_after(0, 1e30) == 1000000);
+
     const auto stream = [](const char* name, int height, uint64_t size, bool playable = true) {
         stremio::Stream s;
         s.name = name, s.height = height, s.size = size, s.url = playable ? "https://a/" : "";
@@ -1416,6 +1465,7 @@ public:
         d->type = type;
         d->video = type == "movie" ? id : video;
         d->name = "\u0641\u064A\u0644\u0645 " + id;
+        d->runtime = "1h 40min";
         d->description = std::string(900, 'd') + "\nsecond \u0633\u0637\u0631";
         if (type == "series")
             for (int n = 0; n < 25; ++n) d->videos.push_back({"v" + std::to_string(n), "Episode", "2020-01-01", n < 20 ? n / 10 + 1 : 0, n % 10 + 1});
@@ -1792,7 +1842,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.press(Button::Square);
         action = shell.take_action();
         CHECK(action.kind == Kind::Play && action.start_ms == 0);
-        for (const Button b : {Button::Up, Button::Cross}) shell.press(b);
+        for (const Button b : {Button::Down, Button::Cross}) shell.press(b);  // that of last time is the first
         CHECK(shell.take_action().stream.url == "https://a/film.mp4");
         // The series opens at its episode; Circle leads to the list of episodes, there.
         for (const Button b : {Button::Circle, Button::Right, Button::Cross}) shell.press(b);
@@ -1906,6 +1956,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         std::vector<stremio::Stream> streams{stream("Torrent", "", 1080, 0), stream("4K", "https://a/4k", 2160, 9100000000), stream("Watch", "https://a/w", 0, 0),
                                              stream("720p", "https://a/720", 720, 850000000), stream("1080p", "https://a/1080", 1080, 2300000000)};
         streams[0].description = "Film.1080p \U0001F464 726 \U0001F4BE 838.35 MB \u2699\uFE0F Nyaa\nMulti Subs / \U0001F1EC\U0001F1E7 / \U0001F1EB\U0001F1F7";
+        streams[4].format = "HEVC", streams[4].sharing = 120, streams[4].torrent = true;
         library.answer(streams);
         settle(shell);
         shell.draw(c);
@@ -1915,6 +1966,22 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
             settle(shell);
             shell.draw(c);
             write_ppm(std::string(preview_dir) + "/none.ppm", c);
+            library.answer(streams);
+            settle(shell);
+        }
+        {
+            // It does not start: the next best one, then none.
+            shell.press(Button::Cross);
+            auto play = shell.take_action();
+            CHECK(play.stream.url == "https://a/1080" && play.others);
+            shell.play_another();
+            play = shell.take_action();
+            CHECK(play.stream.url == "https://a/720" && !play.others);
+            shell.play_another();
+            CHECK(shell.take_action().kind == app::Shell::Action::Kind::None);
+            shell.press(Button::Circle);
+            settle(shell);
+            shell.press(Button::Cross);
             library.answer(streams);
             settle(shell);
         }

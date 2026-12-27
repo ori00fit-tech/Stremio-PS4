@@ -18,6 +18,10 @@ int next_subtitle_size(int now, int step) {
     return next > kLargestSubtitles ? kSmallestSubtitles : next < kSmallestSubtitles ? kLargestSubtitles : next;
 }
 
+int line_after(int before_kb, double bytes_a_second) {
+    return std::max(static_cast<int>(std::min(bytes_a_second / 1000, 1e6)), before_kb * 4 / 5);
+}
+
 Settings load_settings(const std::string& path) {
     Settings s;
     std::string text;
@@ -33,6 +37,8 @@ Settings load_settings(const std::string& path) {
     if (const auto at = json.find("torrents"); at != json.end() && at->is_boolean()) s.torrents = at->get<bool>();
     if (const auto at = json.find("sound_delay"); at != json.end() && at->is_number_integer())
         s.sound_delay = static_cast<int>(std::clamp<int64_t>(at->get<int64_t>(), -SoundMenu::kMostDelay, SoundMenu::kMostDelay));
+    if (const auto at = json.find("line_kb"); at != json.end() && at->is_number_integer())
+        s.line_kb = static_cast<int>(std::clamp<int64_t>(at->get<int64_t>(), 0, 1000000));
     if (const auto at = json.find("streams"); at != json.end() && at->is_string())
         for (int i = 0; i < 3; ++i)
             if (at->get<std::string>() == kOrders[i]) s.streams = static_cast<stremio::StreamOrder>(i);
@@ -42,7 +48,7 @@ Settings load_settings(const std::string& path) {
 bool save_settings(const std::string& path, const Settings& s) {
     if (path.empty()) return false;
     const Json json = {{"subtitles", s.subtitles}, {"subtitle_size", s.subtitle_size}, {"sound", s.sound}, {"next_episode", s.next_episode},
-                       {"sound_delay", s.sound_delay}, {"streams", kOrders[static_cast<int>(s.streams)]}, {"torrents", s.torrents}, {"server", s.server}};
+                       {"sound_delay", s.sound_delay}, {"streams", kOrders[static_cast<int>(s.streams)]}, {"torrents", s.torrents}, {"line_kb", s.line_kb}, {"server", s.server}};
     return platform::replace_file(path, json.dump(-1, ' ', false, Json::error_handler_t::replace));
 }
 

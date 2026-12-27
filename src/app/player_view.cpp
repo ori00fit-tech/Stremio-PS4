@@ -120,7 +120,7 @@ void draw_player_bar(Canvas& c, const Font& font, const PlayerBar& bar) {
 }
 
 void draw_player_page(Canvas& c, const Font& font, const std::string& title, const std::string& text,
-                      const std::string& detail, bool error) {
+                      const std::string& detail, bool error, bool another) {
     c.rect(0, 0, c.width(), c.height(), kBackground);
     const int right = c.width() - kMargin;
     int y = c.height() / 2 - 80;
@@ -129,7 +129,8 @@ void draw_player_page(Canvas& c, const Font& font, const std::string& title, con
     y += 20;
     for (const auto& line : Canvas::wrap(font, 24, detail, right - kMargin, 5))
         c.text(font, kMargin, y += 34, 24, kFaint, line, right);
-    c.text(font, kMargin, c.height() - 60, 26, kMuted, error ? "Circle  Back" : "Circle  Stop");
+    c.text(font, kMargin, c.height() - 60, 26, kMuted,
+           std::string(error ? "Circle  Back" : "Circle  Stop") + (another ? "        Triangle  Another source" : ""));
 }
 
 void draw_subtitle(ui::Canvas& c, const ui::Font& font, const std::string& text, int x, int y, int width,

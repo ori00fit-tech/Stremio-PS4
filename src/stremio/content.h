@@ -59,7 +59,9 @@ struct Stream {
     int height = 0;      // of the picture: 2160, 1080, 720... 0 when nothing says it
     uint64_t size = 0;   // bytes, 0 when nothing says it
     int sharing = -1;    // how many have the torrent, -1 when nothing says it
-    std::string codec = {};  // of the video, when it is one the console cannot play: "AV1", "VP9"
+    std::string codec = {};  // of the video, when it is one the console cannot play: "AV1", "VP9", "H.264 10-bit"
+    std::string format = {};  // "HEVC", "H.264", "" when nothing says it
+    bool filmed = false; // in a cinema, with a camera
     bool server = false; // it comes from the streaming server of the user
     bool torrent = false;  // this console gets it from others: `url` is for torrent/link.h
 };
@@ -72,6 +74,19 @@ uint64_t stated_size(const std::string& text);
 int stated_sharing(const std::string& text);  // -1: nothing says it
 std::string stated_wrong_codec(const std::string& text);  // empty: nothing says it
 constexpr int kFewSharing = 5;  // less than this is likely to stop
+
+std::string stated_format(const std::string& text, bool* ten_bits = nullptr);  // as Stream::format
+int stated_minutes(const std::string& runtime);  // "24 min", "1h 32min"; 0: not understood
+
+// Megabits a second, from size and length. 0 when one of them is not known, or when they
+// do not fit each other: the size is that of a whole season then.
+double needed_rate(const Stream& stream, int minutes);
+
+// The one to begin with, -1 when too little is known. Only by rules, in this order: the one
+// of last time; what the line can carry; the larger picture; no torrent; more who share it;
+// the smaller file. `line` is what torrents brought before, in bytes a second, 0: not known.
+// `tried` are addresses that are not wanted again.
+int suggested(const std::vector<Stream>& streams, int minutes, double line, const std::vector<std::string>& tried = {});
 
 enum class StreamOrder { Best, Smallest, AsListed };
 // Those that cannot be played come last, and just before them the pictures that are too

@@ -49,9 +49,10 @@ void draw_player_facts(ui::Canvas& c, const ui::Font& font, const PlayerFacts& f
 
 // Covers the lowest kPlayerBar rows completely.
 void draw_player_bar(ui::Canvas& c, const ui::Font& font, const PlayerBar& bar);
-// A page without a picture: while opening, and after an error.
+// A page without a picture: while opening, and after an error. `another`: Triangle leads
+// to another source.
 void draw_player_page(ui::Canvas& c, const ui::Font& font, const std::string& title, const std::string& text,
-                      const std::string& detail, bool error);
+                      const std::string& detail, bool error, bool another = false);
 
 // `percent`: of the usual size.
 // Draws lines of text at the bottom or `top` of the area, wrapped to its width.

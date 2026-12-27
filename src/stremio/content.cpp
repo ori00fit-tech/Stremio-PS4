@@ -123,6 +123,71 @@ int stated_sharing(const std::string& text) {
     return -1;
 }
 
+std::string stated_format(const std::string& text, bool* ten_bits) {
+    const auto words = words_of(text);
+    std::string format;
+    bool ten = false;
+    for (size_t i = 0; i < words.size(); ++i) {
+        const std::string& w = words[i].text;
+        const std::string next = i + 1 < words.size() ? words[i + 1].text : "";
+        if (w == "hevc" || w == "x265" || w == "h265" || (w == "h" && next == "265")) format = "HEVC";
+        const bool hi10 = w == "hi10p" || w == "hi10";
+        if (format.empty() && (hi10 || w == "avc" || w == "x264" || w == "h264" || (w == "h" && next == "264"))) format = "H.264";
+        ten = ten || hi10 || w == "10bit" || w == "10bits" || (w == "10" && (next == "bit" || next == "bits"));
+    }
+    if (ten_bits) *ten_bits = ten;
+    return format;
+}
+
+int stated_minutes(const std::string& runtime) {
+    int total = 0, value = -1;
+    for (const char c : runtime + " ") {
+        if (c >= '0' && c <= '9') {
+            value = std::min(std::max(value, 0) * 10 + (c - '0'), 100000);
+        } else if (value >= 0 && c != ' ') {
+            total += c == 'h' || c == 'H' ? std::min(value, 100) * 60 : c == 'm' || c == 'M' ? value : 0;
+            value = -1;
+        }
+    }
+    if (total == 0 && value > 0) total = value;  // a number alone
+    return total <= 600 ? total : 0;
+}
+
+double needed_rate(const Stream& s, int minutes) {
+    const double rate = minutes > 0 ? static_cast<double>(s.size) * 8 / 1e6 / (minutes * 60) : 0;
+    return rate <= 60 ? rate : 0;
+}
+
+int suggested(const std::vector<Stream>& streams, int minutes, double line, const std::vector<std::string>& tried) {
+    // Until it is measured, what a console has shown to work. Above the second one nothing
+    // has been: heavier films are not suggested, whatever the line.
+    constexpr double kUnmeasured = 8, kProven = 12;
+    const double most = line > 0 ? std::min(line * 8 / 1e6 * 0.6, kProven) : kUnmeasured;
+    const auto fits = [&](const Stream& s) {
+        const double rate = needed_rate(s, minutes);
+        return rate <= 0 ? 1 : rate <= most ? 2 : 0;
+    };
+    const auto wanted = [&](const Stream& s) {
+        if (s.url.empty() || !s.codec.empty() || s.height > kMostHeight) return false;
+        if (std::find(tried.begin(), tried.end(), s.url) != tried.end()) return false;
+        return s.last || (s.height > 0 && !s.filmed && !((s.server || s.torrent) && s.sharing >= 0 && s.sharing < kFewSharing));
+    };
+    const auto better = [&](const Stream& a, const Stream& b) {
+        if (a.last != b.last) return a.last;
+        if (fits(a) != fits(b)) return fits(a) > fits(b);
+        if (a.height != b.height) return a.height > b.height;
+        const bool shared_a = a.server || a.torrent, shared_b = b.server || b.torrent;
+        if (shared_a != shared_b) return shared_b;
+        if (a.sharing != b.sharing) return a.sharing > b.sharing;
+        if (a.size == 0 || b.size == 0) return a.size > b.size;
+        return a.size < b.size;
+    };
+    int best = -1;
+    for (size_t i = 0; i < streams.size(); ++i)
+        if (wanted(streams[i]) && (best < 0 || better(streams[i], streams[static_cast<size_t>(best)]))) best = static_cast<int>(i);
+    return best;
+}
+
 void order_streams(std::vector<Stream>& streams, StreamOrder order) {
     const auto group = [&](const Stream& s) { 
         const bool weak = (s.server || s.torrent) && s.sharing >= 0 && s.sharing < kFewSharing;
@@ -191,7 +256,13 @@ bool parse(const std::string& source, Details& out) {
         stream.size = size_of(s);
         stream.server = flag(s, "server");
         stream.torrent = flag(s, "torrent");
-        stream.codec = stated_wrong_codec(stream.name + "\n" + stream.description);
+        const std::string all = stream.name + "\n" + stream.description;
+        bool ten_bits = false;
+        stream.codec = stated_wrong_codec(all);
+        stream.format = stated_format(all, &ten_bits);
+        if (stream.codec.empty() && stream.format == "H.264" && ten_bits) stream.codec = "H.264 10-bit";
+        for (const Word& w : words_of(all))
+            for (const char* camera : {"cam", "hdcam", "camrip", "hdts", "telesync"}) stream.filmed = stream.filmed || w.text == camera;
         stream.sharing = stated_sharing(stream.name + "\n" + stream.description);
         if (stream.size == 0) stream.size = stated_size(stream.name + "\n" + stream.description);
         out.streams.push_back(std::move(stream));

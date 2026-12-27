@@ -22,8 +22,12 @@ struct Settings {
     // This console gets torrents itself. Only when the user wants it: the others see its
     // address on the internet.
     bool torrents = false;
+    int line_kb = 0;     // a second, what torrents brought lately, 0: not measured
     std::string server;  // address of the streaming server as it was typed, "": none
 };
+
+// After a film: a slow one alone does not say much about the line, several do.
+int line_after(int before_kb, double bytes_a_second);
 
 // What is missing or makes no sense is as in a new Settings.
 Settings load_settings(const std::string& path);

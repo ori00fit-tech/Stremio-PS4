@@ -140,7 +140,8 @@ void App::act(const app::Shell::Action& action) {
                 void ended(bool failed) override { library.play_ended(failed); }
                 std::shared_ptr<const stremio::AddonSubtitles> subtitles() override { return library.subtitles(); }
             } keeper(*service_, action.stream.url);
-            if (player_->play(action.stream, action.title, action.start_ms, keeper)) shell_->finished();
+            if (player_->play(action.stream, action.title, action.start_ms, keeper, action.others)) shell_->finished();
+            else if (player_->wants_another()) shell_->play_another();
             break;
         }
         case Kind::Tests: app::run_tests(display_, font_, pad_, http_, crash_report_); break;
@@ -181,6 +182,8 @@ int App::run() {
     shell_ = std::make_unique<app::Shell>(*service_, *images_, font_, *settings_, APP_VERSION);
     if (!crash_report_.empty()) shell_->show_message("The last run ended with an error. The report is in the log.");
     if (folder.empty()) shell_->show_message("No folder can be written to: nothing is kept.");
+    if (folder.compare(0, 6, "/data/") != 0 && !folder.empty())
+        shell_->set_data_note("/data cannot be written to: what you have here may go when the application is deleted");
     platform::prepare_rust();
     service_->start();
     shell_->start();
