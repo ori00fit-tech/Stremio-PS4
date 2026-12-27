@@ -4,8 +4,8 @@ set -euo pipefail
 
 TITLE="Stremio PS4" TITLE_ID="STRM00001"
 CONTENT_ID="IV0000-${TITLE_ID}_00-STREMIOPS4000000"
-# Has to increase with every release, or the console may refuse to install it over the
-# last one. 1.5.1 is 02.51: up to 0.5.3 VERSION was always 01.00.
+# Increases with every release. The console still says "Package already installed" over an
+# older one: that has to be deleted first. 1.5.1 is 02.51: up to 0.5.3 VERSION was always 01.00.
 APP_VER="02.51"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
