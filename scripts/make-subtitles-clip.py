@@ -5,8 +5,9 @@
 The pictures are plain shapes of our own. Needs ffmpeg.
 
   scripts/make-subtitles-clip.py <out.mkv> [<out.sup>]
+  scripts/make-subtitles-clip.py --dvd <out.mkv>     VobSub, for testdata/vobsub.mkv
 """
-import struct, subprocess, sys, tempfile, zlib
+import re, struct, subprocess, sys, tempfile, zlib
 from pathlib import Path
 
 
@@ -40,9 +41,9 @@ def shape(w, h, color):
     return [[1 if edge(x, y) else color if x > y * 2 else 4 for x in range(w)] for y in range(h)]
 
 
-def show(ms, number, parts):
+def show(ms, number, parts, size=(1920, 1080)):
     places = b"".join(struct.pack(">HBBHH", i, 0, 0, x, y) for i, (x, y, _) in enumerate(parts))
-    out = segment(0x16, ms, struct.pack(">HHBHBBBB", 1920, 1080, 0x10, number, 0x80 if parts else 0, 0, 0, len(parts)) + places)
+    out = segment(0x16, ms, struct.pack(">HHBHBBBB", *size, 0x10, number, 0x80 if parts else 0, 0, 0, len(parts)) + places)
     if parts:
         colors = {1: (235, 128, 128, 255), 2: (81, 240, 90, 200), 3: (145, 34, 54, 255), 4: (16, 128, 128, 96)}
         out += segment(0x14, ms, b"\0\0" + b"".join(bytes([i, *c]) for i, c in colors.items()))
@@ -93,6 +94,23 @@ def compress(data, tracks):
         out += element(ident, body)
     return out
 
+
+if sys.argv[1] == "--dvd":
+    dvd = (720, 576)
+    sup = show(0, 9, [], dvd) + show(1000, 0, [(100, 480, shape(501, 60, 2))], dvd) + show(3000, 1, [], dvd)
+    sup += show(4000, 2, [(300, 40, shape(120, 41, 3))], dvd) + show(5000, 3, [], dvd)
+    with tempfile.TemporaryDirectory() as folder:
+        (Path(folder) / "a.sup").write_bytes(sup)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x406080:s=720x576:r=25:d=6,setsar=64/45",
+                        "-i", Path(folder) / "a.sup", "-map", "0", "-map", "1", "-c:v", "libx264", "-preset", "veryslow", "-g", "50",
+                        "-pix_fmt", "yuv420p", "-c:s", "dvdsub", "-metadata:s:s:0", "language=ara", "-fflags", "+bitexact", Path(folder) / "b.mkv"], check=True)
+        clip = (Path(folder) / "b.mkv").read_bytes()
+    # ffmpeg leaves the end open (0xFFFF); in units of 1024/90000 s.
+    for seconds in (2, 1):
+        at = re.search(rb"\xff\xff..\x02\xff", clip, re.S).start()
+        clip = clip[:at] + struct.pack(">H", seconds * 90000 // 1024 + 1) + clip[at + 2:]
+    Path(sys.argv[2]).write_bytes(clip)
+    sys.exit()
 
 # ffmpeg counts from the first one.
 sup = show(0, 9, []) + show(1000, 0, [(660, 900, shape(600, 100, 2)), (100, 60, shape(301, 80, 3))]) + show(3000, 1, [])

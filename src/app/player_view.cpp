@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "player/yuv.h"
+#include "app/sound_menu.h"
 #include "ui/theme.h"
 
 namespace app {
@@ -47,7 +48,8 @@ std::vector<std::pair<std::string, std::string>> facts_lines(const PlayerFacts& 
     std::string picture = text("%ux%u", f.width, f.height);
     if (f.pictures_a_second > 0) picture += text(", %.2f a second", f.pictures_a_second);
     if (f.kbit_a_second > 0) picture += text(", %.1f Mbit/s", static_cast<double>(f.kbit_a_second) / 1000);
-    std::string drawing = f.draw_ms > 0 ? text("%.1f ms a picture", f.draw_ms) : "not measured yet";
+    std::string drawing = f.draw_ms > 0 ? text("%.1f ms, copying %.1f, decoding %.1f", f.draw_ms, f.copy_ms, f.decode_ms) : "not measured yet";
+    if (f.draw_ms > 0 && f.pictures_a_second > 0) drawing += text(", of %.1f", 1000 / f.pictures_a_second);
     if (!f.colors.empty()) drawing += ", " + f.colors;
     return {{"File", f.container},
             {"Video", f.video},
@@ -56,7 +58,8 @@ std::vector<std::pair<std::string, std::string>> facts_lines(const PlayerFacts& 
             {"Subtitles", f.subtitles},
             {"Read ahead", text("%.1f s of pictures, %.1f s of sound, %.1f MB", seconds(f.ahead_video_ms), seconds(f.ahead_sound_ms), mb(f.ahead_bytes))},
             {"Shown", text("%u, %u dropped, %u stalls, %u new decoders", f.shown, f.dropped, f.stalls, f.recoveries)},
-            {"Sync", f.has_sync ? text("picture %+d ms", f.sync_ms) : f.paused ? "paused" : "nothing to compare with"},
+            {"Sync", (f.has_sync ? text("picture %+d ms", f.sync_ms) : f.paused ? "paused" : "nothing to compare with") +
+                         (f.sound_delay_ms ? ", sound " + delay_text(f.sound_delay_ms) : "")},
             {"Drawing", drawing},
             {"Network", text("%u requests, %u failed, %.1f MB", f.requests, f.failures, mb(f.bytes))},
             {"Free memory", text("%lu MB, for video %lu MB", number(f.free_application >> 20), number(f.free_video >> 20))}};
@@ -140,13 +143,14 @@ void draw_subtitle(ui::Canvas& c, const ui::Font& font, const std::string& text,
 
 void draw_subtitle_picture(ui::Canvas& c, const player::SubtitlePicture& picture, int bottom) {
     // It belongs to the whole screen: films lose their black bars, subtitles do not move.
-    const player::Rect screen = player::fit(picture.width, picture.height, c.width(), c.height());
+    const player::Rect screen = player::fit(picture.shape_w ? picture.shape_w : picture.width, picture.shape_h ? picture.shape_h : picture.height, c.width(), c.height());
     const auto along = [&](int v) { return static_cast<int>(int64_t{v} * screen.w / picture.width); };
+    const auto down = [&](int v) { return static_cast<int>(int64_t{v} * screen.h / picture.height); };
     int lowest = 0;
-    for (const auto& p : picture.parts) lowest = std::max(lowest, screen.y + along(p.y + p.h));
+    for (const auto& p : picture.parts) lowest = std::max(lowest, screen.y + down(p.y + p.h));
     const int up = std::max(0, lowest - bottom);
     for (const auto& p : picture.parts)
-        c.indexed(screen.x + along(p.x), screen.y + along(p.y) - up, along(p.x + p.w) - along(p.x), along(p.y + p.h) - along(p.y),
+        c.indexed(screen.x + along(p.x), screen.y + down(p.y) - up, along(p.x + p.w) - along(p.x), down(p.y + p.h) - down(p.y),
                   p.pixels.data(), p.w, p.h, picture.colors.data());
 }
 

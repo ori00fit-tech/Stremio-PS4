@@ -1,5 +1,7 @@
 #include "stremio/content.h"
 
+#include <algorithm>
+
 #include "nlohmann/json.hpp"
 
 namespace stremio {
@@ -33,7 +35,81 @@ Addon addon(const Json& a) {
         if (o.is_string()) out.offers.push_back(o.get<std::string>());
     return out;
 }
+uint64_t size_of(const Json& stream) {
+    const auto at = stream.find("size");
+    return at != stream.end() && at->is_number_unsigned() ? at->get<uint64_t>() : 0;
+}
+
+struct Word {
+    std::string text;  // small letters, digits, and points between digits
+    size_t end = 0;
+};
+std::vector<Word> words_of(const std::string& text) {
+    std::vector<Word> words;
+    const auto digit = [&](size_t i) { return i < text.size() && text[i] >= '0' && text[i] <= '9'; };
+    std::string word;
+    for (size_t i = 0; i <= text.size(); ++i) {
+        const char c = i < text.size() ? text[i] : ' ';
+        const char low = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+        if ((low >= 'a' && low <= 'z') || digit(i)) word += low;
+        else if ((c == '.' || c == ',') && i > 0 && digit(i - 1) && digit(i + 1)) word += '.';
+        else if (!word.empty()) words.push_back({std::move(word), i}), word.clear();
+    }
+    return words;
+}
 }  // namespace
+
+int stated_height(const std::string& text) {
+    int guess = 0;
+    for (const Word& w : words_of(text)) {
+        // "Film.2020.1080p" is one word here.
+        const std::string last = w.text.substr(w.text.rfind('.') + 1);
+        for (const int height : {4320, 2160, 1440, 1080, 720, 576, 540, 480, 360, 240})
+            if (last == std::to_string(height) + "p" || last == std::to_string(height) + "i") return height;
+        if (guess) continue;
+        if (last == "4k" || last == "uhd" || last == "3840x2160") guess = 2160;
+        if (last == "fhd" || last == "fullhd" || last == "1920x1080") guess = 1080;
+        if (last == "1280x720") guess = 720;
+    }
+    return guess;
+}
+
+uint64_t stated_size(const std::string& text) {
+    const auto words = words_of(text);
+    for (size_t i = 0; i < words.size(); ++i) {
+        const std::string& word = words[i].text;
+        size_t digits = word.find_first_not_of("0123456789.");
+        std::string unit = digits == std::string::npos ? "" : word.substr(digits);
+        size_t end = words[i].end;
+        if (digits == std::string::npos && i + 1 < words.size() && words[i + 1].end - words[i + 1].text.size() <= end + 1)
+            unit = words[i + 1].text, end = words[i + 1].end;
+        if (digits == 0 || (unit != "gb" && unit != "gib" && unit != "mb" && unit != "mib")) continue;
+        if (end < text.size() && text[end] == '/' && end + 1 < text.size() && (text[end + 1] == 's' || text[end + 1] == 'S')) continue;  // a speed
+        double value = 0, place = 0;
+        for (const char c : word.substr(0, digits)) {
+            if (c == '.') {
+                if (place > 0) break;
+                place = 1;
+            } else if (place > 0) value += (c - '0') * (place /= 10);
+            else value = value * 10 + (c - '0');
+        }
+        if (value <= 0 || value > 100000) continue;
+        return static_cast<uint64_t>(value * (unit[0] == 'g' ? 1e9 : 1e6));
+    }
+    return 0;
+}
+
+void order_streams(std::vector<Stream>& streams, StreamOrder order) {
+    const auto group = [&](const Stream& s) { return s.url.empty() ? 2 : order != StreamOrder::AsListed && s.height > kMostHeight ? 1 : 0; };
+    std::stable_sort(streams.begin(), streams.end(), [&](const Stream& a, const Stream& b) {
+        if (group(a) != group(b)) return group(a) < group(b);
+        if (group(a) == 2 || order == StreamOrder::AsListed) return false;
+        if (order == StreamOrder::Best && a.height != b.height) return a.height > b.height;
+        if (a.size == b.size) return false;
+        if (a.size == 0 || b.size == 0) return b.size == 0;
+        return order == StreamOrder::Best ? a.size > b.size : a.size < b.size;
+    });
+}
 
 bool parse(const std::string& source, Catalogs& out) {
     const Json json = Json::parse(source, nullptr, false);
@@ -84,6 +160,9 @@ bool parse(const std::string& source, Details& out) {
     for (const Json& s : list(json, "streams")) {
         Stream stream{text(s, "addon"), text(s, "name"), text(s, "description"), text(s, "url"), text(s, "reason"), {}, flag(s, "last"), text(s, "group")};
         for (const Json& t : list(s, "subtitles")) stream.subtitles.push_back({text(t, "language"), text(t, "url"), "", ""});
+        stream.height = stated_height(stream.name + "\n" + stream.description);
+        stream.size = size_of(s);
+        if (stream.size == 0) stream.size = stated_size(stream.name + "\n" + stream.description);
         out.streams.push_back(std::move(stream));
     }
     return true;

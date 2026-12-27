@@ -2,6 +2,7 @@
 // decoded sound. Uses FFmpeg; platform independent. Used by one thread at a time.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -33,6 +34,7 @@ struct MediaInfo {
     std::string format, audio_codec;
     std::vector<Track> audio, subtitles;
     int audio_track = -1;  // in `audio`, at the start
+    double pixel_shape = 1;  // width of a pixel by its height: not 1 for the films of DVDs
     int64_t picture_us = 0;  // how long one lasts, 0 when unknown
     bool hdr = false;
     bool hlg = false;  // that kind of HDR, otherwise PQ
@@ -60,7 +62,8 @@ public:
     void close();  // frees everything, including the open addresses
 
     // On failure error() explains.
-    bool open(MediaIo& io, const std::string& address);
+    // `stop` ends waiting for more of a live list; it must stay until close().
+    bool open(MediaIo& io, const std::string& address, const std::atomic<bool>* stop = nullptr);
     const MediaInfo& info() const;
     // Times start at zero, whatever the file's own clock does. Nothing: call again.
     Read read(VideoPacket& video, AudioChunk& audio, Cue& cue);

@@ -3,6 +3,8 @@
 
 #include <string>
 
+#include "stremio/content.h"
+
 namespace app {
 
 constexpr int kSmallestSubtitles = 70, kLargestSubtitles = 160;  // percent
@@ -15,6 +17,8 @@ struct Settings {
     int subtitle_size = 100;   // percent
     std::string sound;         // name of the language, "": as in the film
     bool next_episode = true;  // plays by itself
+    int sound_delay = 0;       // ms
+    stremio::StreamOrder streams = stremio::StreamOrder::Best;
 };
 
 // What is missing or makes no sense is as in a new Settings.

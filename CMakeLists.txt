@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stremio-ps4 VERSION 1.2.1 LANGUAGES C CXX)
+project(stremio-ps4 VERSION 1.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,6 +18,7 @@ set(CORE_SOURCES
   src/app/player_view.cpp
   src/app/settings.cpp
   src/app/shell.cpp
+  src/app/sound_menu.cpp
   src/app/subtitle_menu.cpp
   src/network/block_cache.cpp
   src/network/disk_cache.cpp
@@ -30,6 +31,7 @@ set(CORE_SOURCES
   src/player/inflate.cpp
   src/player/pgs.cpp
   src/player/subtitles.cpp
+  src/player/vobsub.cpp
   src/player/yuv.cpp
   src/stremio/addons/manifest.cpp
   src/stremio/content.cpp
@@ -81,7 +83,7 @@ else()
   # scripts/build-ffmpeg.sh host .toolchain/ffmpeg-host
   set(HOST_FFMPEG "${CMAKE_SOURCE_DIR}/.toolchain/ffmpeg-host")
   if(EXISTS "${HOST_FFMPEG}/.complete")
-    add_executable(demuxer_tests tests/demuxer_tests.cpp src/player/demuxer.cpp src/player/hevc_sps.cpp src/player/inflate.cpp
+    add_executable(demuxer_tests tests/demuxer_tests.cpp src/player/demuxer.cpp src/player/hevc_sps.cpp src/player/inflate.cpp src/player/vobsub.cpp
       src/player/pgs.cpp src/player/subtitles.cpp
       src/ui/utf8.cpp)
     target_include_directories(demuxer_tests PRIVATE src)

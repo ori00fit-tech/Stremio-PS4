@@ -2,6 +2,7 @@
 
 #include "player/hevc_sps.h"
 #include "player/inflate.h"
+#include "player/vobsub.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -14,6 +15,8 @@ extern "C" {
 
 #include <algorithm>
 #include <cstdio>
+#include <cmath>
+#include <cstring>
 #include <deque>
 
 namespace player {
@@ -86,6 +89,7 @@ std::string code_text(int code) {
     if (code == AVERROR_DECODER_NOT_FOUND) return "no decoder";
     if (code == AVERROR_DEMUXER_NOT_FOUND) return "unknown container";
     if (code == AVERROR(EIO)) return "read error";
+    if (code == AVERROR_STREAM_NOT_FOUND) return "none in this file";
     return "code " + std::to_string(code);
 }
 
@@ -100,6 +104,7 @@ bool has_delimiter(VideoCodec codec, const uint8_t* d, size_t size) {
 
 struct Demuxer::Impl {
     MediaIo* io = nullptr;
+    const std::atomic<bool>* stop = nullptr;
     AVFormatContext* format = nullptr;
     AVBSFContext* filter = nullptr;
     AVCodecContext* decoder = nullptr;
@@ -160,6 +165,7 @@ struct Demuxer::Impl {
     bool open_audio();
     bool read_subtitle(Cue& cue);
     PgsDecoder pgs;
+    VobsubDecoder vobsub;
     int64_t pgs_start_us = 0;
     AssStyles ass;
     std::vector<uint8_t> unpacked;
@@ -190,6 +196,11 @@ bool Demuxer::Impl::open(MediaIo& media_io, const std::string& address) {
         return false;
     }
     format->pb = pb;
+    format->interrupt_callback.opaque = this;
+    format->interrupt_callback.callback = [](void* self) -> int {
+        const auto* flag = static_cast<Impl*>(self)->stop;
+        return flag && *flag;
+    };
     AVDictionary* options = nullptr;
     av_dict_set(&options, "http_persistent", "0", 0);  // HLS: connections are ours
     int rc = avformat_open_input(&format, address.c_str(), nullptr, &options);
@@ -212,6 +223,9 @@ bool Demuxer::Impl::open(MediaIo& media_io, const std::string& address) {
     discard_others();
 
     start_us = format->start_time == AV_NOPTS_VALUE ? 0 : format->start_time;
+    // Without sound FFmpeg takes the time of the first subtitle: MKV does not say in which
+    // order the pictures are shown. The clock of MKV starts at zero.
+    if (audio < 0 && std::strncmp(format->iformat->name, "matroska", 8) == 0) start_us = 0;
     info.duration_us = format->duration > 0 ? static_cast<uint64_t>(format->duration) : 0;
     info.format = format->iformat->name;
     return open_video() && open_audio();
@@ -281,7 +295,7 @@ void Demuxer::Impl::list_tracks() {
         } else {
             track.supported = codec == AV_CODEC_ID_SUBRIP || codec == AV_CODEC_ID_TEXT || codec == AV_CODEC_ID_ASS ||
                               codec == AV_CODEC_ID_SSA || codec == AV_CODEC_ID_MOV_TEXT || codec == AV_CODEC_ID_WEBVTT ||
-                              codec == AV_CODEC_ID_HDMV_PGS_SUBTITLE;
+                              codec == AV_CODEC_ID_HDMV_PGS_SUBTITLE || codec == AV_CODEC_ID_DVD_SUBTITLE;
             info.subtitles.push_back(std::move(track));
         }
     }
@@ -314,6 +328,11 @@ bool Demuxer::Impl::open_video() {
         error = std::string("video codec not supported: ") + avcodec_get_name(p->codec_id);
         return false;
     }
+    if (const AVRational pixel = av_guess_sample_aspect_ratio(format, format->streams[video], nullptr); pixel.num > 0 && pixel.den > 0) {
+        const double shape = av_q2d(pixel);
+        // Next to nothing is rounding in the file; beyond the others is nonsense.
+        if (std::fabs(shape - 1) > 0.02 && shape > 0.3 && shape < 4) info.pixel_shape = shape;
+    }
     int width = p->width, height = p->height, profile = p->profile, level = p->level;
     // FFmpeg leaves the HEVC profile to its decoder, which we do not have. MP4 and
     // MKV carry it in a fixed place of the "hvcC" record.
@@ -329,7 +348,9 @@ bool Demuxer::Impl::open_video() {
     info.height = static_cast<uint32_t>(height);
     info.profile = profile > 0 ? static_cast<uint32_t>(profile) & 0xFF : 0;
     info.level = level > 0 ? static_cast<uint32_t>(level) : 0;
-    int transfer = p->color_trc;
+    int transfer = 0;  // comes from the file, and may be none of the names
+    static_assert(sizeof transfer == sizeof p->color_trc);
+    std::memcpy(&transfer, &p->color_trc, sizeof transfer);
     if (p->codec_id == AV_CODEC_ID_HEVC && (transfer == AVCOL_TRC_UNSPECIFIED || transfer == AVCOL_TRC_RESERVED0))
         transfer = hevc_transfer(p->extradata, static_cast<size_t>(p->extradata_size));
     info.hlg = transfer == AVCOL_TRC_ARIB_STD_B67;
@@ -473,6 +494,15 @@ bool Demuxer::Impl::read_subtitle(Cue& cue) {
             cue.end_us = pgs_start_us + kPictureUs;
             cue.ends_pictures = true;
             return true;
+        case AV_CODEC_ID_DVD_SUBTITLE: {
+            int64_t from = 0, to = -1;
+            if (!vobsub.decode(reinterpret_cast<const uint8_t*>(data), size, cue.picture, from, to)) return false;
+            const int64_t time = cue.start_us;
+            cue.start_us = time + from;
+            cue.end_us = to > 0 ? time + to : cue.start_us + (length > 0 ? length : kPictureUs);
+            cue.ends_pictures = true;
+            return true;
+        }
         default: read_text(std::string(data, size), cue); break;
     }
     return !cue.text.empty();
@@ -532,8 +562,9 @@ Demuxer::Demuxer() : impl_(std::make_unique<Impl>()) {}
 Demuxer::~Demuxer() = default;
 void Demuxer::close() { impl_ = std::make_unique<Impl>(); }
 
-bool Demuxer::open(MediaIo& io, const std::string& address) {
+bool Demuxer::open(MediaIo& io, const std::string& address, const std::atomic<bool>* stop) {
     impl_ = std::make_unique<Impl>();
+    impl_->stop = stop;
     return impl_->open(io, address);
 }
 const MediaInfo& Demuxer::info() const { return impl_->info; }
@@ -555,8 +586,13 @@ bool Demuxer::select(int audio, int subtitles) {
     d.subtitle = stream(d.info.subtitles, subtitles);
     if (d.subtitle >= 0) {
         const AVCodecParameters* p = d.format->streams[d.subtitle]->codecpar;
+        const std::string header = p->extradata ? std::string(reinterpret_cast<const char*>(p->extradata), static_cast<size_t>(p->extradata_size)) : "";
+        if (p->codec_id == AV_CODEC_ID_DVD_SUBTITLE) {
+            const double shape = d.info.width * d.info.pixel_shape / std::max(1u, d.info.height);
+            d.vobsub.open(header, p->width, p->height, shape > 1.5);
+        }
         const bool styled = p->codec_id == AV_CODEC_ID_ASS || p->codec_id == AV_CODEC_ID_SSA;
-        d.ass = parse_ass_header(styled && p->extradata ? std::string(reinterpret_cast<const char*>(p->extradata), static_cast<size_t>(p->extradata_size)) : "");
+        d.ass = parse_ass_header(styled ? header : "");
     }
     d.discard_others();
     if (d.audio == old || d.open_audio()) return true;

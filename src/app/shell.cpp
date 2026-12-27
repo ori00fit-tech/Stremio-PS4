@@ -19,7 +19,7 @@ constexpr int kRowsTop = 128, kFooter = 72;
 constexpr int kListRow = 84, kListGap = 8, kListRows = 5;
 const char* const kMenu[] = {"Library", "Watch history", "Add-ons", "Account", "Settings", "Load everything again", "Test screens", "Close the application"};
 constexpr int kMenuCount = 8;
-constexpr int kSettingCount = 4;
+constexpr int kSettingCount = 5;
 constexpr int kAddonRows = 7;  // on the screen
 constexpr uint64_t kSecondUs = 1000 * 1000, kNextEpisodeUs = 10 * kSecondUs;
 constexpr int kMostInARow = 4;  // then somebody has to be there
@@ -298,6 +298,7 @@ void Shell::press_settings(Button button) {
     if (setting_at_ == 1) s.subtitle_size = next_subtitle_size(s.subtitle_size, step);
     if (setting_at_ == 2) s.sound = next_language(s.sound, step);
     if (setting_at_ == 3) s.next_episode = !s.next_episode;
+    if (setting_at_ == 4) s.streams = static_cast<stremio::StreamOrder>((static_cast<int>(s.streams) + step + 3) % 3);
     if (!settings_.save()) show_message("This cannot be written: it is only for now.");
 }
 
@@ -555,7 +556,10 @@ void Shell::take_content() {
     if (screen_ != Screen::Title) return;
     const auto fresh = library_.details();
     if (fresh->id != title_.id || fresh->type != title_.type) return;
-    details_ = fresh;
+    const auto before = details_;
+    const auto sorted = std::make_shared<stremio::Details>(*fresh);
+    stremio::order_streams(sorted->streams, settings_.now.streams);
+    details_ = sorted;
     seasons_.clear();
     for (const auto& v : details_->videos)
         if (std::find(seasons_.begin(), seasons_.end(), v.season) == seasons_.end()) seasons_.push_back(v.season);
@@ -563,6 +567,16 @@ void Shell::take_content() {
     if (!episode_.empty() && !seasons_.empty()) name_episode();
     for (size_t i = 0; !stream_chosen_ && i < details_->streams.size(); ++i)
         if (details_->streams[i].last) stream_at_ = static_cast<int>(i);
+    // More have come: the chosen one may have another place now.
+    if (stream_chosen_ && before && before->id == details_->id && before->video == details_->video && stream_at_ < static_cast<int>(before->streams.size())) {
+        const auto& chosen = before->streams[static_cast<size_t>(stream_at_)];
+        for (size_t i = 0; i < details_->streams.size(); ++i) {
+            const auto& s = details_->streams[i];
+            if (s.url != chosen.url || s.name != chosen.name || s.addon != chosen.addon || s.description != chosen.description) continue;
+            stream_at_ = static_cast<int>(i);
+            break;
+        }
+    }
     stream_at_ = std::clamp(stream_at_, 0, std::max(0, static_cast<int>(details_->streams.size()) - 1));
     // Titles without a list of episodes have their streams under their own id.
     if (!details_->meta_loading && details_->meta_error.empty() && details_->videos.empty() &&
@@ -787,6 +801,18 @@ void Shell::draw_title(Canvas& c) {
     }
 }
 
+namespace {
+// Only what the add-on says.
+std::string stream_facts(const stremio::Stream& s) {
+    std::string text = s.height ? std::to_string(s.height) + "p" : "unknown quality";
+    if (s.height > stremio::kMostHeight) text += ", too large for this console";
+    char size[32] = "";
+    if (s.size >= 1000000000) std::snprintf(size, sizeof size, ", %.1f GB", static_cast<double>(s.size) / 1e9);
+    else if (s.size > 0) std::snprintf(size, sizeof size, ", %.0f MB", static_cast<double>(s.size) / 1e6);
+    return text + size;
+}
+}  // namespace
+
 void Shell::draw_streams(Canvas& c, int y) {
     const int right = c.width() - kMargin;
     // After an episode was chosen, the old list is still there for a moment.
@@ -817,7 +843,10 @@ void Shell::draw_streams(Canvas& c, int y) {
         c.text(font_, side_x, y + 36, 24, playable ? kGood : kFaint, side);
         c.text(font_, kMargin + 32, y + 36, 28, playable ? kText : kFaint, one_line(s.name.empty() ? s.addon : s.name),
                side_x - 24);
-        c.text(font_, kMargin + 32, y + 68, 22, playable ? kMuted : kFaint, one_line(s.description), right - 28);
+        const std::string facts = playable ? stream_facts(s) : "";
+        const int facts_x = right - 28 - Canvas::measure(font_, 22, facts);
+        c.text(font_, kMargin + 32, y + 68, 22, playable ? kMuted : kFaint, one_line(s.description), facts_x - 24);
+        if (playable) c.text(font_, facts_x, y + 68, 22, s.height > stremio::kMostHeight ? kBad : kMuted, facts);
     }
 }
 
@@ -982,7 +1011,9 @@ void Shell::draw_settings(Canvas& c) {
         {"Subtitles", "Shown by themselves when there are any in this language", s.subtitles.empty() ? "Off" : s.subtitles},
         {"Size of the subtitles", "Also with Square in the menu of the player", std::to_string(s.subtitle_size) + "%"},
         {"Sound", "Used when the film has it; Square changes it while playing", s.sound.empty() ? "As in the film" : s.sound},
-        {"Next episode", "Ten seconds after the end, when it has the same stream", s.next_episode ? "Plays by itself" : "Waits for Cross"}};
+        {"Next episode", "Ten seconds after the end, when it has the same stream", s.next_episode ? "Plays by itself" : "Waits for Cross"},
+        {"Order of the streams", "By what the add-ons say about them",
+         s.streams == stremio::StreamOrder::Best ? "Best picture first" : s.streams == stremio::StreamOrder::Smallest ? "Smallest file first" : "As the add-ons list them"}};
     const int right = c.width() - kMargin - 32;
     for (int i = 0; i < kSettingCount; ++i) {
         const bool here = i == setting_at_;

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "app/log.h"
@@ -119,7 +120,7 @@ void Engine::close() {
     decoder_open_ = false;
     packets_.clear();
     packet_bytes_ = 0;
-    sound_at_ = sound_count_ = 0;
+    sound_at_ = sound_count_ = silence_ = 0;
     demuxer_.close();
     io_ = nullptr;
     state_ = State::Closed;
@@ -147,7 +148,7 @@ void Engine::reader_loop() {
         read_error_ = why;
         read_failed_ = end_ = true;
     };
-    if (!demuxer_.open(*io_, address_)) return give_up(demuxer_.error());
+    if (!demuxer_.open(*io_, address_, &stop_)) return give_up(demuxer_.error());
     const int usual = demuxer_.info().audio_track;
     if (const int wanted = choose_sound_ ? choose_sound_(demuxer_.info().audio, usual) : usual; wanted != usual)
         if (!demuxer_.start_with(wanted)) demuxer_.start_with(usual);
@@ -156,7 +157,12 @@ void Engine::reader_loop() {
     int64_t start = seek_target_us_;  // the other threads do not use it before opened_
     if (start > static_cast<int64_t>(demuxer_.info().duration_us) - kShortestRestUs) start = 0;
     // What was read while opening does not have the sound of another track.
-    if ((start > 0 || audio != usual) && !demuxer_.seek(start)) return give_up(demuxer_.error());
+    // With late sound that of a little earlier is needed.
+    const auto from = [this](int64_t time) {
+        Lock lock(*this);
+        return std::max<int64_t>(0, time - std::max<int64_t>(0, sound_delay_us_));
+    };
+    if ((start > 0 || audio != usual) && !demuxer_.seek(from(start))) return give_up(demuxer_.error());
     if (seek_target_us_ > 0) app::logf("engine: starting at %ld ms", start / 1000);
     {
         Lock lock(*this);
@@ -191,7 +197,7 @@ void Engine::reader_loop() {
             Lock lock(*this);
             has_sound_ = has_audio;
         }
-        if (seek && !demuxer_.seek(target)) return give_up(demuxer_.error());
+        if (seek && !demuxer_.seek(from(target))) return give_up(demuxer_.error());
         if (wait) {
             sceKernelUsleep(5000);
             continue;
@@ -230,10 +236,12 @@ void Engine::queue_audio(AudioChunk& chunk, uint32_t serial) {
         Lock lock(*this);
         if (serial != serial_) return;
         if (!sound_started_) {
-            if (chunk.time_us + samples_us(count) <= seek_target_us_) return;  // before the target
-            if (chunk.time_us < seek_target_us_)
-                skip = static_cast<size_t>((seek_target_us_ - chunk.time_us) * kRate / 1000000);
+            const int64_t from = seek_target_us_ - sound_delay_us_;  // what is heard with the first picture
+            if (chunk.time_us + samples_us(count) <= from) return;
+            if (chunk.time_us < from) skip = static_cast<size_t>((from - chunk.time_us) * kRate / 1000000);
             sound_time_us_ = chunk.time_us + samples_us(skip);
+            const int64_t missing = sound_time_us_ - from;
+            silence_ = missing > 0 && missing < kTimeJumpUs ? static_cast<size_t>(missing * kRate / 1000000) : 0;
             sound_started_ = true;
         } else {
             const int64_t gap = chunk.time_us - (sound_time_us_ + samples_us(sound_count_));
@@ -306,13 +314,16 @@ void Engine::audio_loop() {
         {
             Lock lock(*this);
             if (!paused_ && !stalled_) {
-                if (sound_count_ >= kBlock || (end_ && sound_count_ > 0)) {
+                if (silence_ + sound_count_ >= kBlock || (end_ && sound_count_ > 0)) {
                     int16_t* out = block_[buffer];
-                    const size_t n = std::min<size_t>(sound_count_, kBlock);
+                    const size_t still = std::min<size_t>(silence_, kBlock), n = std::min<size_t>(sound_count_, kBlock - still);
+                    std::memset(out, 0, still * 2 * sizeof *out);
+                    out += still * 2;
                     for (size_t i = 0; i < n; ++i)
                         std::memcpy(out + i * 2, &sound_[(sound_at_ + i) % kSoundRoom * 2], 2 * sizeof *out);
-                    std::memset(out + n * 2, 0, (kBlock - n) * 2 * sizeof *out);
-                    time = sound_time_us_;
+                    std::memset(out + n * 2, 0, (kBlock - still - n) * 2 * sizeof *out);
+                    time = sound_time_us_ - samples_us(silence_) + sound_delay_us_;
+                    silence_ -= still;
                     sound_at_ = (sound_at_ + n) % kSoundRoom;
                     sound_count_ -= n;
                     sound_time_us_ += samples_us(n);
@@ -457,9 +468,11 @@ bool Engine::decode_some() {
             decoder_open_ = true;
         }
         Frame frame;
+        const int64_t from = now_us();
         const int rc = have ? decoder_.decode(packet.data.data(), packet.data.size(),
                                               static_cast<uint64_t>(packet.time_us + kPtsOffset), frame)
                             : decoder_.flush(frame);
+        stats_.decode_ms += (static_cast<double>(now_us() - from) / 1000 - stats_.decode_ms) * (stats_.decode_ms > 0 ? 0.05 : 1);
         if (rc < 0) {
             if (++bad_pictures_ > kMaxBadPictures || !have)
                 return recover() || fail(std::string("Videodec2: ") + decoder_.failed_step());
@@ -505,7 +518,9 @@ void Engine::manage_stall(int64_t now) {
         const int64_t video_us = packets_.empty() ? 0 : packets_.back().time_us - packets_.front().time_us;
         const bool enough = end_ || full_ ||
                             (video_us >= kStartUs && (!has_sound_ || samples_us(sound_count_) >= kStartUs));
-        if (!enough || !(pictures || full_) || now < decode_from_us_) return;
+        // Decoding is still on its way from the key picture to the place that was asked for.
+        const bool on_the_way = !pictures && !packets_.empty() && packets_.front().time_us < seek_target_us_ - kTimeSlackUs;
+        if (!enough || on_the_way || !(pictures || full_) || now < decode_from_us_) return;
         stalled_ = false;
     } else if (!pictures && !end_ && !full_ && clock_start_us_ != 0 &&
                now - clock_start_us_ > position_us_ + 100 * 1000) {
@@ -606,12 +621,31 @@ void Engine::seek(uint64_t ms) {
     seek_target_us_ = position_us_;
     packets_.clear();
     packet_bytes_ = 0;
-    sound_at_ = sound_count_ = 0;
+    sound_at_ = sound_count_ = silence_ = 0;
     sound_started_ = end_ = full_ = false;
     cues_.clear();
     stalled_ = true;
     stalled_at_us_ = 0;
     clock_start_us_ = 0;
+}
+
+// The pictures do not notice: the sound waits, or leaves something out.
+void Engine::set_sound_delay(int ms) {
+    const int64_t delay = int64_t{std::clamp(ms, -kMostSoundDelay, kMostSoundDelay)} * 1000;
+    Lock lock(*this);
+    const int64_t more = delay - sound_delay_us_;
+    sound_delay_us_ = delay;
+    if (!sound_started_) return;
+    auto samples = static_cast<size_t>(std::llabs(more) * kRate / 1000000);
+    if (more > 0) {
+        silence_ += samples;
+        return;
+    }
+    const size_t silence = std::min(samples, silence_), sound = std::min(samples - silence, sound_count_);
+    silence_ -= silence;
+    sound_at_ = (sound_at_ + sound) % kSoundRoom;
+    sound_count_ -= sound;
+    sound_time_us_ += samples_us(sound);
 }
 
 void Engine::select_tracks(int audio, int subtitles) {

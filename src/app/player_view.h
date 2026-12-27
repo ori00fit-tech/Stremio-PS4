@@ -27,10 +27,11 @@ struct PlayerFacts {
     uint64_t kbit_a_second = 0;    // of the pictures that are waiting
     uint64_t ahead_video_ms = 0, ahead_sound_ms = 0, ahead_bytes = 0;
     uint32_t shown = 0, dropped = 0, stalls = 0, recoveries = 0;
-    double draw_ms = 0;
+    double draw_ms = 0, copy_ms = 0, decode_ms = 0;  // for one picture
     std::string colors;
     bool has_sync = false, paused = false;
     int sync_ms = 0;  // above 0: the picture is late
+    int sound_delay_ms = 0;  // as the user wants it
     uint32_t requests = 0, failures = 0;
     uint64_t bytes = 0;
     uint64_t free_application = 0, free_video = 0;  // bytes

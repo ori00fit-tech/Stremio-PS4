@@ -16,6 +16,7 @@ struct SubtitlePicture {
         std::vector<uint8_t> pixels;  // numbers of colours
     };
     int width = 0, height = 0;  // of the whole screen that it was made for
+    int shape_w = 0, shape_h = 0;  // its shape when the pixels are not square
     std::vector<Part> parts;
     std::array<uint32_t, 256> colors{};  // 0xAARRGGBB
     size_t bytes() const;

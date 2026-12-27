@@ -14,6 +14,8 @@
 
 #include "app/m0_screen.h"
 #include "app/log_text.h"
+#include "app/sound_menu.h"
+#include "player/vobsub.h"
 #include "app/player_view.h"
 #include "app/shell.h"
 #include "network/block_cache.h"
@@ -361,6 +363,79 @@ void test_subtitle_pictures() {
     const auto vtt = player::parse_subtitles("WEBVTT\n\n00:01.000 --> 00:02.000 line:10%\na\n\n00:01.000 --> 00:02.000 line:90%\nb\n\n"
                                              "00:01.000 --> 00:02.000 line:-1\nc\n");
     CHECK(player::text_at(vtt, 1500000, true) == "a" && player::text_at(vtt, 1500000) == "b\nc");
+}
+
+// A subtitle of a DVD, by hand: 8 by 4 at (100, 200), and broken ones.
+void test_vobsub() {
+    // Even lines: 8 of colour 1; 3 of colour 0, then colour 2 to the end. Odd: colour 3 to the end; the same.
+    const std::vector<uint8_t> top{0x21, 0xC0, 0x00, 0x20}, bottom{0x00, 0x03, 0x00, 0x03};
+    std::vector<uint8_t> packet{0, 0, 0, 0};
+    packet.insert(packet.end(), top.begin(), top.end());
+    packet.insert(packet.end(), bottom.begin(), bottom.end());
+    const size_t first = packet.size(), second = first + 4 + 3 + 3 + 7 + 5 + 2;
+    const std::vector<uint8_t> commands{0, 9, 0, static_cast<uint8_t>(second), 3, 0x32, 0x10, 4, 0xFF, 0x80, 5, 0x06, 0x40, 0x6B, 0x0C, 0x80, 0xCB,
+                                        6, 0, 4, 0, 8, 1, 0xFF};
+    packet.insert(packet.end(), commands.begin(), commands.end());
+    CHECK(packet.size() == second);
+    packet.insert(packet.end(), {0, 90, 0, static_cast<uint8_t>(second), 2, 0xFF});
+    packet[1] = static_cast<uint8_t>(packet.size());
+    packet[3] = static_cast<uint8_t>(first);
+
+    player::VobsubDecoder decoder;
+    decoder.open("# text\nsize: 720x480\norg: 0, 0\npalette: 000000, 0000ff, 00ff00, ff0000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0\n", 0, 0, false);
+    std::shared_ptr<const player::SubtitlePicture> picture;
+    int64_t from = 0, to = 0;
+    CHECK(decoder.decode(packet.data(), packet.size(), picture, from, to) && picture && picture->parts.size() == 1);
+    CHECK(from == 102400 && to == 1024000);
+    const auto& p = picture->parts.at(0);
+    CHECK(p.x == 100 && p.y == 200 && p.w == 8 && p.h == 4 && picture->width == 720 && picture->height == 480 && picture->shape_w == 4);
+    CHECK((p.pixels == std::vector<uint8_t>{1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 0, 0, 0, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3}));
+    CHECK(picture->colors[0] == 0x00000000 && picture->colors[1] == 0x880000FF && picture->colors[2] == 0xFF00FF00 && picture->colors[3] == 0xFFFF0000);
+
+    // It never reads outside, whatever the packet says (this runs with the sanitizers, too).
+    uint32_t random = 7;
+    for (int n = 0; n < 200000; ++n) {
+        std::vector<uint8_t> broken(packet);
+        for (int k = 0; k < 1 + n % 4; ++k) {
+            random = random * 1103515245 + 12345;
+            broken[(random >> 8) % broken.size()] = static_cast<uint8_t>(random >> 24);
+        }
+        if (n % 5 == 0) broken.resize((random >> 12) % broken.size());
+        // Large ones take time and say nothing new.
+        if (!decoder.decode(broken.data(), broken.size(), picture, from, to)) continue;
+        for (const auto& part : picture->parts) CHECK(part.w > 0 && part.h > 0 && part.x + part.w <= picture->width && part.y + part.h <= picture->height);
+    }
+    decoder.open("size: 99999999x-3\npalette:", 0, 0, true);
+    CHECK(decoder.decode(packet.data(), packet.size(), picture, from, to) && picture->width == 720 && picture->colors[1] == 0x88FFFFFF);
+}
+
+void test_streams() {
+    using stremio::stated_height;
+    using stremio::stated_size;
+    CHECK(stated_height("Film.2160.2020.1080p.WEB") == 1080 && stated_height("4K HDR") == 2160 && stated_height("UHD BluRay 1080p") == 1080);
+    CHECK(stated_height("Add-on\n720P") == 720 && stated_height("[1080i]") == 1080 && stated_height("1080") == 0 && stated_height("Seven 21080p") == 0);
+    CHECK(stated_height("") == 0 && stated_height("Watch now, HD") == 0 && stated_height("1920x1080") == 1080);
+    CHECK(stated_size("\xF0\x9F\x92\xBE 2.5 GB") == 2500000000 && stated_size("1,4GiB x") == 1400000000 && stated_size("(700MB)") == 700000000);
+    CHECK(stated_size("5.1 audio, 12 seeds") == 0 && stated_size("20 MB/s") == 0 && stated_size("GB") == 0 && stated_size("0 GB") == 0);
+    CHECK(stated_size("99999999999999999999999 GB") == 0 && stated_size("50 MB/s, 3 GB") == 3000000000);
+
+    const auto stream = [](const char* name, int height, uint64_t size, bool playable = true) {
+        stremio::Stream s;
+        s.name = name, s.height = height, s.size = size, s.url = playable ? "https://a/" : "";
+        return s;
+    };
+    const std::vector<stremio::Stream> listed{stream("a", 0, 0), stream("b", 2160, 9000), stream("no", 1080, 1, false), stream("c", 720, 700),
+                                              stream("d", 1080, 0), stream("e", 1080, 2000), stream("f", 1080, 5000), stream("g", 0, 0)};
+    const auto names = [&](stremio::StreamOrder order) {
+        auto all = listed;
+        stremio::order_streams(all, order);
+        std::string text;
+        for (const auto& s : all) text += s.name + ' ';
+        return text;
+    };
+    CHECK(names(stremio::StreamOrder::Best) == "f e d c a g b no ");
+    CHECK(names(stremio::StreamOrder::Smallest) == "c e f a d g b no ");
+    CHECK(names(stremio::StreamOrder::AsListed) == "a b c d e f g no ");
 }
 
 // The log must not carry keys: only the server of an address stays.
@@ -902,6 +977,14 @@ public:
         history_ = h;
         ++version_;
     }
+    // More of them have come.
+    void answer(std::vector<stremio::Stream> streams) {
+        auto d = std::make_shared<stremio::Details>(*details_);
+        d->streams = std::move(streams);
+        d->streams_failed.clear();
+        details_ = d;
+        ++version_;
+    }
     uint64_t resume = 0;
     std::shared_ptr<const stremio::Catalogs> board() const override { return board_; }
     std::shared_ptr<const stremio::Catalogs> search_results() const override { return found_; }
@@ -1105,6 +1188,11 @@ void test_subtitle_menu(const ui::Font& font) {
     }
     CHECK(platform::write_file(path, "{\"subtitle_size\":99999999999}") && app::load_settings(path).subtitle_size == app::kLargestSubtitles);
     CHECK(app::load_settings(path).next_episode);
+    app::Settings all;
+    all.sound_delay = -340, all.streams = stremio::StreamOrder::Smallest;
+    CHECK(app::save_settings(path, all) && app::load_settings(path).sound_delay == -340 && app::load_settings(path).streams == all.streams);
+    CHECK(platform::write_file(path, "{\"sound_delay\":-99999,\"streams\":\"x\"}") && app::load_settings(path).sound_delay == -2000 &&
+          app::load_settings(path).streams == stremio::StreamOrder::Best);
     CHECK(app::save_settings(path, {"", 100, "", false}) && !app::load_settings(path).next_episode);
     platform::remove_file(path);
     CHECK(!app::save_settings("", {}));
@@ -1126,7 +1214,19 @@ void test_subtitle_menu(const ui::Font& font) {
     CHECK(app::language_name("pt-BR") == "Portuguese" && app::language_name("x-y") == "x-y" && app::language_name("zht") != "zht");
 }
 
-void test_shell(const ui::Font& font) {
+void write_ppm(const std::string& path, ui::Canvas& c) {
+    std::ofstream f(path, std::ios::binary);
+    f << "P6 " << c.width() << " " << c.height() << " 255\n";
+    for (int y = 0; y < c.height(); ++y)
+        for (int x = 0; x < c.width(); ++x) {
+            const uint32_t p = c.row(y)[x];
+            const char rgb[3] = {static_cast<char>(p >> 16), static_cast<char>(p >> 8),
+                                 static_cast<char>(p)};
+            f.write(rgb, 3);
+        }
+}
+
+void test_shell(const ui::Font& font, const char* preview_dir) {
     using app::Button;
     using Kind = app::Shell::Action::Kind;
     std::vector<uint32_t> pixels(1920 * 1080);
@@ -1299,6 +1399,40 @@ void test_shell(const ui::Font& font) {
         platform::remove_file("shell-settings.json");
     }
     {
+        // The best picture first; who has chosen one keeps it when others come before it.
+        FakeLibrary library;
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        shell.press(Button::Cross);
+        settle(shell);
+        const auto stream = [](const char* name, const char* url, int height, uint64_t size) {
+            stremio::Stream s{"Add-on", name, "Open film", url, *url ? "" : "torrent, needs a streaming server", {}, false, ""};
+            s.height = height, s.size = size;
+            return s;
+        };
+        std::vector<stremio::Stream> streams{stream("Torrent", "", 1080, 0), stream("4K", "https://a/4k", 2160, 9100000000), stream("Watch", "https://a/w", 0, 0),
+                                             stream("720p", "https://a/720", 720, 850000000), stream("1080p", "https://a/1080", 1080, 2300000000)};
+        library.answer(streams);
+        settle(shell);
+        shell.draw(c);
+        if (preview_dir) write_ppm(std::string(preview_dir) + "/streams.ppm", c);
+        shell.press(Button::Down);  // the 720p one
+        streams.push_back(stream("1080p, large", "https://b/1080", 1080, 5000000000));
+        library.answer(streams);
+        settle(shell);
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().stream.url == "https://a/720");
+        settings.now.streams = stremio::StreamOrder::AsListed;
+        streams.push_back(stream("New", "https://b/new", 0, 0));
+        library.answer(streams);
+        settle(shell);
+        shell.press(Button::Up);
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().stream.url == "https://a/w");
+    }
+    {
         // The next episode plays by itself.
         FakeLibrary library;
         app::KeptSettings settings("");
@@ -1429,16 +1563,37 @@ void test_shell(const ui::Font& font) {
     }
 }
 
-void write_ppm(const std::string& path, ui::Canvas& c) {
-    std::ofstream f(path, std::ios::binary);
-    f << "P6 " << c.width() << " " << c.height() << " 255\n";
-    for (int y = 0; y < c.height(); ++y)
-        for (int x = 0; x < c.width(); ++x) {
-            const uint32_t p = c.row(y)[x];
-            const char rgb[3] = {static_cast<char>(p >> 16), static_cast<char>(p >> 8),
-                                 static_cast<char>(p)};
-            f.write(rgb, 3);
-        }
+
+void test_sound_menu(const ui::Font& font, const char* preview_dir) {
+    using app::Button;
+    using Result = app::SoundMenu::Result;
+    app::SoundMenu menu;
+    int delay = 0;
+    CHECK(menu.press(Button::Right, delay) == Result::None && delay == 0);  // closed
+    menu.open({{"English", true}, {"Odd", false}, {"French", true}}, 0);
+    CHECK(menu.press(Button::Cross, delay) == Result::None);  // heard already
+    menu.press(Button::Down, delay);
+    CHECK(menu.press(Button::Cross, delay) == Result::None && menu.chosen() == 0);  // cannot be heard
+    menu.press(Button::Down, delay);
+    CHECK(menu.press(Button::Cross, delay) == Result::Chosen && menu.chosen() == 2);
+    CHECK(menu.press(Button::Right, delay) == Result::Delay && delay == 20 && menu.press(Button::L1, delay) == Result::Delay && delay == -180);
+    for (int n = 0; n < 20; ++n) menu.press(Button::L1, delay);
+    CHECK(delay == -2000 && menu.press(Button::Left, delay) == Result::None);
+    CHECK(app::delay_text(-180) == "-0.18 s" && app::delay_text(1020) == "+1.02 s" && app::delay_text(0) == "0 s");
+    std::vector<uint32_t> pixels(1920 * 1080, 7u);
+    ui::Canvas c(pixels.data(), 1920, 1080, 1920);
+    menu.draw(c, font, delay);
+    if (preview_dir) write_ppm(std::string(preview_dir) + "/sound.ppm", c);
+    using Place = app::SubtitleMenu;
+    for (int y = 0; y < 1080; ++y)
+        for (int x = 0; x < 1920; ++x)
+            CHECK(c.row(y)[x] == 7u || (x >= Place::kX && x < Place::kX + Place::kWidth && y >= Place::kY && y < Place::kY + Place::kHeight));
+    menu.press(Button::Square, delay);
+    CHECK(!menu.is_open());
+    menu.open({}, -1);  // a film without sound
+    menu.press(Button::Up, delay), menu.press(Button::Cross, delay);
+    menu.draw(c, font, delay);
+    CHECK(menu.chosen() == -1);
 }
 
 void test_screens(const char* preview_dir) {
@@ -1455,7 +1610,7 @@ void test_screens(const char* preview_dir) {
     CHECK(both.load(data));
     both.set_fallback(&wide);
     CHECK(ui::Canvas::measure(both, 40, "\u0633") != without);
-    test_shell(both);
+    test_shell(both, preview_dir);
     test_subtitle_menu(both);
     for (const auto& line : ui::Canvas::wrap(both, 30, "many words in a row that do not fit into one line", 200))
         CHECK(ui::Canvas::measure(both, 30, line) <= 200);
@@ -1496,6 +1651,8 @@ void test_screens(const char* preview_dir) {
     if (preview_dir) write_ppm(std::string(preview_dir) + "/player.ppm", c);
     app::draw_player_bar(c, font, 5, 0, false, "");  // unknown duration
 
+    test_sound_menu(font, preview_dir);
+
     // The numbers of the player: what is not known is not made up.
     {
         app::PlayerFacts facts;
@@ -1507,11 +1664,11 @@ void test_screens(const char* preview_dir) {
         facts.paused = true;
         CHECK(value("Sync") == "paused");
         facts.width = 1920, facts.height = 1080, facts.pictures_a_second = 24000.0 / 1001, facts.kbit_a_second = 5250;
-        facts.has_sync = true, facts.sync_ms = -12, facts.draw_ms = 7.16, facts.colors = "HDR colours";
+        facts.has_sync = true, facts.sync_ms = -12, facts.draw_ms = 7.16, facts.copy_ms = 2.5, facts.decode_ms = 5, facts.colors = "HDR colours";
         facts.ahead_video_ms = 8100, facts.ahead_sound_ms = 400, facts.ahead_bytes = 3 << 20;
         facts.shown = 100, facts.dropped = 2, facts.free_video = 900u << 20;
         CHECK(value("Picture") == "1920x1080, 23.98 a second, 5.2 Mbit/s" || value("Picture") == "1920x1080, 23.98 a second, 5.3 Mbit/s");
-        CHECK(value("Sync") == "picture -12 ms" && value("Drawing") == "7.2 ms a picture, HDR colours");
+        CHECK(value("Sync") == "picture -12 ms" && value("Drawing") == "7.2 ms, copying 2.5, decoding 5.0, of 41.7, HDR colours");
         CHECK(value("Read ahead") == "8.1 s of pictures, 0.4 s of sound, 3.0 MB");
         CHECK(value("Shown") == "100, 2 dropped, 0 stalls, 0 new decoders" && value("Free memory") == "0 MB, for video 900 MB");
         // All of it fits, whatever a file calls itself.
@@ -1557,6 +1714,8 @@ int main(int argc, char** argv) {
     test_hevc_transfer();
     test_packed();
     test_log_text();
+    test_vobsub();
+    test_streams();
     test_subtitle_pictures();
     test_drawing_in_parts();
     test_decoder_limits();

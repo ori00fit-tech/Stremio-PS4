@@ -50,6 +50,10 @@ public:
     void set_subtitles(std::vector<Cue> cues) { file_cues_ = std::move(cues); }
     // How much later than in the file they are shown.
     void set_subtitle_delay(int ms) { subtitle_delay_us_ = int64_t{ms} * 1000; }
+    // How much later than in the file the sound is heard: for televisions that are slow to
+    // show or to sound. Playback goes on without a break. Stays for the next film.
+    static constexpr int kMostSoundDelay = 2000;  // ms
+    void set_sound_delay(int ms);
     // What belongs under the picture on screen now, "" for nothing.
     std::string subtitle(bool top = false) const;  // those at the top of the screen, or the others
     std::shared_ptr<const SubtitlePicture> subtitle_picture() const;
@@ -111,6 +115,8 @@ private:
     std::vector<int16_t> sound_;  // ring of stereo samples
     size_t sound_at_ = 0, sound_count_ = 0;
     int64_t sound_time_us_ = 0;   // of the first sample in the ring
+    size_t silence_ = 0;          // samples to be heard before that one
+    int64_t sound_delay_us_ = 0;
     bool sound_started_ = false;  // the time above is valid
     uint32_t serial_ = 0;         // grows with every seek; older data is dropped
     int64_t seek_target_us_ = 0;
@@ -118,7 +124,7 @@ private:
     std::vector<Cue> cues_;
     bool has_sound_ = false;  // the chosen track is being played
     bool paused_ = false, stalled_ = true, full_ = false;
-    int64_t clock_start_us_ = 0;  // process time of media time 0; 0 while stopped
+    int64_t clock_start_us_ = 0;  // process time of picture time 0; 0 while stopped
     uint32_t stalls_ = 0;
 
     std::atomic<bool> stop_{false};

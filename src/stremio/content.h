@@ -56,7 +56,21 @@ struct Stream {
     std::vector<Subtitles> subtitles;
     bool last = false;   // played last time
     std::string group;   // the same in every episode of one release
+    int height = 0;      // of the picture: 2160, 1080, 720... 0 when nothing says it
+    uint64_t size = 0;   // bytes, 0 when nothing says it
 };
+
+constexpr int kMostHeight = 1080;  // the console's decoder takes no more
+
+// Looks for them in the name and the description, which are free text.
+int stated_height(const std::string& text);
+uint64_t stated_size(const std::string& text);
+
+enum class StreamOrder { Best, Smallest, AsListed };
+// Those that cannot be played come last, and just before them the pictures that are too
+// large. What does not say how good or large it is follows those that do. Otherwise the
+// order of the add-ons stays.
+void order_streams(std::vector<Stream>& streams, StreamOrder order);
 
 struct Details {
     std::string id, type, video;  // `video`: whose streams are listed

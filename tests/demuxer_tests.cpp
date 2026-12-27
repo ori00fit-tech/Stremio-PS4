@@ -2,12 +2,15 @@
 // CMakeLists.txt. All clips show the same pictures: 600 of them, with a beep and a
 // flash every second.
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 
 #include "player/demuxer.h"
 
@@ -58,6 +61,7 @@ void test_clip(FileIo& io, const std::string& name, bool hevc = false) {
               info.width == (hevc ? 1920 : 1280) && info.height == (hevc ? 1080 : 720), name + ": video format");
     // The console's decoder refuses zeros.
     check(info.profile == (hevc ? 1u : 100u) && info.level == (hevc ? 120u : 40u), name + ": profile and level");
+    check(info.pixel_shape == 1, name + ": square pixels");
     check(info.has_audio && std::llabs(int64_t(info.duration_us) - 20000000) < 100000, name + ": sound, duration");
 
     const auto read_all = [&](int64_t& first_us, int64_t& beep_us, size_t& samples) {
@@ -269,16 +273,137 @@ void test_subtitle_kinds(FileIo& io) {
     check(text_at(ass, 1500000) == "Speech" && text_at(ass, 1500000, true) == "A sign", "subtitles: styles");
     check(text_at(ass, 2500000, true) == "A sign\nPlaced", "subtitles: placed");
 }
+// The subtitles of a DVD: scripts/make-subtitles-clip.py --dvd.
+void test_vobsub(FileIo& io) {
+    using Read = player::Demuxer::Read;
+    player::Demuxer demuxer;
+    check(demuxer.open(io, "https://test/vobsub.mkv"), "vobsub: " + demuxer.error());
+    check(std::abs(demuxer.info().pixel_shape - 64.0 / 45) < 0.01, "vobsub: shape of the pixels");
+    const auto& tracks = demuxer.info().subtitles;
+    check(tracks.size() == 1 && tracks[0].supported && demuxer.select(-1, 0), "vobsub: track");
+    std::vector<player::Cue> cues;
+    int64_t first_us = INT64_MAX;
+    player::VideoPacket picture;
+    player::AudioChunk sound;
+    player::Cue cue;
+    for (Read r; (r = demuxer.read(picture, sound, cue)) != Read::End && r != Read::Error;)
+        if (r == Read::Subtitle) add_cue(cues, std::move(cue));
+        else if (r == Read::Video) first_us = std::min(first_us, picture.time_us);
+    check(first_us == 0, "vobsub: the film starts at " + std::to_string(first_us));
+    const auto at = [&](double s) { return player::picture_at(cues, static_cast<int64_t>(s * 1e6)); };
+    const auto first = at(1.5), second = at(4.5);
+    check(!at(0.9) && !at(3.1) && !at(5.1) && first && second, "vobsub: times");
+    if (!first || first->parts.size() != 1) return;
+    const auto& p = first->parts[0];
+    check(first->width == 720 && first->height == 576 && first->shape_w == 16, "vobsub: screen");
+    check(p.x == 100 && p.y == 480 && p.w == 501 && p.h == 60, "vobsub: place");
+    const auto pixel = [&](int x, int y) { return first->colors[p.pixels[static_cast<size_t>(y * p.w + x)]]; };
+    check(pixel(0, 0) >> 24 == 255 && pixel(0, 0) == pixel(500, 59) && pixel(400, 30) != pixel(20, 30) && pixel(20, 30) >> 24 < 200, "vobsub: pixels");
+}
+// A live list that never grows: leaving does not have to wait for it.
+void test_live_stops(FileIo& io) {
+    struct Live : FileIo {
+        std::unique_ptr<player::ByteSource> open(const std::string& address) override {
+            auto source = FileIo::open(address);
+            if (source && address.find(".m3u8") != std::string::npos) {
+                auto& data = static_cast<FileSource*>(source.get())->data;
+                data.resize(data.find("#EXT-X-ENDLIST"));
+                data.replace(data.find("DURATION:4"), 10, "DURATION:60");
+                data.erase(data.find("#EXT-X-PLAYLIST"), 26);
+            }
+            return source;
+        }
+    } live;
+    live.folder = io.folder;
+    std::atomic<bool> stop{false};
+    std::thread viewer([&] {
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+        stop = true;
+    });
+    const auto began = std::chrono::steady_clock::now();
+    player::Demuxer demuxer;
+    player::Demuxer::Read r = player::Demuxer::Read::Nothing;
+    if (demuxer.open(live, "https://test/hls/clip.m3u8", &stop)) {
+        player::VideoPacket picture;
+        player::AudioChunk sound;
+        player::Cue cue;
+        while (r != player::Demuxer::Read::End && r != player::Demuxer::Read::Error) r = demuxer.read(picture, sound, cue);
+    }
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+    viewer.join();
+    check(took > 1500 && took < 4000, "live: left after " + std::to_string(took) + " ms");
+}
+
+// Real files with bytes changed, cut off, or with a hole. All of them must come to an end
+// in time, and none may upset the sanitizers. What does not open says why.
+void test_broken_files(FileIo& io, uint32_t first_seed, uint32_t seeds) {
+    using Read = player::Demuxer::Read;
+    int opened = 0, refused = 0;
+    for (uint32_t seed = first_seed; seed < first_seed + seeds; ++seed) {
+        struct Broken : FileIo {
+            uint32_t random = 0;
+            uint32_t next(size_t below) {
+                random = random * 1664525 + 1013904223;
+                return static_cast<uint32_t>((random >> 7) % std::max<size_t>(1, below));
+            }
+            std::unique_ptr<player::ByteSource> open(const std::string& address) override {
+                auto source = FileIo::open(address);
+                if (!source) return nullptr;
+                auto& data = static_cast<FileSource*>(source.get())->data;
+                // Without its end a list counts as live, and is waited for: see test_live_stops.
+                if (address.find(".m3u8") != std::string::npos) return source;
+                data.resize(std::min<size_t>(data.size(), 400000));
+                // The head and the tail say how to read the rest.
+                const size_t part = next(3) == 0 ? data.size() : std::min<size_t>(data.size(), 3000);
+                for (uint32_t n = next(12) + 1; n > 0; --n) data[next(part)] = static_cast<char>(next(256));
+                if (next(4) == 0) data.resize(data.size() / 2 + next(data.size() / 2));
+                if (next(4) == 0) data.erase(next(data.size() / 2), next(2000) + 1);
+                return source;
+            }
+        } broken;
+        broken.folder = io.folder;
+        broken.random = seed * 2654435761u;
+        constexpr const char* kNames[] = {"subtitles.mkv", "vobsub.mkv", "clip.mkv", "hls/clip.m3u8", "hevc.mkv"};
+        const std::string name = kNames[seed % 5];
+        player::Demuxer demuxer;
+        if (!demuxer.open(broken, "https://test/" + name)) {
+            ++refused;
+            check(!demuxer.error().empty(), "broken: no reason, seed " + std::to_string(seed));
+            continue;
+        }
+        ++opened;
+        const int subtitles = static_cast<int>(demuxer.info().subtitles.size());
+        for (int round = 0; round < 2; ++round) {
+            demuxer.select(0, subtitles ? static_cast<int>(broken.next(static_cast<size_t>(subtitles))) : -1);
+            if (!demuxer.seek(round * 1500000)) break;
+            player::VideoPacket picture;
+            player::AudioChunk sound;
+            player::Cue cue;
+            int left = 50000;
+            for (Read r = Read::Nothing; r != Read::End && r != Read::Error && left > 0; --left) r = demuxer.read(picture, sound, cue);
+            check(left > 0, "broken: " + name + " has no end, seed " + std::to_string(seed));
+        }
+    }
+    check(opened > 0 && refused > 0, "broken: nothing was tried");
+    std::printf("broken files: %d opened, %d refused\n", opened, refused);
+}
 }  // namespace
 
-int main(int, char** argv) {
+int main(int argc, char** argv) {
     FileIo io;
     io.folder = argv[1];
+    if (argc > 4) {  // more of them: <testdata> <build> <first seed> <how many>
+        test_broken_files(io, static_cast<uint32_t>(std::atoi(argv[3])), static_cast<uint32_t>(std::atoi(argv[4])));
+        return g_failures != 0;
+    }
     for (const char* name : {"clip.mp4", "hls/clip.m3u8", "clip.mkv"}) test_clip(io, name);
     test_clip(io, "hevc.mkv", true);
     test_damaged_pictures(io);
     test_reading_fails(io);
     test_subtitle_kinds(io);
+    test_vobsub(io);
+    test_live_stops(io);
+    test_broken_files(io, 1, 60);
     io.folder = argv[2];
     test_tracks(io);
     player::Demuxer missing;

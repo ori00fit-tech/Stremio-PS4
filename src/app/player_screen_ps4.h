@@ -8,6 +8,7 @@
 
 #include "app/player_view.h"
 #include "app/settings.h"
+#include "app/sound_menu.h"
 #include "app/subtitle_menu.h"
 #include "input/pad_ps4.h"
 #include "network/http_ps4.h"
@@ -64,7 +65,8 @@ private:
     void press(uint32_t pressed);
     void press_menu(uint32_t pressed);
     void jump(int64_t ms);
-    void next_sound();
+    void open_sounds();
+    bool menu_open() const { return menu_.is_open() || sounds_.is_open(); }
     void collect_subtitles(const stremio::Stream& stream, Listener& listener);
     void show_subtitles(const SubtitleChoice& choice);
     void draw_menu(ui::Canvas& canvas, bool fresh);
@@ -93,6 +95,7 @@ private:
     KeptSettings& kept_;
     Settings& settings_;  // in there
     SubtitleMenu menu_;
+    SoundMenu sounds_;  // never both
     SubtitleChoice subtitles_;       // what is shown
     bool subtitles_decided_ = false; // by the user, or found in the language of last time
     int subtitle_delay_ms_ = 0;

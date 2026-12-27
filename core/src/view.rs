@@ -121,6 +121,8 @@ struct StreamView<'a> {
     last: bool,
     /// The same in every episode of one release.
     group: &'a str,
+    /// Bytes, when the add-on says it.
+    size: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -476,6 +478,7 @@ fn stream<'a>(addon: &'a str, stream: &'a Stream) -> StreamView<'a> {
             .collect(),
         last: false,
         group: stream.behavior_hints.binge_group.as_deref().unwrap_or(""),
+        size: stream.behavior_hints.video_size,
     }
 }
 

@@ -42,6 +42,7 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
     subtitle_delay_ms_ = 0;
     addon_subtitles_.reset();
     menu_ = {};
+    sounds_ = {};
     player_.set_subtitles({});
     player_.set_subtitle_delay(0);
     app::logf("play: '%s' from %s, %lu subtitle files, from %lu ms on", title.c_str(),
@@ -74,6 +75,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         return usual;
     };
     const uint64_t opened_at = platform::now_us();
+    player_.set_sound_delay(settings_.sound_delay);
     player_.open(source);
 
     player::Rect rect{};
@@ -93,7 +95,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             sceSystemServicePowerTick();
         }
         pad_.poll();
-        if (menu_.is_open()) press_menu(pad_.pressed());
+        if (menu_open()) press_menu(pad_.pressed());
         else press(pad_.pressed());
         if (started) collect_subtitles(stream, listener);
         manage_download();
@@ -113,7 +115,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         if (fresh) {
             if (!started) {
                 started = true;
-                logged_at = now;
+                logged_at = now - kLogEvery + 15 * kSecond;  // soon for the first time
                 bar_until_us_ = now + kBarTime;
                 const auto& i = player_.info();
                 app::logf("play: first picture after %lu ms, %s, %ux%u%s, %lu sound, %lu subtitle tracks",
@@ -129,7 +131,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
                 jumped = false;
             }
             picture_at = now;
-            const player::Rect to = player::fit(image.width, image.height, canvas.width(), canvas.height());
+            const player::Rect to = player::fit(static_cast<int>(image.width * player_.info().pixel_shape + 0.5), image.height, canvas.width(), canvas.height());
             // The bar and subtitles may have covered the black parts.
             canvas.rect(0, 0, canvas.width(), to.y, 0);
             canvas.rect(0, to.y + to.h, canvas.width(), canvas.height() - to.y - to.h, 0);
@@ -160,7 +162,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             }
         }
         const bool waiting = started && !player_.paused() && now > picture_at + kSlow;
-        const bool bar = started && !menu_.is_open() && (player_.paused() || waiting || target_ms_ >= 0 || now < bar_until_us_);
+        const bool bar = started && !menu_open() && (player_.paused() || waiting || target_ms_ >= 0 || now < bar_until_us_);
         if (fresh) {
             // In black bars below the picture if there are any, but above ours.
             const int bottom = std::min(canvas.height() - 48, bar ? canvas.height() - kPlayerBar - 8 : canvas.height());
@@ -203,7 +205,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             for (const auto& [name, value] : facts_lines(facts(io))) line += "; " + name + ": " + value;
             app::logf("play: at %lu s%s", player_.position_ms() / 1000, line.c_str());
         }
-        const bool menu_changes = started && (menu_.is_open() ? fresh || menu_dirty_ || !menu_drawn_ : menu_drawn_);
+        const bool menu_changes = started && (menu_open() ? fresh || menu_dirty_ || !menu_drawn_ : menu_drawn_);
         if (menu_changes) draw_menu(canvas, fresh);
         if (fresh || draw_bar || menu_changes || facts_changes) display_.present();
         else sceKernelUsleep(1000);
@@ -254,8 +256,8 @@ void PlayerScreen::press(uint32_t pressed) {
     if (pressed & ORBIS_PAD_BUTTON_RIGHT) jump(10000);
     if (pressed & ORBIS_PAD_BUTTON_L1) jump(-60000);
     if (pressed & ORBIS_PAD_BUTTON_R1) jump(60000);
-    if (pressed & ORBIS_PAD_BUTTON_SQUARE) next_sound();
-    if (pressed & ORBIS_PAD_BUTTON_TRIANGLE) menu_.open(subtitles_);
+    if (pressed & ORBIS_PAD_BUTTON_SQUARE) open_sounds();
+    if (pressed & ORBIS_PAD_BUTTON_TRIANGLE && !sounds_.is_open()) menu_.open(subtitles_);
     if (pressed & ORBIS_PAD_BUTTON_OPTIONS) facts_open_ = !facts_open_;
 }
 
@@ -268,15 +270,14 @@ void PlayerScreen::jump(int64_t ms) {
     target_set_us_ = platform::now_us();
 }
 
-void PlayerScreen::next_sound() {
-    const auto& tracks = player_.info().audio;
-    const int count = static_cast<int>(tracks.size());
-    for (int step = 1; step < count; ++step) {
-        const int n = (std::max(0, player_.audio_track()) + step) % count;
-        if (!tracks[static_cast<size_t>(n)].supported) continue;
-        player_.select_tracks(n, player_.subtitle_track());
-        return;
+void PlayerScreen::open_sounds() {
+    std::vector<SoundMenu::Track> tracks;
+    for (const auto& t : player_.info().audio) {
+        std::string name = language_name(t.language) + (t.title.empty() ? "" : ", " + t.title) + ", " + t.codec;
+        if (t.channels > 0) name += t.channels > 5 ? ", surround" : t.channels == 1 ? ", mono" : ", stereo";
+        tracks.push_back({std::move(name), t.supported});
     }
+    sounds_.open(std::move(tracks), player_.audio_track());
 }
 
 void PlayerScreen::press_menu(uint32_t pressed) {
@@ -289,6 +290,13 @@ void PlayerScreen::press_menu(uint32_t pressed) {
     for (const auto& b : kButtons) {
         if (!(pressed & b.bit)) continue;
         menu_dirty_ = true;
+        if (sounds_.is_open()) {
+            const auto wish = sounds_.press(b.button, settings_.sound_delay);
+            if (wish == SoundMenu::Result::Chosen) player_.select_tracks(sounds_.chosen(), player_.subtitle_track());
+            if (wish == SoundMenu::Result::Delay) player_.set_sound_delay(settings_.sound_delay);
+            if (!sounds_.is_open() && !kept_.save()) app::logf("settings: cannot be written");
+            continue;
+        }
         const auto result = menu_.press(b.button, settings_, subtitle_delay_ms_);
         if (result == SubtitleMenu::Result::Delay) player_.set_subtitle_delay(subtitle_delay_ms_);
         if (result == SubtitleMenu::Result::Chosen) {
@@ -351,13 +359,14 @@ void PlayerScreen::draw_menu(ui::Canvas& canvas, bool fresh) {
     constexpr size_t kRow = size_t{kW} * sizeof(uint32_t);
     under_menu_.resize(size_t{kW} * kH);
     const auto under = [this](int y) { return under_menu_.data() + static_cast<size_t>(y) * kW; };
-    if (!menu_.is_open()) {
+    if (!menu_open()) {
         for (int y = 0; y < kH && !fresh; ++y) std::memcpy(canvas.row(kY + y) + kX, under(y), kRow);
         menu_drawn_ = false;
         return;
     }
     for (int y = 0; y < kH && (fresh || !menu_drawn_); ++y) std::memcpy(under(y), canvas.row(kY + y) + kX, kRow);
-    menu_.draw(canvas, font_, settings_, subtitle_delay_ms_);
+    if (sounds_.is_open()) sounds_.draw(canvas, font_, settings_.sound_delay);
+    else menu_.draw(canvas, font_, settings_, subtitle_delay_ms_);
     menu_drawn_ = true;
     menu_dirty_ = false;
 }
@@ -393,7 +402,8 @@ PlayerFacts PlayerScreen::facts(const network::NetworkIo& io) const {
                 : i.subtitles[static_cast<size_t>(track)].codec + " in the film, " + subtitles_.language;
     f.ahead_video_ms = s.ahead_video_ms, f.ahead_sound_ms = s.ahead_sound_ms, f.ahead_bytes = s.ahead_bytes;
     f.shown = s.video_frames, f.dropped = s.dropped_frames, f.stalls = s.stalls, f.recoveries = s.recoveries;
-    f.draw_ms = draw_ms_;
+    f.draw_ms = draw_ms_, f.copy_ms = display_.copy_ms(), f.decode_ms = s.decode_ms;
+    f.sound_delay_ms = settings_.sound_delay;
     if (i.hdr) f.colors = tone_mapped_ ? "HDR colours" : "HDR colours left out";
     int64_t late = 0;
     f.paused = player_.paused();

@@ -20,15 +20,20 @@ public:
     // Drawing happens in normal cached memory: the scan-out buffers are
     // write-combined and very slow to read back for blending.
     Canvas canvas() { return Canvas(back_.data(), kWidth, kHeight, kWidth); }
-    // Copies the canvas to the hidden buffer and waits until it is on screen.
+    // Copies the canvas to the hidden buffer, which is on screen with the next refresh. Waits
+    // only for the one before: the time until the refresh is for the next picture.
     void present();
+    double copy_ms() const { return copy_ms_; }  // of late
 
 private:
+    void wait_for_flip();
+
     std::vector<uint32_t> back_;
     void* buffers_[2] = {};
     int handle_ = -1;
     int index_ = 0;
     int64_t frame_ = 0;
+    double copy_ms_ = 0;
     OrbisKernelEqueue queue_ = {};
     const char* step_ = "";
 };

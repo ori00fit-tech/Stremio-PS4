@@ -873,7 +873,7 @@ mod tests {
         if url.contains("cdn.jsdelivr.net") && url.ends_with("/stream/movie/tt2285752.json") {
             return (200, r#"{"streams":[{"infoHash":"0123456789012345678901234567890123456789","name":"T"},
                 {"url":"http://plain/a.mp4"},{"url":"https://films/a.mp4","name":"720p","behaviorHints":{"bingeGroup":"g"},"subtitles":[{"id":"1","lang":"ara","url":"https://films/a.srt"}]},
-                {"url":"https://films/b.mp4","behaviorHints":{"notWebReady":true,"proxyHeaders":{"request":{"Referer":"x"}}}}]}"#);
+                {"url":"https://films/b.mp4","behaviorHints":{"notWebReady":true,"videoSize":734003200,"proxyHeaders":{"request":{"Referer":"x"}}}}]}"#);
         }
         if url.ends_with("/subtitles/movie/tt2285752.json") {
             return (200, r#"{"subtitles":[{"id":"7","lang":"ara","url":"https://subs/7","m":"i"},{"id":"8","lang":"eng","url":"https://subs/8","label":"Eight"}]}"#);
@@ -1154,6 +1154,8 @@ mod tests {
         assert_eq!(streams[0]["url"], "https://films/a.mp4"); // the only playable one comes first
         assert_eq!(streams[0]["subtitles"][0]["language"], "ara");
         assert_eq!((&streams[0]["group"], &streams[1]["group"]), (&"g".into(), &"".into()));
+        let sizes: Vec<_> = streams.iter().filter_map(|s| s["size"].as_u64()).collect();
+        assert_eq!(sizes, [734003200]);
         assert!(streams[1..].iter().all(|s| s["url"] == "" && s["reason"] != ""));
         assert_eq!(details["streams_failed"], serde_json::json!(["WatchHub"])); // others said 404
         assert!(console.stored.contains_key("schema_version"));

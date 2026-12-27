@@ -2,11 +2,15 @@
 
 #include <algorithm>
 
+#include "app/sound_menu.h"
 #include "nlohmann/json.hpp"
 #include "platform/files.h"
 
 namespace app {
 using Json = nlohmann::json;
+namespace {
+constexpr const char* kOrders[] = {"best", "smallest", "add-ons"};  // as in StreamOrder
+}
 
 int next_subtitle_size(int now, int step) {
     constexpr int kStep = 15;
@@ -25,12 +29,18 @@ Settings load_settings(const std::string& path) {
     if (const auto at = json.find("subtitle_size"); at != json.end() && at->is_number_integer())
         s.subtitle_size = static_cast<int>(std::clamp<int64_t>(at->get<int64_t>(), kSmallestSubtitles, kLargestSubtitles));
     if (const auto at = json.find("next_episode"); at != json.end() && at->is_boolean()) s.next_episode = at->get<bool>();
+    if (const auto at = json.find("sound_delay"); at != json.end() && at->is_number_integer())
+        s.sound_delay = static_cast<int>(std::clamp<int64_t>(at->get<int64_t>(), -SoundMenu::kMostDelay, SoundMenu::kMostDelay));
+    if (const auto at = json.find("streams"); at != json.end() && at->is_string())
+        for (int i = 0; i < 3; ++i)
+            if (at->get<std::string>() == kOrders[i]) s.streams = static_cast<stremio::StreamOrder>(i);
     return s;
 }
 
 bool save_settings(const std::string& path, const Settings& s) {
     if (path.empty()) return false;
-    const Json json = {{"subtitles", s.subtitles}, {"subtitle_size", s.subtitle_size}, {"sound", s.sound}, {"next_episode", s.next_episode}};
+    const Json json = {{"subtitles", s.subtitles}, {"subtitle_size", s.subtitle_size}, {"sound", s.sound}, {"next_episode", s.next_episode},
+                       {"sound_delay", s.sound_delay}, {"streams", kOrders[static_cast<int>(s.streams)]}};
     return platform::replace_file(path, json.dump(-1, ' ', false, Json::error_handler_t::replace));
 }
 

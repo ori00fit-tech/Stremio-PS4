@@ -55,11 +55,19 @@ int Display::init() {
 }
 
 void Display::present() {
+    wait_for_flip();
+    const uint64_t from = sceKernelGetProcessTime();
     std::memcpy(buffers_[index_], back_.data(), kFrameBytes);
+    const double ms = static_cast<double>(sceKernelGetProcessTime() - from) / 1000;
+    copy_ms_ += (ms - copy_ms_) * (copy_ms_ > 0 ? 0.05 : 1);
+    if (sceVideoOutSubmitFlip(handle_, index_, ORBIS_VIDEO_OUT_FLIP_VSYNC, frame_ + 1) < 0) return;
     ++frame_;
-    if (sceVideoOutSubmitFlip(handle_, index_, ORBIS_VIDEO_OUT_FLIP_VSYNC, frame_) < 0) return;
     index_ ^= 1;
-    for (;;) {
+}
+
+// Until then the hidden buffer is still the one on screen.
+void Display::wait_for_flip() {
+    while (frame_ > 0) {
         OrbisVideoOutFlipStatus status = {};
         if (sceVideoOutGetFlipStatus(handle_, &status) < 0 || status.flipArg >= frame_) return;
         OrbisKernelEvent event;
