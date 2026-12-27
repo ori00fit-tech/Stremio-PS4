@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include "platform/threads.h"
@@ -29,6 +30,9 @@ public:
     // `places`: how many pieces fit into memory, at least 4.
     PieceBuffer(uint64_t size, uint32_t piece_size, uint32_t places);
 
+    // Nothing from this position on is fetched in advance. Before anything else.
+    void end_at(uint64_t position) { end_ = (position + piece_size_ - 1) / piece_size_; }
+
     // Readers, on any thread.
     uint64_t size() const override { return size_; }
     int32_t read(uint64_t position, uint8_t* out, uint32_t size) override { return read_soon(position, out, size, 0); }
@@ -40,6 +44,7 @@ public:
     bool take(Job& job, uint32_t wait_ms);
     // Whether to go on. Not after a jump, while somebody waits for a piece that nobody fetches.
     bool wanted(const Job& job) const;
+    bool urgent(const Job& job) const;  // somebody waits for it now
     // `good`: complete and what it should be. Otherwise it is fetched again.
     void finish(const Job& job, bool good);
     bool cancelled() const;
@@ -72,6 +77,8 @@ private:
 
     const uint64_t size_, pieces_;
     const uint32_t piece_size_;
+    uint64_t end_;  // piece
+    std::unordered_map<uint64_t, int> index_;  // of the places that are not empty
     mutable platform::Mutex mutex_{"pieces"};
     platform::Condition arrived_{"piece arrived"}, needed_{"piece needed"};
     bool cancelled_ = false;

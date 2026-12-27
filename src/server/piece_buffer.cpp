@@ -13,6 +13,7 @@ PieceBuffer::PieceBuffer(uint64_t size, uint32_t piece_size, uint32_t places)
     : size_(size),
       pieces_((size + piece_size - 1) / piece_size),
       piece_size_(piece_size),
+      end_(pieces_),
       places_(std::max(places, 4u)),
       data_(places_.size() * piece_size) {
     stats_.places = static_cast<uint32_t>(places_.size());
@@ -23,9 +24,8 @@ uint32_t PieceBuffer::length(uint64_t piece) const {
 }
 
 int PieceBuffer::find(uint64_t piece) const {
-    for (size_t i = 0; i < places_.size(); ++i)
-        if (places_[i].state != State::Empty && places_[i].piece == piece) return static_cast<int>(i);
-    return -1;
+    const auto at = index_.find(piece);
+    return at == index_.end() ? -1 : at->second;
 }
 
 const PieceBuffer::Head& PieceBuffer::main_head() const {
@@ -105,7 +105,7 @@ bool PieceBuffer::choose(uint64_t& piece, int& place) const {
         if (h.used) order.push_back(&h);
     std::sort(order.begin(), order.end(), [](const Head* a, const Head* b) { return a->used > b->used; });
     for (const Head* h : order)
-        for (uint64_t p = h->next / piece_size_; p < pieces_ && in_reach(p) && p <= h->next / piece_size_ + h->ahead; ++p)
+        for (uint64_t p = h->next / piece_size_; p < end_ && in_reach(p) && p <= h->next / piece_size_ + h->ahead; ++p)
             if (find(p) < 0) {
                 piece = p;
                 return true;
@@ -169,7 +169,10 @@ bool PieceBuffer::take(Job& job, uint32_t wait_ms) {
         uint64_t piece = 0;
         int place = -1;
         if (choose(piece, place)) {
-            places_[static_cast<size_t>(place)] = {State::Loading, piece, ++tick_};
+            Place& p = places_[static_cast<size_t>(place)];
+            if (p.state != State::Empty) index_.erase(p.piece);
+            p = {State::Loading, piece, ++tick_};
+            index_[piece] = place;
             job = {piece, &data_[static_cast<size_t>(place) * piece_size_], length(piece)};
             return true;
         }
@@ -186,11 +189,17 @@ bool PieceBuffer::wanted(const Job& job) const {
     return std::all_of(awaited_.begin(), awaited_.end(), [&](uint64_t p) { return find(p) >= 0; });
 }
 
+bool PieceBuffer::urgent(const Job& job) const {
+    const platform::Lock lock(mutex_);
+    return awaited(job.piece);
+}
+
 void PieceBuffer::finish(const Job& job, bool good) {
     const platform::Lock lock(mutex_);
     const int i = find(job.piece);
     if (i < 0) return;
     places_[static_cast<size_t>(i)].state = good ? State::Ready : State::Empty;
+    if (!good) index_.erase(job.piece);
     if (good) ++stats_.fetched;
     else if (awaited(job.piece) || in_reach(job.piece)) ++stats_.spoiled;
     else ++stats_.unwanted;

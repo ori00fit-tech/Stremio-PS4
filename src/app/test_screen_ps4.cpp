@@ -27,6 +27,7 @@
 #include "network/network_io_ps4.h"
 #include "network/remote_file_ps4.h"
 #include "network/timing_ps4.h"
+#include "network/tracker_web_ps4.h"
 #include "player/converter_ps4.h"
 #include "player/engine_ps4.h"
 #include "player/local_io_ps4.h"
@@ -39,6 +40,8 @@
 #include "server/piece_buffer.h"
 #include "server/pretend_swarm.h"
 #include "stremio/addons/manifest.h"
+#include "torrent/pretend_seeder.h"
+#include "torrent/torrent.h"
 #include "ui/display_ps4.h"
 
 namespace {
@@ -109,7 +112,7 @@ public:
     void run(const std::string& crash_report);
 
 private:
-    enum Card { kServer, kPieces, kDeep, kTracks, kKeyboard, kFull, kHls, kSeek, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
+    enum Card { kServer, kPieces, kTorrent, kSintel, kDeep, kTracks, kKeyboard, kFull, kHls, kSeek, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
     struct Seek { uint64_t at_ms, to_ms; };
     struct Choice { uint64_t at_ms; int audio, subtitles; };
     struct Playback {
@@ -123,6 +126,10 @@ private:
         uint64_t then_ms = 0;            // the film is here,
         std::function<void()> then;      // this is called
         uint64_t stop_ms = 0;            // in: stop here after the last jump
+        // in: the line gives little more than the film needs. The first picture after a jump
+        // is shown at once and may then wait for the next piece: that is told apart from gaps.
+        bool slow_line = false;
+        uint64_t settle_us = 0;          // the longest such wait
         uint32_t first_picture_ms = 0;
         double convert_ms = 0, present_ms = 0;
         size_t seeks_done = 0;
@@ -156,6 +163,9 @@ private:
     void run_seek();
     void run_server();
     void run_pieces();
+    bool open_torrent(Card card, torrent::Torrent& engine, std::string& problem);
+    void run_torrent();
+    void run_sintel();
     std::string check_server(server::LocalServer& local, const std::string& film, player::ByteSource& file, std::string& numbers);
     static std::string seek_problem(const player::Run& run, const Playback& playback);
     void run_deep();
@@ -178,6 +188,8 @@ private:
     std::vector<app::TestCard> cards_{
         {"Server inside the console", Status::Idle, {"No computer: requests, many connections, then a film from 127.0.0.1 with jumps, 20 s"}},
         {"Server with little memory and a bad network", Status::Idle, {"The bad network is only played: slow, broken pieces, 4 s without any. The film must wait and go on"}},
+        {"Torrent, without the internet", Status::Idle, {"Our engine and five who share the clip, all in here: one is slow, one lies, one leaves"}},
+        {"Torrent from the internet: Sintel", Status::Idle, {"A free film (Creative Commons, Blender). Needs about 30 MB; one minute, with a jump"}},
         {"HEVC 10-bit 1080p with sound, from the PKG", Status::Idle, {"No network: one beep and one flash every second"}},
         {"Sound tracks and subtitles, from the PKG", Status::Idle, {"Changes both by itself: high beeps first, low beeps after 9 s"}},
         {"Keyboard of the console", Status::Idle, {"Type something and confirm"}},
@@ -325,6 +337,7 @@ void Tests::play(const player::Source& source, player::Run& run, Playback& resul
     const player::Rect area{0, 0, canvas.width(), canvas.height() - app::kPlayerBarHeight};
 
     uint64_t awake_at = 0;
+    int since_jump = 0;  // pictures since the start or the last jump
     while (player.state() == State::Opening || player.state() == State::Playing) {
         // Without button presses the console would dim the screen and go to sleep.
         if (const uint64_t now = sceKernelGetProcessTime(); now - awake_at > 1000 * 1000) {
@@ -395,6 +408,7 @@ void Tests::play(const player::Source& source, player::Run& run, Playback& resul
                 if (std::llabs(landing) > std::llabs(result.worst_landing_ms)) result.worst_landing_ms = landing;
                 ++result.seeks_done;
                 jumped_at = 0;
+                since_jump = 0;
             }
             const uint64_t start = sceKernelGetProcessTime();
             if (drawn == 0) {
@@ -433,7 +447,9 @@ void Tests::play(const player::Source& source, player::Run& run, Playback& resul
         const uint64_t now = sceKernelGetProcessTime();
         present_us += now - start;
         if (!new_frame) continue;
-        if (shown_at && now - shown_at > run.longest_gap_us) run.longest_gap_us = now - shown_at;
+        uint64_t& longest = result.slow_line && since_jump < 3 ? result.settle_us : run.longest_gap_us;
+        if (shown_at) longest = std::max(longest, now - shown_at);
+        ++since_jump;
         shown_at = now;
         int64_t offset = 0;
         if (player.sync_offset(offset)) run.sync.add(offset);
@@ -758,6 +774,153 @@ void Tests::run_pieces() {
     finish(kPieces, run.interrupted ? Status::Incomplete : problem.empty() ? Status::Pass : Status::Fail);
 }
 
+// Shows how it goes until the engine knows the film. False: `problem` says why, or it is ""
+// when the user has stopped it.
+bool Tests::open_torrent(Card card, torrent::Torrent& engine, std::string& problem) {
+    problem.clear();
+    const uint64_t from = sceKernelGetProcessTime();
+    while (engine.state() == torrent::State::Searching) {
+        const auto s = engine.stats();
+        cards_[card].lines = {"Looking for those who share it, Circle stops",
+                              format("%lu s: %d of %d trackers answered, %d addresses, %d connected", (sceKernelGetProcessTime() - from) / 1000000, s.answered,
+                                     s.trackers, s.known, s.connected)};
+        draw();
+        pad_.poll();
+        if (pad_.pressed() & ORBIS_PAD_BUTTON_CIRCLE) return false;
+        sceSystemServicePowerTick();
+    }
+    const auto s = engine.stats();
+    app::logf("torrent: %s after %lu ms: %d of %d trackers answered, %d addresses, %d connected",
+              engine.state() == torrent::State::Ready ? "ready" : "failed", (sceKernelGetProcessTime() - from) / 1000, s.answered, s.trackers, s.known, s.connected);
+    if (engine.state() == torrent::State::Ready) return true;
+    problem = engine.error();
+    return false;
+}
+
+namespace {
+std::string describe(const torrent::Stats& s) {
+    return format("%d of %d peers give, %.1f MB, %.1f wasted, %u broken pieces, %u of %u places, longest wait %u ms, loop %u ms", s.giving, s.connected,
+                  static_cast<double>(s.received) / 1e6, static_cast<double>(s.wasted) / 1e6, s.spoiled, s.pieces.held, s.pieces.places,
+                  s.pieces.longest_wait_ms, s.longest_loop_ms);
+}
+}  // namespace
+
+void Tests::run_torrent() {
+    constexpr uint32_t kPiece = 256 * 1024;
+    auto& lines = cards_[kTorrent].lines;
+    const auto fail = [&](const std::string& part, const std::string& problem) {
+        lines = {part + ": " + problem};
+        finish(kTorrent, Status::Fail);
+    };
+    const std::shared_ptr<player::ByteSource> file = player::LocalIo().open("/app0/assets/m0/tracks.mkv");
+    if (!file) return fail("Clip", "not in the PKG");
+    lines = {"Computing the checksums..."};
+    draw();
+    const uint64_t hashing = sceKernelGetProcessTime();
+    const std::string info = torrent::describe_file(*file, "tracks.mkv", kPiece);
+    const double hash_speed = static_cast<double>(file->size()) / static_cast<double>(std::max<uint64_t>(sceKernelGetProcessTime() - hashing, 1));
+    app::logf("torrent: reading and SHA-1 %.0f MB/s", hash_speed);
+
+    // The clip needs 0.33 MB a second.
+    using Manners = torrent::PretendSeeder::Manners;
+    std::vector<std::unique_ptr<torrent::PretendSeeder>> sharing;
+    std::vector<uint16_t> ports{1};  // nobody is there
+    for (const Manners& m : {Manners{400000, 0, 0}, Manners{400000, 0, 0}, Manners{40000, 0, 0}, Manners{400000, 6, 0}, Manners{400000, 0, 40}}) {
+        sharing.push_back(std::make_unique<torrent::PretendSeeder>(file, info, kPiece, m));
+        if (!sharing.back()->start()) return fail("Start", "those who share do not start");
+        ports.push_back(sharing.back()->port());
+    }
+    torrent::PretendTracker tracker(ports);
+    if (!tracker.start()) return fail("Start", "the tracker does not start");
+    torrent::Options options;
+    options.memory = 10 * kPiece;
+    options.allow_local = true;
+    options.give_up_ms = 20000;
+    torrent::Torrent engine(options);
+    torrent::Source source;
+    source.hash = torrent::sha1(info.data(), info.size());
+    source.trackers = {tracker.address()};
+    std::string problem;
+    if (!engine.start(source)) return fail("Engine", engine.error());
+    if (!open_torrent(kTorrent, engine, problem)) return fail("Engine", problem.empty() ? "stopped" : problem);
+
+    player::Run run = clip_run();
+    Playback playback;
+    playback.seeks = {{3000, 12500}, {15500, 5000}, {8000, 17000}};
+    playback.stop_ms = 19000;
+    playback.slow_line = true;
+    torrent::TorrentIo io(engine);
+    player::Source film;
+    film.path = "film";
+    film.io = &io;
+    film.open_timeout_ms = 30000;
+    play(film, run, playback);
+    const auto s = engine.stats();
+    app::logf("torrent: %s", describe(s).c_str());
+    const uint64_t stopping = sceKernelGetProcessTime();
+    engine.stop();
+    const uint64_t stop_ms = (sceKernelGetProcessTime() - stopping) / 1000;
+    app::logf("torrent: stopped after %lu ms, %u stalls, least free memory %lu MB", stop_ms, playback.stats.stalls, playback.least_memory >> 20);
+    problem = seek_problem(run, playback);
+    if (problem.empty() && playback.slowest_seek_ms + playback.settle_us / 1000 > 6000) problem = "the jumps took too long";
+    lines = {run.interrupted    ? "Stopped or used by hand: let it run to the end to finish the test"
+             : !problem.empty() ? "Film: " + problem
+                                : "The engine works. Confirm by eye and ear: beep with flash after every jump",
+             format("%.1f MB received, %.1f wasted, %u broken pieces found, slowest jump %u + %lu ms, gap %lu ms, sync worst %+.0f ms",
+                    static_cast<double>(s.received) / 1e6, static_cast<double>(s.wasted) / 1e6, s.spoiled, playback.slowest_seek_ms,
+                    playback.settle_us / 1000, run.longest_gap_us / 1000, run.sync.worst_ms()),
+             format("SHA-1 %.0f MB/s, loop at most %u ms, stopped in %lu ms, %lu MB free", hash_speed, s.longest_loop_ms, stop_ms, playback.least_memory >> 20)};
+    finish(kTorrent, run.interrupted ? Status::Incomplete : problem.empty() ? Status::Pass : Status::Fail);
+}
+
+// Real people on the internet. The film may be shared by everybody.
+void Tests::run_sintel() {
+    auto& lines = cards_[kSintel].lines;
+    http_.init();
+    torrent::Options options;
+    options.memory = 12 * 1024 * 1024;  // 80 s of this film
+    options.fetchers = [this] { return std::make_unique<network::TrackerWeb>(http_); };
+    torrent::Torrent engine(options);
+    torrent::Source source;
+    torrent::parse_hash("08ada5a7a6183aae1e09d831df6748d566095a10", source.hash);
+    source.trackers = {"udp://tracker.opentrackr.org:1337/announce", "udp://explodie.org:6969/announce", "udp://open.stealth.si:80/announce",
+                       "udp://tracker.torrent.eu.org:451/announce", "udp://exodus.desync.com:6969/announce", "udp://open.demonii.com:1337/announce",
+                       "udp://tracker.empire-js.us:1337", "http://tracker.opentrackr.org:1337/announce"};
+    std::string problem;
+    if (!engine.start(source) || !open_torrent(kSintel, engine, problem)) {
+        lines = {problem.empty() ? "Stopped" : problem, "The other torrent test needs no internet: it tells whether the engine works"};
+        finish(kSintel, problem.empty() ? Status::Incomplete : Status::Fail);
+        return;
+    }
+    app::logf("torrent: %s, %lu bytes", engine.file_name().c_str(), engine.film()->size());
+    player::Run run;
+    Playback playback;
+    playback.seeks = {{30000, 300000}};
+    playback.stop_ms = 330000;
+    torrent::TorrentIo io(engine);
+    player::Source film;
+    film.path = "film";
+    film.io = &io;
+    film.open_timeout_ms = 120000;
+    play(film, run, playback);
+    const auto s = engine.stats();
+    app::logf("torrent: %s", describe(s).c_str());
+    engine.stop();
+    problem = run.error;
+    if (problem.empty() && playback.seeks_done < playback.seeks.size()) problem = "the jump was not made";
+    if (problem.empty() && std::llabs(playback.worst_landing_ms) > 100) problem = "the jump landed in the wrong place";
+    if (problem.empty() && (run.sync.samples() < 500 || std::fabs(run.sync.worst_ms()) > 100)) problem = "sound and picture are apart";
+    if (problem.empty() && run.audio_errors > 0) problem = "sound errors";
+    lines = {run.interrupted    ? "Stopped or used by hand: let it run to the end to finish the test"
+             : !problem.empty() ? "Film: " + problem
+                                : "A real torrent plays. Confirm by eye and ear: smooth, and voices fit the lips",
+             format("first picture %u ms, jump %u ms, %u stalls, longest stand %lu ms, sync worst %+.0f ms", playback.first_picture_ms,
+                    playback.slowest_seek_ms, playback.stats.stalls, run.longest_gap_us / 1000, run.sync.worst_ms()),
+             format("%d of %d trackers, %d addresses, %d connected, %d give, %.1f MB, %.1f wasted, %lu MB free", s.answered, s.trackers, s.known, s.connected,
+                    s.giving, static_cast<double>(s.received) / 1e6, static_cast<double>(s.wasted) / 1e6, playback.least_memory >> 20)};
+    finish(kSintel, run.interrupted ? Status::Incomplete : problem.empty() ? Status::Pass : Status::Fail);
+}
+
 void Tests::run_seek() {
     cards_[kSeek].lines = {"Opening, Circle stops"};
     draw();
@@ -923,6 +1086,8 @@ void Tests::run_selected() {
         case kTiming: run_timing(); break;
         case kServer: run_server(); break;
         case kPieces: run_pieces(); break;
+        case kTorrent: run_torrent(); break;
+        case kSintel: run_sintel(); break;
         case kHttps: run_http(card, kCinemetaUrl); break;
         case kApi: run_http(card, kApiUrl); break;
         case kTls: run_tls(); break;

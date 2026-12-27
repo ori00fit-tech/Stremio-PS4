@@ -32,6 +32,9 @@
 #include "server/piece_buffer.h"
 #include "server/pretend_swarm.h"
 #include "server/socket.h"
+#include "torrent/metadata.h"
+#include "torrent/pretend_seeder.h"
+#include "torrent/torrent.h"
 #include "player/decoder_config.h"
 #include "player/frame_order.h"
 #include "player/hevc_sps.h"
@@ -654,6 +657,133 @@ void test_piece_buffer() {
         reader.join();
         swarm.stop();
         CHECK(got == -1 && platform::now_us() - from < 1000 * 1000);
+    }
+}
+
+void test_torrent_parts() {
+    using namespace torrent;
+    const auto hex = [](const std::string& text) {
+        std::string out;
+        char two[3];
+        for (const uint8_t b : sha1(text.data(), text.size())) std::snprintf(two, sizeof two, "%02x", b), out += two;
+        return out;
+    };
+    CHECK(hex("") == "da39a3ee5e6b4b0d3255bfef95601890afd80709" && hex("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d");
+    CHECK(hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "84983e441c3bd26ebaae4aa1f95129e5e54670f1");
+    CHECK(hex(std::string(1000000, 'a')) == "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
+    Hash h;
+    CHECK(parse_hash("DA39a3ee5e6b4b0d3255bfef95601890afd80709", h) && h[0] == 0xDA && h[19] == 0x09);
+    CHECK(!parse_hash("da39", h) && !parse_hash(std::string(40, 'g'), h));
+
+    Value v;
+    CHECK(torrent::parse("d1:ai-5e1:bl2:xyi7eee rest", v) == 21 && v["a"].number == -5 && v["b"].list.size() == 2 && v["b"].list[0].text == "xy");
+    CHECK(v["none"].number_or(3) == 3 && v["a"]["deeper"].number_or(4) == 4);
+    for (const char* bad : {"", "i", "ie", "i1", "i1x", "5:abc", "-1:a", "l", "li1e", "d1:a", "di1ei2ee", "x", "99999999999999999999:a"}) CHECK(torrent::parse(bad, v) == 0);
+    CHECK(torrent::parse(std::string(100000, 'l'), v) == 0);  // neither the stack
+    CHECK(torrent::parse("l" + std::string(1000000, 'l'), v) == 0);
+    std::string many = "l";
+    for (int i = 0; i < 300000; ++i) many += "le";
+    CHECK(torrent::parse(many + "e", v) == 0);  // nor the memory runs out
+
+    Info info;
+    std::string error;
+    const std::string two = "12:piece lengthi16384e6:pieces40:" + std::string(40, 'h') + "e";
+    CHECK(parse_info("d5:filesld6:lengthi100e4:pathl1:a5:b.txteed6:lengthi20000e4:pathl5:c.MKVeee4:name1:n" + two, info, error));
+    CHECK(info.size == 20100 && info.files[0].path == "a/b.txt" && info.files[1].offset == 100 && info.hashes.size() == 2);
+    CHECK(choose_file(info, -1) == 1 && choose_file(info, 0) == 0 && choose_file(info, 9) == 1);
+    CHECK(!parse_info("d6:lengthi99999e4:name1:n" + two, info, error));      // too few checksums
+    CHECK(!parse_info("d6:lengthi-1e4:name1:n" + two, info, error) && !parse_info("d6:lengthi0e4:name1:n" + two, info, error));
+    CHECK(!parse_info("d4:name1:n12:piece lengthi16384ee", info, error) && error.find("v2") != std::string::npos);
+    CHECK(parse_info("d6:lengthi20000e4:name5:a.txt" + two, info, error) && choose_file(info, -1) == -1);
+
+    std::vector<Address> peers;
+    uint32_t interval = 0;
+    CHECK(parse_answer(std::string("d8:intervali900e5:peers12:\x01\x02\x03\x04\x1a\xe1\x05\x06\x07\x08\x00\x50" "e", 39), peers, interval));
+    CHECK(interval == 900 && peers.size() == 2 && peers[0].host == 0x01020304 && peers[0].port == 6881 && peers[1].port == 80);
+    peers.clear();
+    CHECK(parse_answer("d5:peersld2:ip7:1.2.3.44:porti99eeee", peers, interval) && peers.size() == 1 && peers[0].host == 0x01020304 && peers[0].port == 99);
+    CHECK(!parse_answer("d14:failure reason2:noe", peers, interval) && !parse_answer("<html>", peers, interval));
+}
+
+// Against people who share it from this computer: good, slow, lying and leaving ones.
+void test_torrent() {
+    using namespace torrent;
+    constexpr uint32_t kPiece = 64 * 1024;
+    const auto film = std::make_shared<Bytes>(3 * 1024 * 1024 + 777);
+    const std::string info = describe_file(*film, "film.mkv", kPiece);
+    Source source;
+    source.hash = sha1(info.data(), info.size());
+    Options options;
+    options.allow_local = true;
+    options.memory = 16 * kPiece;
+    options.give_up_ms = 1500;
+    std::vector<uint8_t> out(300 * 1000);
+    const auto right = [&](player::ByteSource& f, uint64_t at) {
+        const auto n = static_cast<uint32_t>(std::min<uint64_t>(out.size(), film->size() - at));
+        return f.read(at, out.data(), n) == static_cast<int32_t>(n) && std::memcmp(out.data(), &film->data[at], n) == 0;
+    };
+    {
+        using Manners = PretendSeeder::Manners;
+        std::vector<std::unique_ptr<PretendSeeder>> sharing;
+        std::vector<uint16_t> ports{1, 9};  // nobody is there
+        for (const Manners& m : {Manners{400000, 0, 0}, Manners{0, 0, 0}, Manners{0, 5, 0}, Manners{0, 0, 10}, Manners{20000, 0, 0}}) {
+            sharing.push_back(std::make_unique<PretendSeeder>(film, info, kPiece, m));
+            CHECK(sharing.back()->start());
+            ports.push_back(sharing.back()->port());
+        }
+        PretendTracker tracker(ports);
+        CHECK(tracker.start());
+        source.trackers = {"dht:something", "tracker:" + tracker.address(), "udp://127.0.0.1:1/announce", "nonsense"};
+        Torrent t(options);
+        CHECK(t.start(source));
+        TorrentIo io(t);
+        const auto f = io.open("");
+        CHECK(f && f->size() == film->size() && t.file_name() == "film.mkv");
+        for (uint64_t at = 0; at < film->size(); at += out.size()) CHECK(right(*f, at));
+        std::mt19937 rng(5);
+        for (int i = 0; i < 20; ++i) CHECK(right(*f, rng() % film->size()));
+        const auto s = t.stats();
+        CHECK(s.spoiled > 0 && s.trackers == 2 && s.answered == 1 && s.pieces.held <= 16 && s.received > film->size());
+        // All leave while somebody reads: stop() ends the waiting.
+        sharing.clear();
+        platform::Thread reader;
+        std::atomic<bool> done{false};
+        CHECK(reader.start("reader", 65536, [&] {
+            for (uint64_t at = 0; f->read(at % film->size(), out.data(), 1000) > 0;) at += 200000;
+            done = true;
+        }));
+        platform::sleep_us(200 * 1000);
+        const uint64_t from = platform::now_us();
+        t.stop();
+        reader.join();
+        CHECK(done && platform::now_us() - from < 2000 * 1000);
+        CHECK(f->read(0, out.data(), 1) == -1);  // still safe to hold
+    }
+    {
+        // It says why it does not work.
+        source.trackers = {};
+        Torrent t(options);
+        CHECK(t.start(source) && TorrentIo(t).open("") == nullptr && t.state() == State::Failed && t.error().find("Nobody") == 0);
+        // The same object once more, given up by the user this time.
+        CHECK(t.start(source));
+        TorrentIo io(t);
+        platform::Thread user;
+        CHECK(user.start("user", 65536, [&] { platform::sleep_us(100 * 1000); io.cancel(); }));
+        CHECK(io.open("") == nullptr && t.state() == State::Searching);
+        options.memory = 3 * kPiece;
+        PretendSeeder one(film, info, kPiece, {});
+        CHECK(one.start());
+        Torrent small(options);
+        CHECK(small.start(source));
+        small.add_peers({{server::kLoopback, one.port()}});
+        CHECK(TorrentIo(small).open("") == nullptr && small.error().find("too large") != std::string::npos);
+        // Addresses of the own network are not taken from strangers.
+        options.allow_local = false;
+        Torrent closed(options);
+        CHECK(closed.start(source));
+        closed.add_peers({{server::kLoopback, one.port()}, {0xC0A80101, 80}, {0x0A000001, 80}, {0xAC100001, 80}, {0xE0000001, 80}, {0, 80}});
+        platform::sleep_us(250 * 1000);
+        CHECK(closed.stats().known == 0);
     }
 }
 
@@ -2030,6 +2160,8 @@ int main(int argc, char** argv) {
     test_vobsub();
     test_local_server();
     test_piece_buffer();
+    test_torrent_parts();
+    test_torrent();
     test_server();
     test_streams();
     test_subtitle_pictures();

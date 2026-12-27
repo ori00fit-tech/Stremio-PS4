@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace server {
 
@@ -22,6 +23,12 @@ int64_t receive(int socket, void* out, size_t size);        // 0: the other side
 int64_t send_some(int socket, const void* data, size_t size);
 int do_not_wait(int socket);  // from now on calls return would_wait() instead
 bool would_wait(int64_t error);
+// After do_not_wait(): connect_to() has begun, or sending came too early.
+bool still_connecting(int64_t error);
+int64_t receive_from(int socket, void* out, size_t size, uint32_t& address, uint16_t& port);
+int64_t send_to(int socket, const void* data, size_t size, uint32_t address, uint16_t port);
+// The IPv4 address of a name or of numbers. Takes some seconds when nobody answers.
+bool resolve(const std::string& host, uint32_t& address);
 void shut_down(int socket);
 void close_socket(int socket);
 

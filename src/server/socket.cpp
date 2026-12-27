@@ -9,6 +9,7 @@
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -17,12 +18,35 @@
 #endif
 
 namespace server {
+namespace {
+// "1.2.3.4"
+bool parse_address(const std::string& text, uint32_t& address) {
+    address = 0;
+    int parts = 1, digits = 0;
+    uint32_t part = 0;
+    for (const char c : text) {
+        if (c == '.') {
+            if (digits == 0 || ++parts > 4) return false;
+            address = address << 8 | part;
+            part = 0;
+            digits = 0;
+        } else if (c >= '0' && c <= '9' && ++digits <= 3) {
+            part = part * 10 + static_cast<uint32_t>(c - '0');
+            if (part > 255) return false;
+        } else {
+            return false;
+        }
+    }
+    address = address << 8 | part;
+    return parts == 4 && digits > 0;
+}
+}  // namespace
 
 #ifdef PS4
 namespace {
 // Not in the SDK. The values are those of FreeBSD and of libSceNet.
 constexpr int kSocketLevel = 0xFFFF, kNoSigpipe = 0x0800, kNonBlocking = 0x1200;
-constexpr uint32_t kWouldBlock = 0x80410123;
+constexpr uint32_t kWouldBlock = 0x80410123, kInProgress = 0x80410124, kAlready = 0x80410125, kNotConnected = 0x80410139;
 
 network::Ipv4Address make_address(uint32_t address, uint16_t port) {
     network::Ipv4Address a = {};
@@ -82,6 +106,37 @@ int do_not_wait(int socket) {
     return sceNetSetsockopt(socket, kSocketLevel, kNonBlocking, &on, sizeof on);
 }
 bool would_wait(int64_t error) { return static_cast<uint32_t>(error) == kWouldBlock; }
+bool still_connecting(int64_t error) {
+    const auto e = static_cast<uint32_t>(error);
+    return e == kWouldBlock || e == kInProgress || e == kAlready || e == kNotConnected;
+}
+
+int64_t receive_from(int socket, void* out, size_t size, uint32_t& address, uint16_t& port) {
+    network::Ipv4Address a = {};
+    OrbisNetSocklen_t length = sizeof a;
+    const int64_t n = sceNetRecvfrom(socket, out, size, 0, reinterpret_cast<OrbisNetSockaddr*>(&a), &length);
+    address = sceNetHtonl(a.address);
+    port = sceNetHtons(a.port);
+    return n;
+}
+
+int64_t send_to(int socket, const void* data, size_t size, uint32_t address, uint16_t port) {
+    const auto a = make_address(address, port);
+    return sceNetSendto(socket, data, size, 0, reinterpret_cast<const OrbisNetSockaddr*>(&a), sizeof a);
+}
+
+bool resolve(const std::string& host, uint32_t& address) {
+    if (parse_address(host, address)) return true;
+    const int pool = sceNetPoolCreate("resolver", 16 * 1024, 0);
+    if (pool < 0) return false;
+    OrbisNetInAddr found = {};
+    const int resolver = sceNetResolverCreate("resolver", pool, 0);
+    const bool ok = resolver >= 0 && sceNetResolverStartNtoa(resolver, host.c_str(), &found, 1000 * 1000, 2, 0) >= 0;
+    if (resolver >= 0) sceNetResolverDestroy(resolver);
+    sceNetPoolDestroy(pool);
+    address = sceNetHtonl(found.s_addr);
+    return ok;
+}
 
 void shut_down(int socket) {
     sceNetShutdown(socket, 2);
@@ -128,6 +183,28 @@ int64_t receive(int socket, void* out, size_t size) { return result(::recv(socke
 int64_t send_some(int socket, const void* data, size_t size) { return result(::send(socket, data, size, 0)); }
 int do_not_wait(int socket) { return result(::fcntl(socket, F_SETFL, O_NONBLOCK)); }
 bool would_wait(int64_t error) { return error == -EWOULDBLOCK; }
+bool still_connecting(int64_t error) { return error == -EWOULDBLOCK || error == -EINPROGRESS || error == -EALREADY || error == -ENOTCONN; }
+int64_t receive_from(int socket, void* out, size_t size, uint32_t& address, uint16_t& port) {
+    sockaddr_in a = {};
+    socklen_t length = sizeof a;
+    const int64_t n = result(::recvfrom(socket, out, size, 0, reinterpret_cast<sockaddr*>(&a), &length));
+    address = ntohl(a.sin_addr.s_addr);
+    port = ntohs(a.sin_port);
+    return n;
+}
+int64_t send_to(int socket, const void* data, size_t size, uint32_t address, uint16_t port) {
+    const auto a = make_address(address, port);
+    return result(::sendto(socket, data, size, 0, reinterpret_cast<const sockaddr*>(&a), sizeof a));
+}
+bool resolve(const std::string& host, uint32_t& address) {
+    if (parse_address(host, address)) return true;
+    addrinfo wanted = {}, *found = nullptr;
+    wanted.ai_family = AF_INET;
+    if (::getaddrinfo(host.c_str(), nullptr, &wanted, &found) != 0 || !found) return false;
+    address = ntohl(reinterpret_cast<const sockaddr_in*>(found->ai_addr)->sin_addr.s_addr);
+    ::freeaddrinfo(found);
+    return true;
+}
 void shut_down(int socket) { ::shutdown(socket, SHUT_RDWR); }
 void close_socket(int socket) { ::close(socket); }
 #endif
