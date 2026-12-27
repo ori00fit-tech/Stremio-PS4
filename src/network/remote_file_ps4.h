@@ -26,7 +26,8 @@ public:
 
     static constexpr int kConnections = 4;
 
-    RemoteFile(ConnectionPool& pool, std::string url);
+    // `gathers`: the server first has to get the film itself.
+    RemoteFile(ConnectionPool& pool, std::string url, bool gathers = false);
     ~RemoteFile() override;
 
     // Fetches the first block. On failure last_error() explains. `worked_before`: see
@@ -53,6 +54,7 @@ private:
 
     ConnectionPool& pool_;
     std::string url_;
+    const bool gathers_;
     Fetcher fetchers_[kConnections];
     std::atomic<uint64_t> size_{0};
     std::atomic<bool> stop_{false}, busy_{false};

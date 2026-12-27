@@ -58,11 +58,24 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     draw_player_page(canvas, font_, title, "Opening...", "", false);
     display_.present();
 
-    network::NetworkIo io(http_);
+    network::NetworkIo io(http_, stream.server ? network::server_of(stream.url) : "");
+    watched_.erase(std::remove_if(watched_.begin(), watched_.end(), [](const auto& w) { return w->done.load(); }), watched_.end());
+    struct Watching {
+        PlayerScreen& self;
+        ~Watching() {
+            self.watch_->stop();
+            self.watched_.push_back(std::move(self.watch_));
+        }
+    } watching{*this};
+    watch_ = std::make_unique<ServerWatch>(http_);
+    const ServerWatch& watch = *watch_;
+    if (stream.server) watch_->start(stream.url);
+    else watch_->done = true;
+    std::string opening_text;
     player::Source source;
     source.path = stream.url;
     source.io = &io;
-    source.open_timeout_ms = 120000;  // the network code gives up earlier
+    source.open_timeout_ms = stream.server ? 300000 : 120000;  // the network code gives up earlier
     source.start_ms = start_ms;
     source.choose_sound = [wanted = settings_.sound](const std::vector<player::Track>& tracks, int usual) {
         const auto fits = [&](int n) {
@@ -85,7 +98,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     uint32_t hdr_dropped = 0;
     int hdr_pictures = 0;
     bool hdr_told = false, hdr_too_slow = false;
-    bool started = false, bar_shown = false, opening_busy = false, jumped = false;
+    bool started = false, bar_shown = false, jumped = false;
     uint64_t facts_at = 0, logged_at = 0;
     uint64_t told_at = 0, awake_at = 0, picture_at = 0, bar_drawn_at = 0;
     while (!stop_ && (player_.state() == State::Opening || player_.state() == State::Playing)) {
@@ -99,9 +112,9 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         else press(pad_.pressed());
         if (started) collect_subtitles(stream, listener);
         manage_download();
-        if (!started && io.server_busy() != opening_busy) {
-            opening_busy = !opening_busy;
-            draw_player_page(canvas, font_, title, "Opening...", opening_busy ? "The server is busy, trying again..." : "", false);
+        if (const std::string text = started ? "" : io.server_busy() ? "The server is busy, trying again..." : watch.text(); text != opening_text) {
+            opening_text = text;
+            draw_player_page(canvas, font_, title, "Opening...", text, false);
             display_.present();
         }
         if (target_ms_ >= 0 && now > target_set_us_ + kSeekDelay) {
@@ -185,7 +198,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             b.paused = player_.paused();
             b.sound = sound_name();
             b.subtitles = subtitles_name();
-            b.note = !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : "Waiting for the network...";
+            b.note = !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : stream.server && !watch.text().empty() ? watch.text() : "Waiting for the network...";
             draw_player_bar(canvas, font_, b);
             bar_drawn_at = now;
         }
@@ -235,6 +248,11 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     std::string reason = network::plain_reason(e.status, e.cause());
     if (e.status == 200 && std::string(e.step) == network::kPageStep) reason = "The address leads to a page or a notice, not to a film. Try another stream";
     else if (e.status == 200 && !position) reason = "The server only sends the whole film at once, which cannot be played";
+    if (stream.server && e.status / 100 != 4) {
+        if (!watch.text().empty()) app::logf("play: %s", watch.text().c_str());
+        if (e.cause() == network::Cause::Connection) reason = "Your streaming server cannot be reached. Is Stremio open on the computer?";
+        else if (!position && player_.stats().video_frames == 0 && (e.error < 0 || e.status >= 500)) reason = "Your streaming server did not get the film. Try a stream that more people share";
+    }
     if (!reason.empty()) app::logf("play: %s", reason.c_str());
     show_failure(title, reason.empty() ? error : reason, reason.empty() ? detail : "(" + error + ") " + detail);
     return false;
@@ -438,6 +456,32 @@ void PlayerScreen::Download::run(const std::string& url, const std::string& lang
         if (error.empty() && cues.empty()) error = "no text in it";
     }
     done = true;
+}
+
+void PlayerScreen::ServerWatch::start(const std::string& film) {
+    const bool ok = thread.start("server", 256 * 1024, [this, address = stremio::stats_address(film)] {
+        while (!stopped) {
+            stremio::ServerStats stats;
+            const auto reply = web.get(address, 4 * 1024 * 1024);
+            if (reply.status == 200 && stremio::parse(reply.body, stats)) {
+                const platform::Lock lock(mutex);
+                said = stremio::stats_text(stats);
+            }
+            for (int i = 0; i < 40 && !stopped; ++i) platform::sleep_us(50 * 1000);
+        }
+        done = true;
+    });
+    if (!ok) done = true;
+}
+
+void PlayerScreen::ServerWatch::stop() {
+    stopped = true;
+    web.cancel();
+}
+
+std::string PlayerScreen::ServerWatch::text() const {
+    const platform::Lock lock(mutex);
+    return said;
 }
 
 void PlayerScreen::Download::cancel() {

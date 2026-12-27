@@ -14,8 +14,8 @@ constexpr uint32_t kPollUs = 100 * 1000;
 uint64_t now_ms() { return sceKernelGetProcessTime() / 1000; }
 }  // namespace
 
-RemoteFile::RemoteFile(ConnectionPool& pool, std::string url)
-    : pool_(pool), url_(std::move(url)), cache_(kBlock, kSlots, kReadAhead) {
+RemoteFile::RemoteFile(ConnectionPool& pool, std::string url, bool gathers)
+    : pool_(pool), url_(std::move(url)), gathers_(gathers), cache_(kBlock, kSlots, kReadAhead) {
     scePthreadMutexInit(&mutex_, nullptr, "remote file");
     scePthreadCondInit(&changed_, nullptr, "remote file");
     for (Fetcher& f : fetchers_) {
@@ -61,7 +61,7 @@ bool RemoteFile::open(bool worked_before) {
         busy_ = is_busy(r.status);
         const uint32_t pause_ms = patience.failed(now_ms());
         const uint32_t wait = busy_ ? busy_pause_ms(r.retry_after) : pause_ms;
-        if (stop_ || !passing || patience.failing_ms(now_ms()) + wait > opening_limit_ms(worked_before, r.status)) {
+        if (stop_ || !passing || patience.failing_ms(now_ms()) + wait > opening_limit_ms(worked_before, r.status, gathers_)) {
             busy_ = false;
             cache_.finish(0, false);
             return false;
@@ -129,7 +129,7 @@ int32_t RemoteFile::read(uint64_t position, uint8_t* out, uint32_t size) {
             waiting_since = now_ms();
             ++stats_.waits;
         }
-        const uint32_t limit = busy_ ? kBusyServerMs : kLostNetworkMs;
+        const uint32_t limit = gathers_ ? kGatheringMs : busy_ ? kBusyServerMs : kLostNetworkMs;
         if (lost_.failing_ms(now_ms()) > limit && now_ms() - waiting_since > limit) {
             failed_ = true;
             break;

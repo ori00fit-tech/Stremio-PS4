@@ -49,15 +49,19 @@ bool is_playlist(const std::string& address) {
 
 }  // namespace
 
-NetworkIo::NetworkIo(HttpClient& client) : client_(client), pool_(client) {
+NetworkIo::NetworkIo(HttpClient& client, std::string home) : client_(client), home_(std::move(home)), pool_(client) {
     scePthreadMutexInit(&mutex_, nullptr, "network io");
 }
 
 NetworkIo::~NetworkIo() { scePthreadMutexDestroy(&mutex_); }
 
+bool NetworkIo::allowed(const std::string& address) const {
+    return address.compare(0, 8, "https://") == 0 || (!home_.empty() && server_of(address) == home_);
+}
+
 std::unique_ptr<player::ByteSource> NetworkIo::open(const std::string& address) {
     // A playlist comes from outside: it must not lead to local files or plain HTTP.
-    if (canceller_.cancelled() || address.compare(0, 8, "https://") != 0) return nullptr;
+    if (canceller_.cancelled() || !allowed(address)) return nullptr;
     collect_closed();
     if (is_playlist(address) || std::find(playlists_.begin(), playlists_.end(), address) != playlists_.end()) {
         playlist_ = true;
@@ -103,8 +107,8 @@ std::unique_ptr<player::ByteSource> NetworkIo::open_small(const std::string& add
 std::unique_ptr<player::ByteSource> NetworkIo::open_ranges(const std::string& address) {
     HttpResult e;
     std::string url = address;
-    for (int hop = 0; hop <= kRedirects && !url.empty(); ++hop) {
-        auto file = std::make_shared<RemoteFile>(pool_, url);
+    for (int hop = 0; hop <= kRedirects && !url.empty() && allowed(url); ++hop) {
+        auto file = std::make_shared<RemoteFile>(pool_, url, !home_.empty());
         scePthreadMutexLock(&mutex_);
         files_.push_back(file);
         scePthreadMutexUnlock(&mutex_);
@@ -152,7 +156,7 @@ std::unique_ptr<player::ByteSource> NetworkIo::open_whole(const std::string& add
         HttpResult r = client_.get(url, most, &canceller_);
         if (r.ok && r.status / 100 == 3 && ++hop <= kRedirects) {
             const std::string next = redirect_target(url, r.location);
-            if (!next.empty()) {
+            if (!next.empty() && allowed(next)) {
                 url = next;
                 continue;
             }

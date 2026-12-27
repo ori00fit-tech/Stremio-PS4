@@ -51,6 +51,7 @@ public:
     void check_sign_in() override;
     void cancel_sign_in() override;
     void sign_out() override;
+    void set_server(const std::string& address) override;
     void sync() override;
     std::shared_ptr<const Catalogs> board() const override;
     std::shared_ptr<const Catalogs> search_results() const override;
@@ -61,6 +62,7 @@ public:
     std::shared_ptr<const AddonPage> addon_page() const override;
     std::shared_ptr<const Catalogs> library() const override;
     std::shared_ptr<const Account> account() const override;
+    std::shared_ptr<const Server> server() const override;
     uint32_t version() const override;
 
 private:
@@ -93,6 +95,7 @@ private:
     std::shared_ptr<const Addons> addons_;
     std::shared_ptr<const AddonPage> addon_page_;
     std::shared_ptr<const Account> account_;
+    std::shared_ptr<const Server> server_;
     uint32_t version_ = 0;
 };
 

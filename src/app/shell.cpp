@@ -20,7 +20,7 @@ constexpr int kRowsTop = 128, kFooter = 72;
 constexpr int kListRow = 84, kListGap = 8, kListRows = 5;
 const char* const kMenu[] = {"Library", "Watch history", "Add-ons", "Account", "Settings", "Load everything again", "Test screens", "Close the application"};
 constexpr int kMenuCount = 8;
-constexpr int kSettingCount = 5;
+constexpr int kSettingCount = 6;
 constexpr int kAddonRows = 7;  // on the screen
 constexpr uint64_t kSecondUs = 1000 * 1000, kNextEpisodeUs = 10 * kSecondUs;
 constexpr int kMostInARow = 4;  // then somebody has to be there
@@ -96,7 +96,7 @@ std::string offers_text(const stremio::Addon& addon) {
     for (const auto& o : addon.offers) {
         if (o == "catalog") parts.push_back("lists");
         else if (o == "meta") parts.push_back("descriptions");
-        else if (o == "stream") parts.push_back(addon.torrents ? "torrents (cannot be played here)" : "streams");
+        else if (o == "stream") parts.push_back(addon.torrents ? "torrents (need a streaming server)" : "streams");
         else if (o == "subtitles") parts.push_back("subtitles");
     }
     return joined(parts, ", ");
@@ -313,6 +313,11 @@ void Shell::press_settings(Button button) {
     if (button == Button::Circle) screen_ = Screen::Home;
     if (button == Button::Up) setting_at_ = std::max(0, setting_at_ - 1);
     if (button == Button::Down) setting_at_ = std::min(kSettingCount - 1, setting_at_ + 1);
+    if (setting_at_ == 5) {
+        if (button == Button::Cross) action_.kind = Action::Kind::AskServer;
+        if (button == Button::Square && !settings_.now.server.empty()) set_server("");
+        return;
+    }
     const int step = button == Button::Left ? -1 : button == Button::Right || button == Button::Cross ? 1 : 0;
     if (step == 0) return;
     Settings& s = settings_.now;
@@ -321,6 +326,14 @@ void Shell::press_settings(Button button) {
     if (setting_at_ == 2) s.sound = next_language(s.sound, step);
     if (setting_at_ == 3) s.next_episode = !s.next_episode;
     if (setting_at_ == 4) s.streams = static_cast<stremio::StreamOrder>((static_cast<int>(s.streams) + step + 3) % 3);
+    if (!settings_.save()) show_message("This cannot be written: it is only for now.");
+}
+
+void Shell::set_server(const std::string& address) {
+    const size_t from = address.find_first_not_of(" \r\n\t");
+    settings_.now.server = from == std::string::npos ? "" : address.substr(from, address.find_last_not_of(" \r\n\t") + 1 - from);
+    library_.set_server(settings_.now.server);
+    dirty_ = true;
     if (!settings_.save()) show_message("This cannot be written: it is only for now.");
 }
 
@@ -594,7 +607,8 @@ void Shell::take_content() {
         const auto& chosen = before->streams[static_cast<size_t>(stream_at_)];
         for (size_t i = 0; i < details_->streams.size(); ++i) {
             const auto& s = details_->streams[i];
-            if (s.url != chosen.url || s.name != chosen.name || s.addon != chosen.addon || s.description != chosen.description) continue;
+            // A torrent gets its address once the streaming server has answered.
+            if ((s.url != chosen.url && !s.url.empty() && !chosen.url.empty()) || s.name != chosen.name || s.addon != chosen.addon || s.description != chosen.description) continue;
             stream_at_ = static_cast<int>(i);
             break;
         }
@@ -831,7 +845,8 @@ std::string stream_facts(const stremio::Stream& s) {
     char size[32] = "";
     if (s.size >= 1000000000) std::snprintf(size, sizeof size, ", %.1f GB", static_cast<double>(s.size) / 1e9);
     else if (s.size > 0) std::snprintf(size, sizeof size, ", %.0f MB", static_cast<double>(s.size) / 1e6);
-    return text + size;
+    text += size;
+    return s.sharing < 0 ? text : text + ", " + std::to_string(s.sharing) + " sharing";
 }
 }  // namespace
 
@@ -869,7 +884,7 @@ void Shell::draw_streams(Canvas& c, int y) {
         c.rect(kMargin, y, right - kMargin, kListRow, here ? kCardFocus : kCard);
         if (here) c.rect(kMargin, y, 8, kListRow, kAccent);
         const Color faint = here ? kMuted : kFaint;
-        const std::string side = playable ? s.addon : s.addon + ": " + s.reason;
+        const std::string side = playable ? s.addon + (s.server ? ", through your server" : "") : s.addon + ": " + s.reason;
         const int side_x = right - 28 - Canvas::measure(font_, 24, side);
         c.text(font_, side_x, y + 36, 24, playable ? kGood : faint, side);
         c.text(font_, kMargin + 32, y + 36, 28, playable ? kText : faint, one_line(font_, s.name.empty() ? s.addon : s.name),
@@ -1038,23 +1053,30 @@ void Shell::draw_account(Canvas& c) {
 void Shell::draw_settings(Canvas& c) {
     draw_heading(c, "Settings", "For every film, until you choose something else");
     const Settings& s = settings_.now;
+    const auto server = library_.server();
+    using State = stremio::Server::State;
+    const std::string about = server->state == State::None || server->error.empty() ? "Stremio on your computer, in the same network: it plays torrents" : server->error;
+    const std::string state = s.server.empty() ? "None" : s.server + (server->state == State::Ready ? ", ready" : server->state == State::Checking ? ", asking..." : server->state == State::Failed ? ", not ready" : "");
     const std::string lines[kSettingCount][3] = {
         {"Subtitles", "Shown by themselves when there are any in this language", s.subtitles.empty() ? "Off" : s.subtitles},
         {"Size of the subtitles", "Also with Square in the menu of the player", std::to_string(s.subtitle_size) + "%"},
         {"Sound", "Used when the film has it; Square changes it while playing", s.sound.empty() ? "As in the film" : s.sound},
         {"Next episode", "Ten seconds after the end, when it has the same stream", s.next_episode ? "Plays by itself" : "Waits for Cross"},
         {"Order of the streams", "By what the add-ons say about them",
-         s.streams == stremio::StreamOrder::Best ? "Best picture first" : s.streams == stremio::StreamOrder::Smallest ? "Smallest file first" : "As the add-ons list them"}};
+         s.streams == stremio::StreamOrder::Best ? "Best picture first" : s.streams == stremio::StreamOrder::Smallest ? "Smallest file first" : "As the add-ons list them"},
+        {"Streaming server", about, state}};
     const int right = c.width() - kMargin - 32;
     for (int i = 0; i < kSettingCount; ++i) {
         const bool here = i == setting_at_;
         const int y = draw_line(c, i, here);
-        const std::string value = here ? "<   " + lines[i][2] + "   >" : lines[i][2];
-        c.text(font_, right - Canvas::measure(font_, 30, value), y + 16, 30, here ? kText : kMuted, value);
+        const std::string value = here && i != 5 ? "<   " + lines[i][2] + "   >" : lines[i][2];
+        c.text(font_, right - Canvas::measure(font_, 30, value), y + 16, 30, i == 5 && server->state == State::Failed ? kBad : i == 5 && server->state == State::Ready ? kGood : here ? kText : kMuted, value);
         c.text(font_, kMargin + 32, y, 30, kText, lines[i][0]);
         c.text(font_, kMargin + 32, y + 38, 22, kMuted, lines[i][1]);
     }
-    draw_hints(c, {{"Left/Right", "Change"}, {"Circle", "Back"}});
+    if (setting_at_ == 5 && !s.server.empty()) draw_hints(c, {{"Cross", "Address"}, {"Square", "Remove"}, {"Circle", "Back"}});
+    else if (setting_at_ == 5) draw_hints(c, {{"Cross", "Address"}, {"Circle", "Back"}});
+    else draw_hints(c, {{"Left/Right", "Change"}, {"Circle", "Back"}});
 }
 
 void Shell::draw_menu(Canvas& c) {

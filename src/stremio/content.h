@@ -58,6 +58,8 @@ struct Stream {
     std::string group;   // the same in every episode of one release
     int height = 0;      // of the picture: 2160, 1080, 720... 0 when nothing says it
     uint64_t size = 0;   // bytes, 0 when nothing says it
+    int sharing = -1;    // how many have the torrent, -1 when nothing says it
+    bool server = false; // it comes from the streaming server of the user
 };
 
 constexpr int kMostHeight = 1080;  // the console's decoder takes no more
@@ -65,10 +67,12 @@ constexpr int kMostHeight = 1080;  // the console's decoder takes no more
 // Looks for them in the name and the description, which are free text.
 int stated_height(const std::string& text);
 uint64_t stated_size(const std::string& text);
+int stated_sharing(const std::string& text);  // -1: nothing says it
+constexpr int kFewSharing = 5;  // less than this is likely to stop
 
 enum class StreamOrder { Best, Smallest, AsListed };
 // Those that cannot be played come last, and just before them the pictures that are too
-// large. What does not say how good or large it is follows those that do. Otherwise the
+// large, or torrents that hardly anybody shares. What does not say how good or large it is follows those that do. Otherwise the
 // order of the add-ons stays.
 void order_streams(std::vector<Stream>& streams, StreamOrder order);
 
@@ -89,7 +93,7 @@ struct Addon {
     std::string url, name, version, description;
     std::vector<std::string> offers;  // "catalog", "stream"...
     bool is_protected = false;        // cannot be removed
-    bool torrents = false;            // which we cannot play
+    bool torrents = false;            // which need the streaming server
 };
 
 struct Addons {
@@ -115,6 +119,20 @@ struct Account {
     std::string error;
 };
 
+// Stremio's own program on a computer of the user: it turns torrents into films.
+struct Server {
+    enum class State { None, Checking, Ready, Failed } state = State::None;
+    std::string address, version, error;
+};
+// What it says about a torrent. `address` is that of the film.
+struct ServerStats {
+    uint32_t peers = 0;
+    double bytes_a_second = 0;
+};
+std::string stats_address(const std::string& address);
+bool parse(const std::string& json, ServerStats& out);
+std::string stats_text(const ServerStats& stats);
+
 // False when `json` is not what core/src/view.rs writes.
 bool parse(const std::string& json, Catalogs& out);
 bool parse(const std::string& json, Details& out);
@@ -122,5 +140,6 @@ bool parse(const std::string& json, AddonSubtitles& out);
 bool parse(const std::string& json, Addons& out);
 bool parse(const std::string& json, AddonPage& out);
 bool parse(const std::string& json, Account& out);
+bool parse(const std::string& json, Server& out);
 
 }  // namespace stremio

@@ -19,6 +19,7 @@ struct Settings {
     bool next_episode = true;  // plays by itself
     int sound_delay = 0;       // ms
     stremio::StreamOrder streams = stremio::StreamOrder::Best;
+    std::string server;  // address of the streaming server as it was typed, "": none
 };
 
 // What is missing or makes no sense is as in a new Settings.

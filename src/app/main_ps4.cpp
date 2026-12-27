@@ -115,6 +115,13 @@ void App::act(const app::Shell::Action& action) {
             if (result == input::KeyboardResult::Failed) shell_->show_message(error);
             break;
         }
+        case Kind::AskServer: {
+            std::string text = settings_->now.server, error;
+            const auto result = input::edit_text("Streaming server, like 192.168.1.5", false, text, error, [this] { draw(); });
+            if (result == input::KeyboardResult::Done) shell_->set_server(text);
+            if (result == input::KeyboardResult::Failed) shell_->show_message(error);
+            break;
+        }
         case Kind::ReadAddress: {
             std::string text;
             if (!folder_.empty()) platform::read_file(folder_ + "/addon.txt", text);

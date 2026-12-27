@@ -1,5 +1,7 @@
 //! What the screens show, as JSON. Kept small: the console draws it, stremio-core
 //! keeps the rest. Read by src/stremio/content.cpp.
+use std::borrow::Cow;
+
 use serde::Serialize;
 use stremio_core::constants::{GENRES_LINK_CATEGORY, IMDB_LINK_CATEGORY};
 use stremio_core::models::addon_details::AddonDetails;
@@ -17,6 +19,7 @@ use stremio_core::types::library::LibraryItem;
 use stremio_core::types::resource::{MetaItem, MetaItemPreview, Stream, StreamSource};
 use url::Url;
 
+use crate::server::Server;
 use crate::AccountState;
 
 const ITEMS_PER_ROW: usize = 60;
@@ -114,8 +117,10 @@ struct StreamView<'a> {
     name: &'a str,
     description: &'a str,
     /// Empty when we cannot play it; then `reason` says why.
-    url: &'a str,
+    url: Cow<'a, str>,
     reason: &'static str,
+    /// It comes from the streaming server.
+    server: bool,
     subtitles: Vec<SubtitlesView<'a>>,
     /// Played last time.
     last: bool,
@@ -135,7 +140,7 @@ struct SubtitlesView<'a> {
 #[derive(Serialize)]
 pub struct AddonSubtitles<'a> {
     /// Of the film.
-    url: Option<&'a Url>,
+    url: Option<&'a str>,
     loading: bool,
     files: Vec<AddonSubtitlesFile<'a>>,
 }
@@ -148,10 +153,10 @@ struct AddonSubtitlesFile<'a> {
     label: Option<&'a str>,
 }
 
-pub fn subtitles<'a>(player: &'a Player, ctx: &'a Ctx) -> AddonSubtitles<'a> {
+pub fn subtitles<'a>(player: &'a Player, ctx: &'a Ctx, film: &'a str) -> AddonSubtitles<'a> {
     let mut view = AddonSubtitles { url: None, loading: false, files: vec![] };
-    if let Some(StreamSource::Url { url }) = player.selected.as_ref().map(|s| &s.stream.source) {
-        view.url = Some(url);
+    if player.selected.is_some() {
+        view.url = Some(film);
     }
     for source in &player.subtitles {
         match &source.content {
@@ -189,7 +194,7 @@ struct AddonView<'a> {
     offers: Vec<&'a str>,
     /// stremio-core refuses to remove it.
     protected: bool,
-    /// Its streams are torrents, which we cannot play.
+    /// Its streams are torrents, which need the streaming server.
     torrents: bool,
 }
 
@@ -452,7 +457,8 @@ pub fn catalogs<'a>(model: &'a CatalogsWithExtra, ctx: &'a Ctx) -> Catalogs<'a> 
     Catalogs { query: query.map(|e| e.value.as_str()), rows: rows.collect() }
 }
 
-fn stream<'a>(addon: &'a str, stream: &'a Stream) -> StreamView<'a> {
+fn stream<'a>(addon: &'a str, stream: &'a Stream, server: &Server) -> StreamView<'a> {
+    let film = matches!(stream.source, StreamSource::Torrent { .. }).then(|| server.film(stream));
     let (url, reason) = match &stream.source {
         StreamSource::Url { .. } if stream.behavior_hints.proxy_headers.is_some() => {
             ("", "needs special request headers")
@@ -461,7 +467,7 @@ fn stream<'a>(addon: &'a str, stream: &'a Stream) -> StreamView<'a> {
         StreamSource::Url { url } if url.scheme() == "http" => ("", "address without encryption"),
         StreamSource::Url { .. } => ("", "unknown kind of address"),
         StreamSource::YouTube { .. } => ("", "YouTube"),
-        StreamSource::Torrent { .. } => ("", "torrent, needs a streaming server"),
+        StreamSource::Torrent { .. } => ("", film.as_ref().and_then(|f| f.as_ref().err()).copied().unwrap_or("")),
         StreamSource::External { .. } => ("", "opens another application"),
         _ => ("", "not supported yet"),
     };
@@ -469,7 +475,8 @@ fn stream<'a>(addon: &'a str, stream: &'a Stream) -> StreamView<'a> {
         addon,
         name: stream.name.as_deref().unwrap_or(""),
         description: stream.description.as_deref().unwrap_or(""),
-        url,
+        server: matches!(film, Some(Ok(_))),
+        url: film.and_then(Result::ok).map_or(Cow::Borrowed(url), Cow::Owned),
         reason,
         subtitles: stream
             .subtitles
@@ -482,7 +489,7 @@ fn stream<'a>(addon: &'a str, stream: &'a Stream) -> StreamView<'a> {
     }
 }
 
-pub fn details<'a>(model: &'a MetaDetails, ctx: &'a Ctx) -> Details<'a> {
+pub fn details<'a>(model: &'a MetaDetails, ctx: &'a Ctx, server: &Server) -> Details<'a> {
     let Some(selected) = &model.selected else {
         return Details::default();
     };
@@ -534,7 +541,7 @@ pub fn details<'a>(model: &'a MetaDetails, ctx: &'a Ctx) -> Details<'a> {
                 let name = addon_name(ctx, &source.request.base);
                 view.streams.extend(streams.iter().map(|s| StreamView {
                     last: last == Some((&source.request.base, s)),
-                    ..stream(name, s)
+                    ..stream(name, s, server)
                 }));
             }
             Some(Loadable::Err(ResourceError::Env(error)))

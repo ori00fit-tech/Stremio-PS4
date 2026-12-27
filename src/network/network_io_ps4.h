@@ -28,7 +28,9 @@ public:
         uint32_t slowest_ms = 0;
     };
 
-    explicit NetworkIo(HttpClient& client);
+    // `home`: "http://host:port" of the streaming server of the user, when the film comes
+    // from there. Nothing else is opened without encryption.
+    explicit NetworkIo(HttpClient& client, std::string home = "");
     ~NetworkIo() override;
 
     std::unique_ptr<player::ByteSource> open(const std::string& address) override;
@@ -45,8 +47,10 @@ private:
     std::unique_ptr<player::ByteSource> open_small(const std::string& address);
     std::unique_ptr<player::ByteSource> open_ranges(const std::string& address);
     void collect_closed();
+    bool allowed(const std::string& address) const;
 
     HttpClient& client_;
+    const std::string home_;
     ConnectionPool pool_;
     std::vector<std::string> playlists_;  // whose addresses do not tell; the same thread
     bool playlist_ = false, no_ranges_ = false, worked_ = false;  // only the player's thread

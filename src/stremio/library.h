@@ -46,6 +46,8 @@ public:
     virtual void check_sign_in() = 0;
     virtual void cancel_sign_in() = 0;
     virtual void sign_out() = 0;
+    // The streaming server, as people write its address; "" for none. server() has the answer.
+    virtual void set_server(const std::string& address) = 0;
     virtual void sync() = 0;  // exchanges the library and the add-ons with the account
 
     // The newest content, never null. `version` grows with every change.
@@ -58,6 +60,7 @@ public:
     virtual std::shared_ptr<const AddonPage> addon_page() const = 0;
     virtual std::shared_ptr<const Catalogs> library() const = 0;
     virtual std::shared_ptr<const Account> account() const = 0;
+    virtual std::shared_ptr<const Server> server() const = 0;
     virtual uint32_t version() const = 0;
 };
 

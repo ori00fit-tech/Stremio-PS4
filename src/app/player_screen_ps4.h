@@ -60,6 +60,20 @@ private:
         platform::Thread thread;  // last: it ends before the others go
     };
 
+    // Asks the streaming server how it gets the film.
+    struct ServerWatch {
+        explicit ServerWatch(network::HttpClient& http) : web(http) {}
+        void start(const std::string& film);
+        void stop();  // does not wait for the end
+        std::string text() const;  // "" before the first answer
+
+        network::ConsoleWeb web;
+        std::atomic<bool> stopped{false}, done{false};
+        mutable platform::Mutex mutex{"server"};
+        std::string said;
+        platform::Thread thread;  // last
+    };
+
     bool loop(const stremio::Stream& stream, const std::string& title, uint64_t start_ms, Listener& listener);
     void show_failure(const std::string& title, const std::string& error, const std::string& detail);
     void press(uint32_t pressed);
@@ -87,6 +101,8 @@ private:
     // minute to end a request. It is put aside until it is done.
     std::unique_ptr<Download> download_;
     std::vector<std::unique_ptr<Download>> dropped_;
+    std::unique_ptr<ServerWatch> watch_;
+    std::vector<std::unique_ptr<ServerWatch>> watched_;
 
     bool stop_ = false;
     uint64_t bar_until_us_ = 0;

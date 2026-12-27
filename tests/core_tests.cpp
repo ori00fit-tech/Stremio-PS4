@@ -409,6 +409,25 @@ void test_vobsub() {
     CHECK(decoder.decode(packet.data(), packet.size(), picture, from, to) && picture->width == 720 && picture->colors[1] == 0x88FFFFFF);
 }
 
+void test_server() {
+    using namespace stremio;
+    CHECK(stats_address("http://192.168.1.5:11470/ab12/-1?tr=x%2Fy") == "http://192.168.1.5:11470/ab12/stats.json");
+    ServerStats stats;
+    CHECK(parse(R"({"peers":12,"downloadSpeed":1530000.5})", stats) && stats.peers == 12);
+    CHECK(stats_text(stats) == "Your streaming server gets it from 12 computers, 1.5 MB a second");
+    CHECK(parse(R"({"peers":-1,"downloadSpeed":"x"})", stats) && stats.peers == 0 && !parse("null", stats) && !parse("[", stats));
+    Server server;
+    CHECK(parse(R"({"address":"http://10.0.0.1:11470/","state":"ready","version":"4.20.12","error":""})", server) && server.state == Server::State::Ready);
+    CHECK(stated_sharing("\U0001F464 726 \U0001F4BE 838 MB") == 726 && stated_sharing("\U0001F465: 3") == 3 && stated_sharing("726") == -1 && stated_sharing("\U0001F464 x") == -1);
+    std::vector<Stream> streams(3);
+    for (auto& s : streams) s.url = "http://10.0.0.1:11470/", s.server = true, s.height = 1080;
+    streams[0].size = 900, streams[0].sharing = 1;  // the largest, but it would stop
+    streams[1].size = 100, streams[1].sharing = 50;
+    streams[2].size = 200;
+    order_streams(streams, StreamOrder::Best);
+    CHECK(streams[0].size == 200 && streams[1].size == 100 && streams[2].size == 900);
+}
+
 void test_streams() {
     using stremio::stated_height;
     using stremio::stated_size;
@@ -1043,6 +1062,16 @@ public:
         if (account_->user.empty()) set_account({});
     }
     void sign_out() override { set_account({}); }
+    void set_server(const std::string& address) override {
+        auto s = std::make_shared<stremio::Server>();
+        s->address = address;
+        s->state = address.empty() ? stremio::Server::State::None : address[0] == '1' ? stremio::Server::State::Ready : stremio::Server::State::Failed;
+        if (s->state == stremio::Server::State::Failed) s->error = "No answer. Is Stremio open on the computer, and allowed in its firewall?";
+        server_ = s;
+        ++version_;
+    }
+    std::shared_ptr<const stremio::Server> server() const override { return server_; }
+    std::shared_ptr<const stremio::Server> server_ = std::make_shared<stremio::Server>();
     void sync() override { set_account({"me***@example.com", 3, "", "", "", false, false, true, "failed\nbefore"}); }
     void set_account(stremio::Account a) {
         account_ = std::make_shared<stremio::Account>(std::move(a));
@@ -1447,6 +1476,28 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(shell.take_action().stream.url == "https://a/w");
     }
     {
+        // The streaming server.
+        FakeLibrary library;
+        app::KeptSettings settings("server-settings.json");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
+        for (int i = 0; i < 6; ++i) shell.press(Button::Down);
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().kind == Kind::AskServer);
+        for (const char* address : {"x", " 192.168.1.5 "}) {
+            shell.set_server(address);
+            settle(shell);
+            shell.draw(c);
+            if (preview_dir) write_ppm(std::string(preview_dir) + (*address == 'x' ? "/server-bad.ppm" : "/server.ppm"), c);
+        }
+        CHECK(library.server()->address == "192.168.1.5" && app::load_settings("server-settings.json").server == "192.168.1.5");
+        shell.press(Button::Square);
+        CHECK(settings.now.server.empty() && library.server()->state == stremio::Server::State::None);
+        platform::remove_file("server-settings.json");
+    }
+    {
         // The next episode plays by itself.
         FakeLibrary library;
         app::KeptSettings settings("");
@@ -1729,6 +1780,7 @@ int main(int argc, char** argv) {
     test_packed();
     test_log_text();
     test_vobsub();
+    test_server();
     test_streams();
     test_subtitle_pictures();
     test_drawing_in_parts();

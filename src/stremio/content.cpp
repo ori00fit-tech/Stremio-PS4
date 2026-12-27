@@ -99,8 +99,24 @@ uint64_t stated_size(const std::string& text) {
     return 0;
 }
 
+// Add-ons for torrents write it after a symbol.
+int stated_sharing(const std::string& text) {
+    for (const char* symbol : {"\U0001F464", "\U0001F465", "\U0001F331"}) {
+        const size_t found = text.find(symbol);
+        if (found == std::string::npos) continue;
+        size_t at = text.find_first_not_of(": ", found + std::char_traits<char>::length(symbol));
+        int value = -1;
+        for (; at < text.size() && text[at] >= '0' && text[at] <= '9'; ++at) value = std::min(std::max(value, 0) * 10 + (text[at] - '0'), 999999);
+        if (value >= 0) return value;
+    }
+    return -1;
+}
+
 void order_streams(std::vector<Stream>& streams, StreamOrder order) {
-    const auto group = [&](const Stream& s) { return s.url.empty() ? 2 : order != StreamOrder::AsListed && s.height > kMostHeight ? 1 : 0; };
+    const auto group = [&](const Stream& s) { 
+        const bool weak = s.server && s.sharing >= 0 && s.sharing < kFewSharing;
+        return s.url.empty() ? 2 : order != StreamOrder::AsListed && (weak || s.height > kMostHeight) ? 1 : 0;
+    };
     std::stable_sort(streams.begin(), streams.end(), [&](const Stream& a, const Stream& b) {
         if (group(a) != group(b)) return group(a) < group(b);
         if (group(a) == 2 || order == StreamOrder::AsListed) return false;
@@ -162,6 +178,8 @@ bool parse(const std::string& source, Details& out) {
         for (const Json& t : list(s, "subtitles")) stream.subtitles.push_back({text(t, "language"), text(t, "url"), "", ""});
         stream.height = stated_height(stream.name + "\n" + stream.description);
         stream.size = size_of(s);
+        stream.server = flag(s, "server");
+        stream.sharing = stated_sharing(stream.name + "\n" + stream.description);
         if (stream.size == 0) stream.size = stated_size(stream.name + "\n" + stream.description);
         out.streams.push_back(std::move(stream));
     }
@@ -211,6 +229,39 @@ bool parse(const std::string& source, Account& out) {
            text(json, "address"), text(json, "picture"), flag(json, "asking"),
            flag(json, "signing_in"), flag(json, "syncing"), text(json, "error")};
     return true;
+}
+
+bool parse(const std::string& source, Server& out) {
+    const Json json = Json::parse(source, nullptr, false);
+    if (!json.is_object()) return false;
+    const std::string state = text(json, "state");
+    using State = Server::State;
+    out = {state == "checking" ? State::Checking : state == "ready" ? State::Ready : state == "failed" ? State::Failed : State::None,
+           text(json, "address"), text(json, "version"), text(json, "error")};
+    return true;
+}
+
+// ".../<torrent>/<file>?..." -> ".../<torrent>/stats.json"
+std::string stats_address(const std::string& address) {
+    const std::string path = address.substr(0, address.find('?'));
+    return path.substr(0, path.rfind('/') + 1) + "stats.json";
+}
+
+bool parse(const std::string& source, ServerStats& out) {
+    const Json json = Json::parse(source, nullptr, false);
+    if (!json.is_object()) return false;
+    out = {};
+    if (const auto at = json.find("peers"); at != json.end() && at->is_number_unsigned())
+        out.peers = static_cast<uint32_t>(std::min<uint64_t>(at->get<uint64_t>(), 100000));
+    if (const auto at = json.find("downloadSpeed"); at != json.end() && at->is_number()) out.bytes_a_second = std::clamp(at->get<double>(), 0.0, 1e12);
+    return true;
+}
+
+std::string stats_text(const ServerStats& s) {
+    if (s.peers == 0) return "Your streaming server has found nobody yet who shares it";
+    char line[96];
+    std::snprintf(line, sizeof line, "Your streaming server gets it from %u %s, %.1f MB a second", s.peers, s.peers == 1 ? "computer" : "computers", s.bytes_a_second / 1e6);
+    return line;
 }
 
 }  // namespace stremio

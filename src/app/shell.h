@@ -19,7 +19,7 @@ class Shell {
 public:
     // What the shell cannot do itself.
     struct Action {
-        enum class Kind { None, AskSearch, AskAddress, ReadAddress, Play, Tests, Exit } kind = Kind::None;
+        enum class Kind { None, AskSearch, AskAddress, ReadAddress, AskServer, Play, Tests, Exit } kind = Kind::None;
         stremio::Stream stream;  // Play
         std::string title;       // Play: for the player's screen
         uint64_t start_ms = 0;   // Play
@@ -28,7 +28,10 @@ public:
     Shell(stremio::Library& library, ui::Images& images, const ui::Font& font, KeptSettings& settings, std::string version)
         : library_(library), images_(images), font_(font), settings_(settings), version_(std::move(version)) {}
 
-    void start() { library_.load_board(); }
+    void start() {
+        if (!settings_.now.server.empty()) library_.set_server(settings_.now.server);
+        library_.load_board();
+    }
     void press(Button button);
     Action take_action();
     // The film of the last Play was seen to its end: goes to the next episode, if any.
@@ -37,6 +40,8 @@ public:
     void search(const std::string& query);
     // The address of an add-on: typed for AskAddress, or from the file for ReadAddress.
     void check_addon(const std::string& address);
+    // The address of the streaming server, typed for AskServer; "" for none.
+    void set_server(const std::string& address);
     // A line at the bottom until the next button.
     void show_message(const std::string& text);
 

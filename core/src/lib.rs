@@ -3,6 +3,7 @@
 //! Everything of stremio-core lives on the thread that calls `core_run`. Commands and
 //! answers to requests come in from other threads; the screens go out as JSON.
 mod env;
+mod server;
 mod view;
 
 use std::sync::{Mutex, OnceLock};
@@ -38,6 +39,8 @@ use stremio_core::types::streams::StreamsBucket;
 use stremio_core::types::resource::StreamSource;
 use stremio_core::Model;
 use url::Url;
+
+use server::{Server, State};
 
 #[derive(Model, Clone)]
 #[model(Console)]
@@ -96,6 +99,10 @@ enum Command {
     /// Stremio did not hear that the key is not used any more.
     #[serde(skip)]
     NotTold,
+    /// The streaming server of the user, "" for none.
+    Server { address: String },
+    #[serde(skip)]
+    ServerChecked { address: Url, result: Result<String, String> },
     /// Exchanges the library and the add-ons with the account.
     Sync,
     Stop,
@@ -104,6 +111,10 @@ enum Command {
 struct Commands {
     sender: UnboundedSender<Command>,
     receiver: Mutex<Option<UnboundedReceiver<Command>>>,
+}
+
+fn server_checked(address: Url, result: Result<String, String>) {
+    let _ = commands().sender.unbounded_send(Command::ServerChecked { address, result });
 }
 
 fn commands() -> &'static Commands {
@@ -328,12 +339,16 @@ fn load_rows(core: &Core, field: AppField, from: usize, to: usize) {
 const SEARCH_ROWS: usize = 12;
 
 /// What the player model needs to know, from the streams of the open title.
-fn playing(details: &MetaDetails, url: &str) -> Option<PlayerSelected> {
+fn playing(details: &MetaDetails, server: &Server, url: &str) -> Option<PlayerSelected> {
     let meta = details.meta_items.iter().find(|m| matches!(m.content, Some(Loadable::Ready(_))))?;
     let (request, stream) = details.meta_streams.iter().chain(&details.streams).find_map(|source| match &source.content {
         Some(Loadable::Ready(streams)) => streams
             .iter()
-            .find(|s| matches!(&s.source, StreamSource::Url { url: u } if u.as_str() == url))
+            .find(|s| match &s.source {
+                StreamSource::Url { url: u } => u.as_str() == url,
+                StreamSource::Torrent { .. } => server.film(s).is_ok_and(|u| u == url),
+                _ => false,
+            })
             .map(|s| (source.request.clone(), s.clone())),
         _ => None,
     })?;
@@ -364,6 +379,8 @@ struct Watching {
 #[derive(Default)]
 struct Session {
     watching: Watching,
+    /// Address of the film whose subtitles are asked for.
+    film: String,
     /// Sent last. The player changes every second, they do not.
     subtitles: String,
     /// Why the address of an add-on was not even asked.
@@ -387,7 +404,7 @@ fn sync(core: &Core, session: &mut Session) {
 }
 
 /// Signs in once the code was confirmed.
-async fn take_key(core: &Core, session: &mut Session) {
+async fn take_key(core: &Core, session: &mut Session, server: &Server) {
     let token = match &core.model().expect("model").link.data {
         Some(Loadable::Ready(LinkAuthKey { auth_key })) => auth_key.clone(),
         _ => return,
@@ -398,7 +415,7 @@ async fn take_key(core: &Core, session: &mut Session) {
     if !keep_guest(core).await {
         let error = "Not signed in: the history of this console could not be put aside.".to_owned();
         session.account = AccountState { error: Some(error), ..Default::default() };
-        return publish(core, &AppField::Link, session);
+        return publish(core, &AppField::Link, session, server);
     }
     session.account = AccountState { signing_in: true, ..Default::default() };
     dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::Authenticate(AuthRequest::LoginWithToken { token })));
@@ -496,7 +513,7 @@ fn catch_up(core: &Core, watching: &mut Watching) {
     }
 }
 
-fn execute(core: &Core, command: Command, session: &mut Session) {
+fn execute(core: &Core, command: Command, session: &mut Session, server: &mut Server) {
     let watching = &mut session.watching;
     match command {
         Command::Board => load_catalogs(core, || AppField::Board, vec![]),
@@ -510,6 +527,10 @@ fn execute(core: &Core, command: Command, session: &mut Session) {
             load_rows(core, AppField::Search, 0, SEARCH_ROWS);
         }
         Command::Details { r#type, id, video } => {
+            // The computer may have been switched on meanwhile.
+            if server.state == State::Failed {
+                server.check();
+            }
             let film = (r#type == "movie").then(|| id.clone());
             let stream_path =
                 video.or(film).map(|v| ResourcePath::without_extra(STREAM_RESOURCE_NAME, &r#type, &v));
@@ -530,7 +551,8 @@ fn execute(core: &Core, command: Command, session: &mut Session) {
                 end(core, failed);
             }
             *watching = Watching::default();
-            let selected = playing(&core.model().expect("model").meta_details, &url);
+            let selected = playing(&core.model().expect("model").meta_details, server, &url);
+            session.film = url;
             match selected {
                 Some(selected) => {
                     dispatch(core, AppField::Player, Action::Load(ActionLoad::Player(Box::new(selected))));
@@ -572,7 +594,7 @@ fn execute(core: &Core, command: Command, session: &mut Session) {
             }
             Err(error) => {
                 session.refused = Some(error);
-                publish(core, &AppField::AddonDetails, session);
+                publish(core, &AppField::AddonDetails, session, server);
             }
         },
         Command::CloseAddon => {
@@ -629,17 +651,35 @@ fn execute(core: &Core, command: Command, session: &mut Session) {
         Command::SignOut => dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::Logout)),
         Command::Sync => {
             sync(core, session);
-            publish(core, &AppField::Link, session);
+            publish(core, &AppField::Link, session, server);
         }
         Command::NotTold => {
             session.account.error = Some("Signed out here, but Stremio could not be told.".to_owned());
-            publish(core, &AppField::Link, session);
+            publish(core, &AppField::Link, session, server);
+        }
+        Command::Server { address } => {
+            server.set(&address);
+            publish_server(core, session, server);
+        }
+        Command::ServerChecked { address, result } => {
+            if server.checked(&address, result) {
+                publish_server(core, session, server);
+            }
         }
         Command::Stop => {}
     }
 }
 
-fn publish(core: &Core, field: &AppField, session: &mut Session) {
+/// The server, and the page that says what it can play.
+fn publish_server(core: &Core, session: &mut Session, server: &Server) {
+    match serde_json::to_string(server) {
+        Ok(json) => env::publish("server", &json),
+        Err(error) => env::log(&format!("view: server: {error}")),
+    }
+    publish(core, &AppField::MetaDetails, session, server);
+}
+
+fn publish(core: &Core, field: &AppField, session: &mut Session, server: &Server) {
     let model = core.model().expect("model");
     if *field == AppField::Ctx {
         let profile = &model.ctx.profile;
@@ -663,11 +703,11 @@ fn publish(core: &Core, field: &AppField, session: &mut Session) {
             ("board", serde_json::to_string(&board))
         }
         AppField::Search => ("search", serde_json::to_string(&view::catalogs(&model.search, &model.ctx))),
-        AppField::MetaDetails => ("details", serde_json::to_string(&view::details(&model.meta_details, &model.ctx))),
+        AppField::MetaDetails => ("details", serde_json::to_string(&view::details(&model.meta_details, &model.ctx, server))),
         AppField::AddonDetails => ("addon", serde_json::to_string(&view::addon_page(&model.addon_details, session.refused))),
         AppField::Link => ("account", serde_json::to_string(&view::account(&model.ctx, &model.link, &session.account))),
         AppField::Ctx => ("history", serde_json::to_string(&view::history(&model.ctx))),
-        AppField::Player => ("subtitles", serde_json::to_string(&view::subtitles(&model.player, &model.ctx))),
+        AppField::Player => ("subtitles", serde_json::to_string(&view::subtitles(&model.player, &model.ctx, &session.film))),
     };
     match json {
         Ok(json) if part == "subtitles" && json == session.subtitles => {}
@@ -687,14 +727,15 @@ fn not_told(event: &RuntimeEvent<Console, App>) -> bool {
 
 async fn run(mut commands: UnboundedReceiver<Command>) {
     let mut signed_out = false;
-    while run_until_signed_out(&mut commands, signed_out).await {
+    let mut server = Server::default();
+    while run_until_signed_out(&mut commands, signed_out, &mut server).await {
         signed_out = true;
     }
 }
 
 /// False when the application ends. stremio-core cannot be given another library while it
 /// runs, so signing out starts it again.
-async fn run_until_signed_out(commands: &mut UnboundedReceiver<Command>, signed_out: bool) -> bool {
+async fn run_until_signed_out(commands: &mut UnboundedReceiver<Command>, signed_out: bool, server: &mut Server) -> bool {
     let ctx = load_context(signed_out).await;
     env::log(&format!(
         "core: {} add-ons: {}",
@@ -720,7 +761,7 @@ async fn run_until_signed_out(commands: &mut UnboundedReceiver<Command>, signed_
     if core.model().expect("model").ctx.profile.auth.is_some() {
         sync(&core, &mut session);
     }
-    publish(&core, &AppField::Ctx, &mut session);
+    publish(&core, &AppField::Ctx, &mut session, server);
     if signed_out {
         load_catalogs(&core, || AppField::Board, vec![]);
     }
@@ -728,7 +769,7 @@ async fn run_until_signed_out(commands: &mut UnboundedReceiver<Command>, signed_
         select! {
             command = commands.next() => match command {
                 None | Some(Command::Stop) => return false,
-                Some(command) => execute(&core, command, &mut session),
+                Some(command) => execute(&core, command, &mut session, server),
             },
             batch = events.next() => {
                 let mut changed: Vec<AppField> = vec![];
@@ -775,7 +816,7 @@ async fn run_until_signed_out(commands: &mut UnboundedReceiver<Command>, signed_
                     catch_up(&core, &mut session.watching);
                 }
                 if changed.contains(&AppField::Link) {
-                    take_key(&core, &mut session).await;
+                    take_key(&core, &mut session, server).await;
                 }
                 // The page of a title says where its film was left.
                 if changed.contains(&AppField::Ctx) {
@@ -785,7 +826,7 @@ async fn run_until_signed_out(commands: &mut UnboundedReceiver<Command>, signed_
                         }
                     }
                 }
-                changed.iter().for_each(|field| publish(&core, field, &mut session));
+                changed.iter().for_each(|field| publish(&core, field, &mut session, server));
             },
         }
     }
@@ -877,6 +918,9 @@ mod tests {
         }
         if url.ends_with("/subtitles/movie/tt2285752.json") {
             return (200, r#"{"subtitles":[{"id":"7","lang":"ara","url":"https://subs/7","m":"i"},{"id":"8","lang":"eng","url":"https://subs/8","label":"Eight"}]}"#);
+        }
+        if url == "http://192.168.1.5:11470/settings" {
+            return (200, r#"{"options":[],"values":{"serverVersion":"4.20.12"}}"#);
         }
         if url == "https://mine.example/key/manifest.json" {
             return (200, r#"{"id":"mine","version":"1.2.3","name":"Mine","types":["movie"],"resources":["catalog",{"name":"stream","types":["movie"]}],"catalogs":[{"type":"movie","id":"mine"}]}"#);
@@ -1117,6 +1161,7 @@ mod tests {
         // The layout is that of CoreHost in stremio_core.h.
         let host = Host { user, fetch, load, store, state, log };
         command(r#"{"command":"no such thing"}"#);
+        command(r#"{"command":"server","address":"192.168.1.5"}"#);
         command(r#"{"command":"board"}"#);
         unsafe { core_run(&host) };
 
@@ -1147,18 +1192,23 @@ mod tests {
         assert!(console.before["streams"].len() > 100);
 
         let details = earlier("details");
-        assert_eq!((&details["resume_ms"], &details["streams"][0]["last"]), (&0.into(), &true.into()));
+        assert_eq!(details["resume_ms"], 0);
         assert_eq!((&details["rating"], &details["genres"][0]), (&"7.5".into(), &"Drama".into()));
         let streams = details["streams"].as_array().unwrap();
         assert_eq!(streams.len(), 4);
-        assert_eq!(streams[0]["url"], "https://films/a.mp4"); // the only playable one comes first
-        assert_eq!(streams[0]["subtitles"][0]["language"], "ara");
-        assert_eq!((&streams[0]["group"], &streams[1]["group"]), (&"g".into(), &"".into()));
+        // The playable ones come first. The torrent comes from the server at home.
+        let torrent = "http://192.168.1.5:11470/0123456789012345678901234567890123456789/-1?";
+        assert_eq!((&streams[0]["url"], &streams[0]["server"], &streams[0]["reason"]), (&torrent.into(), &true.into(), &"".into()));
+        assert_eq!((&streams[1]["url"], &streams[1]["server"], &streams[1]["last"]), (&"https://films/a.mp4".into(), &false.into(), &true.into()));
+        assert_eq!(streams[1]["subtitles"][0]["language"], "ara");
+        assert_eq!((&streams[1]["group"], &streams[0]["group"]), (&"g".into(), &"".into()));
         let sizes: Vec<_> = streams.iter().filter_map(|s| s["size"].as_u64()).collect();
         assert_eq!(sizes, [734003200]);
-        assert!(streams[1..].iter().all(|s| s["url"] == "" && s["reason"] != ""));
+        assert!(streams[2..].iter().all(|s| s["url"] == "" && s["reason"] != ""));
         assert_eq!(details["streams_failed"], serde_json::json!(["WatchHub"])); // others said 404
         assert!(console.stored.contains_key("schema_version"));
+        let servers: Vec<_> = console.states.iter().filter(|s| s.0 == "server").map(|s| &s.1).collect();
+        assert_eq!((&servers[0]["state"], &servers[1]["state"], &servers[1]["version"]), (&"checking".into(), &"ready".into(), &"4.20.12".into()));
 
         let last = |part: &str| &console.states.iter().filter(|s| s.0 == part).last().unwrap().1;
         let card = console.states.iter().find(|s| s.0 == "addon" && s.1["installed"] == true).unwrap();

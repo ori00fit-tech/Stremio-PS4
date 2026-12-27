@@ -203,7 +203,7 @@ bool Demuxer::Impl::open(MediaIo& media_io, const std::string& address) {
     };
     AVDictionary* options = nullptr;
     // FFmpeg wants to see .m3u8 in the address. Here the beginning tells, and the names
-    // of the parts do not matter: MediaIo opens nothing but https.
+    // of the parts do not matter: MediaIo opens nothing on this console.
     uint8_t start[10] = {};
     const int got = avio_read(pb, start, sizeof start);
     avio_seek(pb, 0, SEEK_SET);

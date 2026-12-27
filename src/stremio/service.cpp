@@ -85,6 +85,7 @@ struct Service::Callbacks {
         if (name == "addons") replace(s, s.addons_, text);
         if (name == "library") replace(s, s.library_, text);
         if (name == "account") replace(s, s.account_, text);
+        if (name == "server") replace(s, s.server_, text);
         if (name == "addon") replace(s, s.addon_page_, text);
         if (name == "details") replace(s, s.details_, text);
     }
@@ -103,7 +104,8 @@ Service::Service(Options options)
       subtitles_(std::make_shared<AddonSubtitles>()),
       addons_(std::make_shared<Addons>()),
       addon_page_(std::make_shared<AddonPage>()),
-      account_(std::make_shared<Account>()) {}
+      account_(std::make_shared<Account>()),
+      server_(std::make_shared<Server>()) {}
 
 Service::~Service() {
     core_stop();
@@ -167,7 +169,8 @@ void Service::answer(network::Web& web, const Request& request) {
     const uint64_t start = platform::now_us();
     const std::string where = brief(request.url);
     const bool secret = network::is_private(request.url);
-    const bool keep = request.method == "GET" && !secret && request.url.find("/stream/") == std::string::npos;
+    // Whether the streaming server is there has to be seen now.
+    const bool keep = request.method == "GET" && !secret && request.url.compare(0, 7, "http://") != 0 && request.url.find("/settings") == std::string::npos && request.url.find("/stream/") == std::string::npos;
     const auto now = static_cast<int64_t>(std::time(nullptr));
     std::string kept;
     int64_t kept_at = 0;
@@ -249,6 +252,7 @@ void Service::sign_in() { send({{"command", "sign_in"}}); }
 void Service::check_sign_in() { send({{"command", "check_sign_in"}}); }
 void Service::cancel_sign_in() { send({{"command", "cancel_sign_in"}}); }
 void Service::sign_out() { send({{"command", "sign_out"}}); }
+void Service::set_server(const std::string& address) { send({{"command", "server"}, {"address", address}}); }
 void Service::sync() { send({{"command", "sync"}}); }
 void Service::restore_addons() { send({{"command", "standard_addons"}}); }
 
@@ -287,6 +291,10 @@ std::shared_ptr<const Catalogs> Service::library() const {
 std::shared_ptr<const Account> Service::account() const {
     const platform::Lock lock(mutex_);
     return account_;
+}
+std::shared_ptr<const Server> Service::server() const {
+    const platform::Lock lock(mutex_);
+    return server_;
 }
 uint32_t Service::version() const {
     const platform::Lock lock(mutex_);
