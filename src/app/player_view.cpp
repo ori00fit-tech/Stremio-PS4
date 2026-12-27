@@ -36,6 +36,15 @@ std::string clock(uint64_t ms, bool hours) {
 }
 }  // namespace
 
+std::string speed_text(int percent) {
+    std::string text = std::to_string(percent / 100);
+    if (const int rest = percent % 100) {
+        text += rest < 10 ? ".0" : ".";
+        text += std::to_string(rest % 10 ? rest : rest / 10);
+    }
+    return text + "x";
+}
+
 std::vector<std::pair<std::string, std::string>> facts_lines(const PlayerFacts& f) {
     const auto text = [](const char* format, auto... values) {
         char line[160];
@@ -59,7 +68,7 @@ std::vector<std::pair<std::string, std::string>> facts_lines(const PlayerFacts& 
             {"Read ahead", text("%.1f s of pictures, %.1f s of sound, %.1f MB", seconds(f.ahead_video_ms), seconds(f.ahead_sound_ms), mb(f.ahead_bytes))},
             {"Shown", text("%u, %u dropped, %u stalls, %u new decoders", f.shown, f.dropped, f.stalls, f.recoveries)},
             {"Sync", (f.has_sync ? text("picture %+d ms", f.sync_ms) : f.paused ? "paused" : "nothing to compare with") +
-                         (f.sound_delay_ms ? ", sound " + delay_text(f.sound_delay_ms) : "")},
+                         (f.sound_delay_ms ? ", sound " + delay_text(f.sound_delay_ms) : "") + (f.speed != 100 ? ", speed " + speed_text(f.speed) : "")},
             {"Drawing", drawing},
             {f.torrent.empty() ? "Network" : "Torrent", !f.torrent.empty() ? f.torrent : text("%u requests, %u failed, %.1f MB", f.requests, f.failures, mb(f.bytes))},
             {"Free memory", text("%lu MB, for video %lu MB", number(f.free_application >> 20), number(f.free_video >> 20))}};
@@ -102,8 +111,9 @@ void draw_player_bar(Canvas& c, const Font& font, const PlayerBar& bar) {
     hint("Cross", bar.paused ? "Resume" : "Pause", 200);
     hint("Left/Right", "10 s", 100);
     hint("L1/R1", "1 min", 100);
-    hint("Square", "Sound: " + bar.sound, 330);
-    hint("Triangle", "Subtitles: " + bar.subtitles, 330);
+    hint("Square", "Sound: " + bar.sound, 225);
+    hint("Triangle", "Subtitles: " + bar.subtitles, 225);
+    hint("L2/R2", "Speed " + speed_text(bar.speed), 160);
     hint("Options", "Details", 100);
     hint("Circle", "Stop", 100);
     if (!bar.note.empty()) c.text(font, kMargin, top + 164, 24, kBusy, bar.note, right);

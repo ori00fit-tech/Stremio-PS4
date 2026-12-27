@@ -15,6 +15,7 @@
 #include "app/m0_screen.h"
 #include "app/log_text.h"
 #include "app/sound_menu.h"
+#include "player/stretch.h"
 #include "player/vobsub.h"
 #include "app/player_view.h"
 #include "app/shell.h"
@@ -2078,6 +2079,61 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
 }
 
 
+// Sound at other speeds.
+void test_stretch() {
+    using player::Stretch;
+    CHECK(player::next_speed(100, 1) == 125 && player::next_speed(100, -1) == 75 && player::next_speed(200, 1) == 200 && player::next_speed(50, -1) == 50);
+    CHECK(app::speed_text(100) == "1x" && app::speed_text(75) == "0.75x" && app::speed_text(150) == "1.5x" && app::speed_text(50) == "0.5x");
+    constexpr double kPi = 3.14159265358979;
+    std::vector<int16_t> in(48000 * 2 * 12);
+    for (size_t i = 0; i < in.size() / 2; ++i) {
+        in[i * 2] = static_cast<int16_t>(9000 * std::sin(2 * kPi * 440 * static_cast<double>(i) / 48000));
+        in[i * 2 + 1] = static_cast<int16_t>(5000 * std::sin(2 * kPi * 440 * static_cast<double>(i) / 48000));
+    }
+    const auto stretch = std::make_unique<Stretch>();
+    size_t used = 0;
+    double film = 0;  // where the last step began
+    const auto play = [&](int percent, int steps) {
+        std::vector<int16_t> out(static_cast<size_t>(steps) * Stretch::kStep * 2);
+        for (int s = 0; s < steps; ++s) {
+            // In two portions, as from a ring.
+            const size_t n = stretch->missing(percent), first = n / 3;
+            CHECK((used + n) * 2 <= in.size());
+            stretch->add(&in[used * 2], first);
+            stretch->add(&in[(used + first) * 2], n - first);
+            used += n;
+            film = static_cast<double>(used) - stretch->behind();
+            stretch->step(percent, &out[static_cast<size_t>(s) * Stretch::kStep * 2]);
+        }
+        return out;
+    };
+    // Unchanged at the usual speed.
+    CHECK(play(100, 50) == std::vector<int16_t>(in.begin(), in.begin() + 50 * Stretch::kStep * 2) && film == 49.0 * Stretch::kStep);
+    for (const int percent : {150, 50, 200, 75, 125, 175}) {
+        const double before = film;
+        const auto out = play(percent, 47);
+        CHECK(std::fabs(film - before - 47.0 * Stretch::kStep * percent / 100) < 1100);
+        // The pitch stays: 440 waves in a second. No jumps: a wave of this height changes by 518 at most.
+        int waves = 0, most = 0;
+        for (size_t i = 2; i < out.size(); i += 2) {
+            waves += out[i - 2] < 0 && out[i] >= 0;
+            most = std::max(most, std::abs(out[i] - out[i - 2]));
+        }
+        CHECK(std::abs(waves - 440 * 47 * Stretch::kStep / 48000) <= 3);
+        CHECK(most < 640);
+        // Back to the usual speed and the sound goes on at once, exactly.
+        const auto plain = play(100, 3);
+        const auto at = static_cast<size_t>(film) - 2 * Stretch::kStep;
+        CHECK(std::memcmp(&plain[Stretch::kStep * 2], &in[(at + Stretch::kStep) * 2], Stretch::kStep * 8) == 0);
+    }
+    stretch->reset();
+    CHECK(stretch->missing(100) == Stretch::kStep);
+    stretch->add(nullptr, stretch->missing(200));
+    std::vector<int16_t> out(Stretch::kStep * 2, 7);
+    stretch->step(200, out.data());
+    CHECK(std::all_of(out.begin(), out.end(), [](int16_t v) { return v == 0; }));
+}
+
 void test_sound_menu(const ui::Font& font, const char* preview_dir) {
     using app::Button;
     using Result = app::SoundMenu::Result;
@@ -2164,7 +2220,16 @@ void test_screens(const char* preview_dir) {
     app::draw_player_bar(c, font, 65000, 130000, true, "1920x1080  frame 42  audio 40");
     if (preview_dir) write_ppm(std::string(preview_dir) + "/player.ppm", c);
     app::draw_player_bar(c, font, 5, 0, false, "");  // unknown duration
+    {
+        // The longest hints.
+        app::PlayerBar bar;
+        bar.title = "Film", bar.position_ms = 65000, bar.duration_ms = 7200000;
+        bar.sound = "Japanese, [Group-name]_AAC (1/3) and more", bar.subtitles = "Chinese (traditional)", bar.speed = 125;
+        app::draw_player_bar(c, font, bar);
+        if (preview_dir) write_ppm(std::string(preview_dir) + "/bar.ppm", c);
+    }
 
+    test_stretch();
     test_sound_menu(font, preview_dir);
 
     // The numbers of the player: what is not known is not made up.

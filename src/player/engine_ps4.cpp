@@ -11,7 +11,7 @@
 
 namespace player {
 namespace {
-constexpr int kRate = 48000, kBlock = 1024;
+constexpr int kRate = 48000, kBlock = Stretch::kStep;
 constexpr size_t kSoundRoom = 10 * kRate;            // samples
 constexpr int64_t kBufferUs = 8 * 1000 * 1000;       // read ahead of playback
 constexpr size_t kMaxPacketBytes = 48 * 1024 * 1024;
@@ -76,6 +76,7 @@ bool Engine::open(const Source& source) {
     opened_ = end_ = read_failed_ = sound_started_ = full_ = false;
     stalled_ = true;
     clock_start_us_ = 0;
+    speed_ = kNormalSpeed;
     seek_target_us_ = static_cast<int64_t>(source.start_ms) * 1000;
     choose_sound_ = source.choose_sound;
     stalls_ = logged_stalls_ = 0;
@@ -307,26 +308,33 @@ void Engine::audio_loop() {
     open_port();
 
     int buffer = 0;
+    uint32_t stretched = 0;  // serial of the sound in there
+    stretch_.reset();
     while (!stop_) {
         int64_t time = 0;
+        int speed = kNormalSpeed;
         uint32_t serial = 0;
         bool play = false;
         {
             Lock lock(*this);
             if (!paused_ && !stalled_) {
-                if (silence_ + sound_count_ >= kBlock || (end_ && sound_count_ > 0)) {
-                    int16_t* out = block_[buffer];
-                    const size_t still = std::min<size_t>(silence_, kBlock), n = std::min<size_t>(sound_count_, kBlock - still);
-                    std::memset(out, 0, still * 2 * sizeof *out);
-                    out += still * 2;
-                    for (size_t i = 0; i < n; ++i)
-                        std::memcpy(out + i * 2, &sound_[(sound_at_ + i) % kSoundRoom * 2], 2 * sizeof *out);
-                    std::memset(out + n * 2, 0, (kBlock - still - n) * 2 * sizeof *out);
-                    time = sound_time_us_ - samples_us(silence_) + sound_delay_us_;
+                if (stretched != serial_) stretch_.reset();  // what it holds is from before a jump
+                stretched = serial_;
+                speed = speed_;
+                const size_t missing = stretch_.missing(speed);
+                if (silence_ + sound_count_ >= missing || (end_ && sound_count_ > 0)) {
+                    const size_t still = std::min(silence_, missing), n = std::min(sound_count_, missing - still);
+                    stretch_.add(nullptr, still);
+                    const size_t straight = std::min(n, kSoundRoom - sound_at_);
+                    stretch_.add(&sound_[sound_at_ * 2], straight);
+                    stretch_.add(&sound_[0], n - straight);
                     silence_ -= still;
                     sound_at_ = (sound_at_ + n) % kSoundRoom;
                     sound_count_ -= n;
                     sound_time_us_ += samples_us(n);
+                    time = sound_time_us_ - samples_us(silence_) + sound_delay_us_ - static_cast<int64_t>(stretch_.behind() * 1e6 / kRate);
+                    const size_t after = missing - still - n;  // the sound has ended
+                    if (after) stretch_.add(nullptr, after);
                     serial = serial_;
                     play = true;
                 } else if (!end_ && has_sound_) {
@@ -340,6 +348,7 @@ void Engine::audio_loop() {
             sceKernelUsleep(2000);
             continue;
         }
+        stretch_.step(speed, block_[buffer]);
         if (port >= 0) {
             // Blocks until the previous buffer is consumed; the hardware still
             // reads this one afterwards, hence the rotation.
@@ -359,9 +368,9 @@ void Engine::audio_loop() {
             if (++failed % kPortRetry == 0) open_port();
         }
         // The call returned because the previous block ended: ours starts now.
-        const int64_t start = now_us() - time;
+        const int64_t start = now_us();
         Lock lock(*this);
-        if (serial == serial_ && !paused_ && !stalled_) clock_start_us_ = start;
+        if (serial == serial_ && !paused_ && !stalled_) clock_start_us_ = start, clock_film_us_ = time;
     }
     if (port >= 0) close_port();
 }
@@ -514,16 +523,17 @@ void Engine::manage_stall(int64_t now) {
     Lock lock(*this);
     if (paused_) return;
     const bool pictures = !ready_.empty() || flushed_;
+    const int64_t start = kStartUs * std::max(speed_, kNormalSpeed) / 100;
     if (stalled_) {
         const int64_t video_us = packets_.empty() ? 0 : packets_.back().time_us - packets_.front().time_us;
         const bool enough = end_ || full_ ||
-                            (video_us >= kStartUs && (!has_sound_ || samples_us(sound_count_) >= kStartUs));
+                            (video_us >= start && (!has_sound_ || samples_us(sound_count_) >= start));
         // Decoding is still on its way from the key picture to the place that was asked for.
         const bool on_the_way = !pictures && !packets_.empty() && packets_.front().time_us < seek_target_us_ - kTimeSlackUs;
         if (!enough || on_the_way || !(pictures || full_) || now < decode_from_us_) return;
         stalled_ = false;
     } else if (!pictures && !end_ && !full_ && clock_start_us_ != 0 &&
-               now - clock_start_us_ > position_us_ + 100 * 1000) {
+               film_now(now) > position_us_ + 100 * 1000 * speed_ / 100) {
         stalled_ = true;
         clock_start_us_ = 0;
         ++stalls_;
@@ -531,7 +541,7 @@ void Engine::manage_stall(int64_t now) {
     }
     // Without sound, or once it has ended, time simply passes.
     if (clock_start_us_ == 0 && (!has_sound_ || (end_ && sound_count_ == 0)))
-        clock_start_us_ = now - position_us_;
+        clock_start_us_ = now, clock_film_us_ = position_us_;
 }
 
 bool Engine::show(Nv12Image& image) {
@@ -582,7 +592,7 @@ bool Engine::update(Nv12Image& image) {
         // After a seek the new picture shows at once; the first one of all comes
         // with the sound, not as a frozen picture before it.
         waiting = stalled_ && serial_ == 0;
-        clock = clock_start_us_ == 0 ? INT64_MIN : now - clock_start_us_ + kLeadUs;
+        clock = clock_start_us_ == 0 ? INT64_MIN : film_now(now + kLeadUs);
         drained = end_ && packets_.empty() && sound_count_ == 0;
     }
     const auto time_of = [](const Frame& f) { return static_cast<int64_t>(f.pts) - kPtsOffset; };
@@ -627,6 +637,13 @@ void Engine::seek(uint64_t ms) {
     stalled_ = true;
     stalled_at_us_ = 0;
     clock_start_us_ = 0;
+}
+
+void Engine::set_speed(int percent) {
+    Lock lock(*this);
+    const int64_t now = now_us();
+    if (clock_start_us_ != 0) clock_film_us_ = film_now(now), clock_start_us_ = now;
+    speed_ = std::clamp(percent, kSlowest, kFastest);
 }
 
 // The pictures do not notice: the sound waits, or leaves something out.
@@ -690,7 +707,7 @@ VideoPlayer::Stats Engine::stats() const {
 bool Engine::sync_offset(int64_t& us) const {
     Lock lock(*this);
     if (clock_start_us_ == 0 || !has_sound_) return false;
-    us = now_us() - position_us_ - clock_start_us_;
+    us = film_now(now_us()) - position_us_;
     return true;
 }
 

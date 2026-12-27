@@ -129,7 +129,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     constexpr int kHdrWindow = 48;
     uint64_t hdr_us = 0, hdr_from_ms = 0;
     uint32_t hdr_dropped = 0;
-    int hdr_pictures = 0;
+    int hdr_pictures = 0, hdr_speed = player::kNormalSpeed;
     bool hdr_told = false, hdr_too_slow = false;
     bool started = false, bar_shown = false, jumped = false;
     uint64_t facts_at = 0, logged_at = 0;
@@ -171,6 +171,8 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
                 canvas.rect(0, 0, canvas.width(), canvas.height(), 0);
                 listener.started();
             }
+            // At another speed the colours have more time, or less.
+            if (player_.speed() != hdr_speed) hdr_speed = player_.speed(), hdr_too_slow = false, hdr_pictures = 0;
             if (jumped) hdr_pictures = 0;
             if (jumped || now - told_at > kSecond) {
                 listener.at(player_.position_ms(), player_.duration_ms(), jumped);
@@ -198,7 +200,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
                 hdr_us += draw_us;
                 if (++hdr_pictures > kHdrWindow) {
                     // Pale colours are better than a film that stutters.
-                    const uint64_t shown_us = (at - hdr_from_ms) * 1000;
+                    const uint64_t shown_us = (at - hdr_from_ms) * 1000 * 100 / static_cast<uint64_t>(hdr_speed);
                     hdr_too_slow = hdr_us > shown_us * 6 / 10 || (dropped > hdr_dropped + 4 && hdr_us > shown_us * 3 / 10);
                     if (hdr_too_slow || !hdr_told)
                         app::logf("play: HDR colours take %.1f ms, a picture lasts %.1f ms%s", static_cast<double>(hdr_us) / 1000 / hdr_pictures,
@@ -232,6 +234,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             b.paused = player_.paused();
             b.sound = sound_name();
             b.subtitles = subtitles_name();
+            b.speed = player_.speed();
             b.note = !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : !latest.empty() ? latest : "Waiting for the network...";
             draw_player_bar(canvas, font_, b);
             bar_drawn_at = now;
@@ -329,6 +332,10 @@ void PlayerScreen::press(uint32_t pressed) {
     if (pressed & ORBIS_PAD_BUTTON_RIGHT) jump(10000);
     if (pressed & ORBIS_PAD_BUTTON_L1) jump(-60000);
     if (pressed & ORBIS_PAD_BUTTON_R1) jump(60000);
+    if (pressed & (ORBIS_PAD_BUTTON_L2 | ORBIS_PAD_BUTTON_R2)) {
+        player_.set_speed(player::next_speed(player_.speed(), pressed & ORBIS_PAD_BUTTON_L2 ? -1 : 1));
+        app::logf("play: speed %d %%", player_.speed());
+    }
     if (pressed & ORBIS_PAD_BUTTON_SQUARE) open_sounds();
     if (pressed & ORBIS_PAD_BUTTON_TRIANGLE && !sounds_.is_open()) menu_.open(subtitles_);
     if (pressed & ORBIS_PAD_BUTTON_OPTIONS) facts_open_ = !facts_open_;
@@ -484,6 +491,7 @@ PlayerFacts PlayerScreen::facts(const network::NetworkIo& io, const torrent::Tor
     f.shown = s.video_frames, f.dropped = s.dropped_frames, f.stalls = s.stalls, f.recoveries = s.recoveries;
     f.draw_ms = draw_ms_, f.copy_ms = display_.copy_ms(), f.decode_ms = s.decode_ms;
     f.sound_delay_ms = settings_.sound_delay;
+    f.speed = player_.speed();
     if (i.hdr) f.colors = tone_mapped_ ? "HDR colours" : "HDR colours left out";
     int64_t late = 0;
     f.paused = player_.paused();

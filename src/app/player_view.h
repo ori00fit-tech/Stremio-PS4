@@ -16,6 +16,7 @@ struct PlayerBar {
     bool paused = false, seeking = false;  // `seeking`: the position is where it will go
     std::string note;                      // "Buffering..."
     std::string sound, subtitles;          // names of what is chosen
+    int speed = 100;                       // percent
 };
 constexpr int kPlayerBar = 190;
 
@@ -32,6 +33,7 @@ struct PlayerFacts {
     bool has_sync = false, paused = false;
     int sync_ms = 0;  // above 0: the picture is late
     int sound_delay_ms = 0;  // as the user wants it
+    int speed = 100;         // percent
     uint32_t requests = 0, failures = 0;
     uint64_t bytes = 0;
     std::string torrent;  // instead of the three above
@@ -40,6 +42,8 @@ struct PlayerFacts {
 constexpr int kFactsX = 72, kFactsY = 48, kFactsWidth = 860, kFactsHeight = 500;
 // Two columns, a name and what is to be said, in the order of the panel.
 std::vector<std::pair<std::string, std::string>> facts_lines(const PlayerFacts& facts);
+// "1x", "0.75x", "1.5x"
+std::string speed_text(int percent);
 // Fills a canvas of the size above.
 void draw_player_facts(ui::Canvas& c, const ui::Font& font, const PlayerFacts& facts);
 

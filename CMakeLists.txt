@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stremio-ps4 VERSION 1.4.6 LANGUAGES C CXX)
+project(stremio-ps4 VERSION 1.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,6 +32,7 @@ set(CORE_SOURCES
   src/server/socket.cpp
   src/player/frame_order.cpp
   src/player/run_check.cpp
+  src/player/stretch.cpp
   src/player/hevc_sps.cpp
   src/player/inflate.cpp
   src/player/pgs.cpp

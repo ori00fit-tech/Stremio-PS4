@@ -114,7 +114,7 @@ public:
     void run(const std::string& crash_report);
 
 private:
-    enum Card { kServer, kPieces, kTorrent, kHeavy, kSintel, kDeep, kTracks, kKeyboard, kFull, kHls, kSeek, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
+    enum Card { kServer, kPieces, kTorrent, kHeavy, kSintel, kDeep, kPace, kTracks, kKeyboard, kFull, kHls, kSeek, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
     struct Seek { uint64_t at_ms, to_ms; };
     struct Choice { uint64_t at_ms; int audio, subtitles; };
     struct Playback {
@@ -124,6 +124,9 @@ private:
         bool (*subtitle_ok)(const player::Engine& player, uint64_t ms, const std::string& text) = nullptr;
         uint32_t subtitles_right = 0, subtitles_wrong = 0;  // pictures with a text, pictures with a wrong one
         std::string first_wrong;
+        // in: changes of the speed; out: how fast the film really went after each, percent
+        struct Pace { uint64_t at_ms; int percent; double measured; };
+        std::vector<Pace> paces;
         size_t then_after = 0;           // in: once so many jumps are done and
         uint64_t then_ms = 0;            // the film is here,
         std::function<void()> then;      // this is called
@@ -163,6 +166,7 @@ private:
     std::string play_stream(const char* server, const char* file, player::Run& run, Playback& playback);
     void run_stream(Card card, const char* file);
     void run_seek();
+    void run_pace();
     void run_server();
     void run_pieces();
     bool open_torrent(Card card, torrent::Torrent& engine, std::string& problem);
@@ -195,6 +199,7 @@ private:
         {"Torrent as heavy as 1080p, without the internet", Status::Idle, {"12 Mbit/s from sixteen who share, 64 MB of memory, no picture. About 25 s"}},
         {"Torrent from the internet: Sintel", Status::Idle, {"A free film (Creative Commons, Blender). Needs about 30 MB; one minute, with a jump"}},
         {"HEVC 10-bit 1080p with sound, from the PKG", Status::Idle, {"No network: one beep and one flash every second"}},
+        {"Speeds 2x and 0.5x, from the PKG", Status::Idle, {"Usual, twice as fast, half as fast, usual. The beeps must keep their pitch"}},
         {"Sound tracks and subtitles, from the PKG", Status::Idle, {"Changes both by itself: high beeps first, low beeps after 9 s"}},
         {"Keyboard of the console", Status::Idle, {"Type something and confirm"}},
         {"HEVC 1080p over HTTPS, our player", Status::Idle, {"5 Mbit/s MKV: one beep and one flash every second"}},
@@ -342,6 +347,8 @@ void Tests::play(const player::Source& source, player::Run& run, Playback& resul
 
     uint64_t awake_at = 0;
     int since_jump = 0;  // pictures since the start or the last jump
+    size_t paces_done = 0;
+    uint64_t pace_from_us = 0, pace_from_ms = 0;
     while (player.state() == State::Opening || player.state() == State::Playing) {
         // Without button presses the console would dim the screen and go to sleep.
         if (const uint64_t now = sceKernelGetProcessTime(); now - awake_at > 1000 * 1000) {
@@ -376,6 +383,10 @@ void Tests::play(const player::Source& source, player::Run& run, Playback& resul
             result.then();
             result.then = nullptr;
         }
+        if (paces_done < result.paces.size() && position >= result.paces[paces_done].at_ms && drawn > 0) {
+            player.set_speed(result.paces[paces_done++].percent);
+            pace_from_us = 0;
+        }
         if (choices_done < result.choices.size() && position >= result.choices[choices_done].at_ms && drawn > 0) {
             const Choice& c = result.choices[choices_done++];
             player.select_tracks(c.audio, c.subtitles);
@@ -402,6 +413,13 @@ void Tests::play(const player::Source& source, player::Run& run, Playback& resul
         player::Nv12Image image;
         const bool new_frame = player.update(image);
         if (new_frame) {
+            // From half a second after the change on.
+            if (paces_done > 0) {
+                auto& pace = result.paces[paces_done - 1];
+                const uint64_t now = sceKernelGetProcessTime(), at = player.position_ms();
+                if (at >= pace.at_ms + 500 && !pace_from_us) pace_from_us = now, pace_from_ms = at;
+                else if (pace_from_us && now > pace_from_us) pace.measured = static_cast<double>(at - pace_from_ms) * 1e5 / static_cast<double>(now - pace_from_us);
+            }
             if (jumped_at) {
                 const auto wait = static_cast<uint32_t>((sceKernelGetProcessTime() - jumped_at) / 1000);
                 const int64_t landing = static_cast<int64_t>(player.position_ms()) -
@@ -987,6 +1005,33 @@ void Tests::run_deep() {
                         playback.stats.stalls));
 }
 
+// The film must follow the sound at every speed.
+void Tests::run_pace() {
+    player::LocalIo io;
+    player::Source source;
+    source.path = "/app0/assets/m0/tracks.mkv";
+    source.io = &io;
+    player::Run run = clip_run();
+    Playback playback;
+    playback.paces = {{2000, 200, 0}, {11000, 50, 0}, {14000, 100, 0}};
+    play(source, run, playback);
+    std::string problem = run.error, measured;
+    for (const auto& p : playback.paces) {
+        measured += format("%s%s: %.2f", measured.empty() ? "" : ", ", app::speed_text(p.percent).c_str(), p.measured / 100);
+        if (problem.empty() && std::fabs(p.measured - p.percent) > p.percent * 0.03) problem = "The film does not keep to the speed";
+    }
+    if (problem.empty() && !run.finished) problem = "It did not reach the end";
+    if (problem.empty() && run.audio_errors) problem = format("%u audio errors", run.audio_errors);
+    if (problem.empty() && std::fabs(run.sync.worst_ms()) > 100) problem = "Picture and sound are apart";
+    if (problem.empty() && run.longest_gap_us > 200 * 1000) problem = "The picture froze";
+    cards_[kPace].lines = {run.interrupted ? "Stopped or used by hand: let it run to the end to finish the test"
+                           : !problem.empty() ? problem : "The speeds are right. Confirm by ear: the beeps keep their pitch",
+                           "measured " + measured,
+                           format("sync worst %+.0f ms, longest gap %lu ms, %u pictures left out, %u stalls", run.sync.worst_ms(),
+                                  static_cast<unsigned long>(run.longest_gap_us / 1000), playback.stats.dropped_frames, playback.stats.stalls)};
+    finish(kPace, run.interrupted ? Status::Incomplete : problem.empty() ? Status::Pass : Status::Fail);
+}
+
 // The clip has a numbered subtitle in the first 1.5 of every 2 seconds, see
 // make-tracks-clip.sh.
 void Tests::run_tracks() {
@@ -1107,6 +1152,7 @@ void Tests::run_selected() {
     draw();
     switch (card) {
         case kDeep: run_deep(); break;
+        case kPace: run_pace(); break;
         case kTracks: run_tracks(); break;
         case kKeyboard: run_keyboard(); break;
         case kFull: run_stream(card, "hevc.mkv"); break;

@@ -15,6 +15,7 @@
 
 #include "player/demuxer.h"
 #include "player/frame_order.h"
+#include "player/stretch.h"
 #include "player/video_player.h"
 #include "player/videodec2_ps4.h"
 
@@ -54,6 +55,9 @@ public:
     // show or to sound. Playback goes on without a break. Stays for the next film.
     static constexpr int kMostSoundDelay = 2000;  // ms
     void set_sound_delay(int ms);
+    // Percent, kSlowest to kFastest. The pitch stays. The next film starts at the usual speed.
+    void set_speed(int percent);
+    int speed() const { return speed_; }
     // What belongs under the picture on screen now, "" for nothing.
     std::string subtitle(bool top = false) const;  // those at the top of the screen, or the others
     std::shared_ptr<const SubtitlePicture> subtitle_picture() const;
@@ -124,13 +128,18 @@ private:
     std::vector<Cue> cues_;
     bool has_sound_ = false;  // the chosen track is being played
     bool paused_ = false, stalled_ = true, full_ = false;
-    int64_t clock_start_us_ = 0;  // process time of picture time 0; 0 while stopped
+    // At this process time the film was at `clock_film_us_`; 0 while stopped.
+    int64_t clock_start_us_ = 0, clock_film_us_ = 0;
+    int speed_ = kNormalSpeed;
+    // Where the film is, while it runs.
+    int64_t film_now(int64_t now) const { return clock_film_us_ + (now - clock_start_us_) * speed_ / 100; }
     uint32_t stalls_ = 0;
 
     std::atomic<bool> stop_{false};
     std::atomic<uint32_t> audio_blocks_{0}, audio_errors_{0};
     std::atomic<int32_t> audio_error_{0};
-    int16_t block_[3][1024 * 2] = {};
+    int16_t block_[3][Stretch::kStep * 2] = {};
+    Stretch stretch_;  // the sound thread's
 };
 
 }  // namespace player
