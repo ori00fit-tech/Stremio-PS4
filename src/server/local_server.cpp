@@ -12,6 +12,9 @@ namespace {
 
 constexpr size_t kMostHead = 8 * 1024;
 constexpr size_t kPiece = 128 * 1024;  // read and sent at a time
+// The player gives a request up after 15 s and sends it again. Nobody must be left who
+// waits for an answer that no one reads any more, so this has to be shorter.
+constexpr uint32_t kPatienceMs = 6 * 1000;
 
 std::string lower(std::string text) {
     for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -297,7 +300,7 @@ bool LocalServer::send_film(int socket, const Request& request, Film& film) {
     while (left > 0) {
         const auto want = static_cast<uint32_t>(std::min<uint64_t>(left, piece.size() - used));
         if (film.removed) return false;
-        const int32_t got = film.source->read(first, piece.data() + used, want);
+        const int32_t got = film.source->read_soon(first, piece.data() + used, want, kPatienceMs);
         if (got <= 0 || film.removed) return false;  // the length was promised: only closing tells
         if (!send_all(socket, piece.data(), used + static_cast<size_t>(got))) return false;
         used = 0;

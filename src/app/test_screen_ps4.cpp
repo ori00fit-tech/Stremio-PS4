@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -33,7 +34,10 @@
 #include "platform/memory_ps4.h"
 #include "player/subtitles.h"
 #include "server/capacity.h"
+#include "server/direct_io.h"
 #include "server/local_server.h"
+#include "server/piece_buffer.h"
+#include "server/pretend_swarm.h"
 #include "stremio/addons/manifest.h"
 #include "ui/display_ps4.h"
 
@@ -105,7 +109,7 @@ public:
     void run(const std::string& crash_report);
 
 private:
-    enum Card { kServer, kDeep, kTracks, kKeyboard, kFull, kHls, kSeek, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
+    enum Card { kServer, kPieces, kDeep, kTracks, kKeyboard, kFull, kHls, kSeek, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
     struct Seek { uint64_t at_ms, to_ms; };
     struct Choice { uint64_t at_ms; int audio, subtitles; };
     struct Playback {
@@ -115,6 +119,9 @@ private:
         bool (*subtitle_ok)(const player::Engine& player, uint64_t ms, const std::string& text) = nullptr;
         uint32_t subtitles_right = 0, subtitles_wrong = 0;  // pictures with a text, pictures with a wrong one
         std::string first_wrong;
+        size_t then_after = 0;           // in: once so many jumps are done and
+        uint64_t then_ms = 0;            // the film is here,
+        std::function<void()> then;      // this is called
         uint64_t stop_ms = 0;            // in: stop here after the last jump
         uint32_t first_picture_ms = 0;
         double convert_ms = 0, present_ms = 0;
@@ -148,6 +155,7 @@ private:
     void run_stream(Card card, const char* file);
     void run_seek();
     void run_server();
+    void run_pieces();
     std::string check_server(server::LocalServer& local, const std::string& film, player::ByteSource& file, std::string& numbers);
     static std::string seek_problem(const player::Run& run, const Playback& playback);
     void run_deep();
@@ -169,6 +177,7 @@ private:
     int selected_ = 0;
     std::vector<app::TestCard> cards_{
         {"Server inside the console", Status::Idle, {"No computer: requests, many connections, then a film from 127.0.0.1 with jumps, 20 s"}},
+        {"Server with little memory and a bad network", Status::Idle, {"The bad network is only played: slow, broken pieces, 4 s without any. The film must wait and go on"}},
         {"HEVC 10-bit 1080p with sound, from the PKG", Status::Idle, {"No network: one beep and one flash every second"}},
         {"Sound tracks and subtitles, from the PKG", Status::Idle, {"Changes both by itself: high beeps first, low beeps after 9 s"}},
         {"Keyboard of the console", Status::Idle, {"Type something and confirm"}},
@@ -345,6 +354,10 @@ void Tests::play(const player::Source& source, player::Run& run, Playback& resul
         } else if (!jumped_at && !result.seeks.empty() && result.seeks_done == result.seeks.size() &&
                    position >= result.stop_ms) {
             break;
+        }
+        if (result.then && !jumped_at && drawn > 0 && result.seeks_done == result.then_after && position >= result.then_ms) {
+            result.then();
+            result.then = nullptr;
         }
         if (choices_done < result.choices.size() && position >= result.choices[choices_done].at_ms && drawn > 0) {
             const Choice& c = result.choices[choices_done++];
@@ -655,6 +668,96 @@ void Tests::run_server() {
     finish(kServer, run.interrupted ? Status::Incomplete : problem.empty() ? Status::Pass : Status::Fail);
 }
 
+// As a torrent would come: in pieces, some of them broken, through less memory than the
+// film needs, and with a time without a network. No real network takes part.
+void Tests::run_pieces() {
+    constexpr uint32_t kPiece = 256 * 1024, kPlaces = 10, kCutMs = 4000;
+    auto& lines = cards_[kPieces].lines;
+    const auto fail = [&](const std::string& part, const std::string& problem) {
+        lines = {part + ": " + problem};
+        finish(kPieces, Status::Fail);
+    };
+    lines = {"Comparing..."};
+    draw();
+    if (const int rc = http_.init(); rc < 0) return fail("Network", format("%s 0x%08X", http_.failed_step(), static_cast<unsigned>(rc)));
+    const std::shared_ptr<player::ByteSource> file = player::LocalIo().open("/app0/assets/m0/tracks.mkv");
+    if (!file) return fail("Clip", "not in the PKG");
+    const uint64_t size = file->size();
+    const auto tell = [](const char* when, const server::PieceBuffer::Stats& s) {
+        app::logf("pieces: %s: %u fetched, %u broken, %u given up, %u of %u places in use, %u waits, longest %u ms", when, s.fetched, s.spoiled,
+                  s.unwanted, s.held, s.places, s.waits, s.longest_wait_ms);
+    };
+    {
+        // The bytes first, as fast as it goes.
+        const auto buffer = std::make_shared<server::PieceBuffer>(size, kPiece, kPlaces);
+        server::LocalServer local;
+        if (!local.start()) return fail("Start", format("%s 0x%08X", local.failed_step(), static_cast<unsigned>(local.error())));
+        const std::string film = local.add(buffer);
+        server::PretendSwarm swarm(*buffer, *file, kPiece, {0, 20, 5});
+        if (!swarm.start()) return fail("Start", "no threads");
+        std::vector<uint8_t> whole(size);
+        if (file->read(0, whole.data(), static_cast<uint32_t>(size)) != static_cast<int32_t>(size)) return fail("Clip", "cannot be read");
+        app::logf("pieces: the whole film");
+        const auto all = http_.get(film, 16 * 1024 * 1024);
+        tell("whole", buffer->stats());
+        if (all.status != 200 || all.body.size() != size || std::memcmp(all.body.data(), whole.data(), size) != 0)
+            return fail("The whole film", format("HTTP %d, %lu bytes, %s", all.status, all.body.size(), describe(all).c_str()));
+        app::logf("pieces: parts here and there");
+        network::RangeConnection connection(http_);
+        connection.open(film);
+        std::vector<uint8_t> part(700 * 1000);
+        for (uint64_t i = 0; i < 12; ++i) {
+            const uint64_t first = i * 7919 * 1009 % (size - part.size());
+            uint32_t received = 0;
+            uint64_t total = 0;
+            const auto r = connection.get(first, first + part.size() - 1, part.data(), received, total);
+            if (!r.ok || received != part.size() || std::memcmp(part.data(), whole.data() + first, received) != 0)
+                return fail("A part", format("at %lu: HTTP %d, %s, %s", first, r.status, r.step, describe(r).c_str()));
+        }
+        tell("parts", buffer->stats());
+    }
+
+    const auto buffer = std::make_shared<server::PieceBuffer>(size, kPiece, kPlaces);
+    // The clip needs 0.33 MB a second.
+    server::PretendSwarm swarm(*buffer, *file, kPiece, {600 * 1000, 100, 9});
+    if (!swarm.start()) return fail("Start", "no threads");
+    player::Run run = clip_run();
+    Playback playback;
+    playback.seeks = {{3000, 12500}, {15500, 5000}, {8000, 17000}};
+    playback.stop_ms = 19000;
+    playback.then_after = 2;  // while it is watched, not while it jumps
+    playback.then_ms = 6000;
+    playback.then = [&] {
+        app::logf("pieces: the network goes away");
+        swarm.cut(0, kCutMs);
+    };
+    server::DirectIo io(buffer);
+    player::Source source;
+    source.path = "film";
+    source.io = &io;
+    source.open_timeout_ms = 30000;
+    play(source, run, playback);
+    const auto s = buffer->stats();
+    tell("film", s);
+    app::logf("pieces: %u stalls, sound errors %u, least free memory %lu MB", playback.stats.stalls, run.audio_errors, playback.least_memory >> 20);
+    std::string problem = run.error;
+    if (problem.empty() && playback.seeks_done < playback.seeks.size()) problem = "not all jumps were made";
+    if (problem.empty() && std::llabs(playback.worst_landing_ms) > 50) problem = "a jump landed in the wrong place";
+    if (problem.empty() && (run.sync.samples() < 200 || std::fabs(run.sync.worst_ms()) > 100)) problem = "sound and picture are apart";
+    if (problem.empty() && run.audio_errors > 0) problem = "sound errors";
+    if (problem.empty() && swarm.held_up_ms() < kCutMs / 2) problem = "the cut was not noticed, so it proves nothing";
+    if (problem.empty() && run.longest_gap_us > (kCutMs + 5000) * 1000) problem = "it took too long to go on after the cut";
+    lines = {run.interrupted    ? "Stopped or used by hand: let it run to the end to finish the test"
+             : !problem.empty() ? "Film: " + problem
+                                : "It waited and went on. Confirm by eye and ear: beep with flash, also after the pause",
+             format("network away %u ms, picture stood %lu ms, %u stalls, slowest jump %u ms, sync worst %+.0f ms", swarm.held_up_ms(),
+                    run.longest_gap_us / 1000, playback.stats.stalls, playback.slowest_seek_ms, run.sync.worst_ms()),
+             format("%.1f MB of memory for %.1f MB, %u pieces, %u broken and fetched again, %u given up, %lu MB free",
+                    static_cast<double>(kPlaces * kPiece) / (1 << 20), static_cast<double>(size) / (1 << 20), s.fetched, s.spoiled, s.unwanted,
+                    playback.least_memory >> 20)};
+    finish(kPieces, run.interrupted ? Status::Incomplete : problem.empty() ? Status::Pass : Status::Fail);
+}
+
 void Tests::run_seek() {
     cards_[kSeek].lines = {"Opening, Circle stops"};
     draw();
@@ -819,6 +922,7 @@ void Tests::run_selected() {
         case kSpeed: run_speed(); break;
         case kTiming: run_timing(); break;
         case kServer: run_server(); break;
+        case kPieces: run_pieces(); break;
         case kHttps: run_http(card, kCinemetaUrl); break;
         case kApi: run_http(card, kApiUrl); break;
         case kTls: run_tls(); break;

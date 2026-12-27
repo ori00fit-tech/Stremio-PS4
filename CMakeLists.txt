@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stremio-ps4 VERSION 1.4.1 LANGUAGES C CXX)
+project(stremio-ps4 VERSION 1.4.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,6 +27,8 @@ set(CORE_SOURCES
   src/platform/files.cpp
   src/server/capacity.cpp
   src/server/local_server.cpp
+  src/server/piece_buffer.cpp
+  src/server/pretend_swarm.cpp
   src/server/socket.cpp
   src/player/frame_order.cpp
   src/player/run_check.cpp

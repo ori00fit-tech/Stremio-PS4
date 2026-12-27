@@ -29,6 +29,8 @@
 #include "platform/files.h"
 #include "server/capacity.h"
 #include "server/local_server.h"
+#include "server/piece_buffer.h"
+#include "server/pretend_swarm.h"
 #include "server/socket.h"
 #include "player/decoder_config.h"
 #include "player/frame_order.h"
@@ -551,6 +553,108 @@ void test_local_server() {
     local.stop();
     const Capacity c = measure_capacity(100);
     CHECK(c.connections == 100 && c.answered == 100 && c.no_waiting && c.datagrams && c.stopped_by.empty());
+}
+
+void test_piece_buffer() {
+    using namespace server;
+    using Job = PieceBuffer::Job;
+    const auto film = std::make_shared<Bytes>(100 * 1000 + 7);  // 101 pieces, the last has 7 bytes
+    const auto fill = [&](PieceBuffer& b, const Job& job) {
+        std::memcpy(job.place, &film->data[job.piece * 1000], job.size);
+        b.finish(job, true);
+    };
+    uint8_t out[5000];
+    {
+        // One after another, without threads: read_soon() with 1 ms only asks.
+        PieceBuffer b(film->size(), 1000, 8);
+        Job job, other;
+        CHECK(!b.take(job, 0));  // nobody has asked for anything
+        CHECK(b.read_soon(0, out, 10, 1) == -1 && b.take(job, 0) && job.piece == 0 && job.size == 1000);
+        CHECK(b.read_soon(0, out, 10, 1) == -1);  // hidden until it is complete
+        b.finish(job, false);
+        CHECK(b.read_soon(0, out, 10, 1) == -1 && b.take(job, 0) && job.piece == 0);  // spoiled: again
+        fill(b, job);
+        CHECK(b.read_soon(0, out, 10, 1) == 10 && std::memcmp(out, film->data.data(), 10) == 0);
+        // Reading on brings more in advance, but never more than there is room for.
+        uint32_t most = 0;
+        for (uint64_t at = 0; at + 500 <= 60000; at += 500) {
+            while (b.take(job, 0)) fill(b, job);
+            CHECK(b.read_soon(at, out, 500, 1) == 500 && std::memcmp(out, &film->data[at], 500) == 0);
+            most = std::max(most, b.stats().held);
+        }
+        CHECK(most == 8 && b.stats().waits == 3 && b.stats().fetched <= 70);
+        // A jump: what is being fetched there is given up as soon as somebody waits elsewhere.
+        std::vector<Job> old;
+        PieceBuffer c(film->size(), 1000, 4);
+        CHECK(c.read_soon(0, out, 1, 1) == -1);
+        while (c.take(other, 0)) old.push_back(other);
+        CHECK(!old.empty() && c.wanted(old[0]));
+        const uint64_t last = film->size() - 7;
+        platform::Thread reader;
+        std::atomic<int> got{0};
+        CHECK(reader.start("reader", 65536, [&] { got = c.read_soon(last, out, 100, 5000); }));
+        CHECK(c.take(job, 2000) && job.piece == 100 && job.size == 7);
+        fill(c, job);
+        reader.join();
+        CHECK(got == 7 && std::memcmp(out, &film->data[last], 7) == 0);
+        CHECK(c.read_soon(film->size(), out, 1, 1) == 0);
+        for (const Job& j : old) c.finish(j, false);
+    }
+    {
+        // Many readers, broken pieces, less memory than film. Each byte has to be right.
+        PieceBuffer b(film->size(), 1000, 9);
+        PretendSwarm swarm(b, *film, 1000, {0, 0, 7});
+        CHECK(swarm.start());
+        platform::Thread readers[4];
+        std::atomic<int> wrong{0};
+        for (int r = 0; r < 4; ++r)
+            CHECK(readers[r].start("reader", 65536, [&, r] {
+                std::mt19937 rng(static_cast<unsigned>(r));
+                std::vector<uint8_t> mine(5000);
+                uint64_t at = 0;
+                for (int i = 0; i < 400; ++i) {
+                    if (i % 20 == 0) at = rng() % film->size();
+                    const auto want = static_cast<uint32_t>(std::min<uint64_t>(1 + rng() % mine.size(), film->size() - at));
+                    if (want == 0 || b.read(at, mine.data(), want) != static_cast<int32_t>(want) || std::memcmp(mine.data(), &film->data[at], want) != 0) wrong += want != 0;
+                    at += want;
+                }
+            }));
+        for (auto& r : readers) r.join();
+        const auto s = b.stats();
+        CHECK(wrong == 0 && s.spoiled > 0 && s.held <= s.places && s.places == 9);
+        // Through the server, twice at the same time.
+        LocalServer local;
+        const auto shared = std::shared_ptr<player::ByteSource>(&b, [](player::ByteSource*) {});
+        CHECK(local.start());
+        const std::string path = local.add(shared).substr(local.address().size());
+        Visitor v(local.port()), w(local.port());
+        std::string head, body;
+        for (Visitor* one : {&v, &w}) one->say("GET " + path + " HTTP/1.1\r\n\r\n");
+        for (Visitor* one : {&v, &w}) CHECK(one->hear(head, body) && body == std::string(film->data.begin(), film->data.end()));
+        local.stop();
+        CHECK(b.read(0, out, 1) == -1);  // the server has ended it
+    }
+    {
+        // The network goes away and comes back; nobody who waits is forgotten.
+        PieceBuffer b(film->size(), 1000, 8);
+        PretendSwarm swarm(b, *film, 1000, {});
+        swarm.cut(0, 400);
+        CHECK(swarm.start());
+        CHECK(b.read_soon(50000, out, 100, 50) == -1);
+        CHECK(b.read(50000, out, 5000) == 5000 && std::memcmp(out, &film->data[50000], 5000) == 0);
+        CHECK(swarm.held_up_ms() > 200 && b.stats().longest_wait_ms > 200);
+        // Ending it does not wait for the network.
+        swarm.cut(0, 60000);
+        platform::Thread reader;
+        std::atomic<int> got{0};
+        CHECK(reader.start("reader", 65536, [&] { got = b.read(0, out, 100); }));
+        platform::sleep_us(30 * 1000);
+        const uint64_t from = platform::now_us();
+        b.cancel();
+        reader.join();
+        swarm.stop();
+        CHECK(got == -1 && platform::now_us() - from < 1000 * 1000);
+    }
 }
 
 void test_server() {
@@ -1925,6 +2029,7 @@ int main(int argc, char** argv) {
     test_log_text();
     test_vobsub();
     test_local_server();
+    test_piece_buffer();
     test_server();
     test_streams();
     test_subtitle_pictures();
