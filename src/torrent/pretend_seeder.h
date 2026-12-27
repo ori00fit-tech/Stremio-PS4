@@ -23,6 +23,7 @@ public:
         uint32_t bytes_a_second = 0;  // 0: as fast as it goes
         uint32_t break_every = 0;     // each so-manieth block is wrong, 0: none
         uint32_t quit_after = 0;      // blocks; then it hangs up and is gone, 0: never
+        uint32_t far_ms = 0;          // for how long a question and its answer travel
     };
     PretendSeeder(std::shared_ptr<player::ByteSource> file, std::string info, uint32_t piece_length, Manners manners);
     ~PretendSeeder() { stop(); }

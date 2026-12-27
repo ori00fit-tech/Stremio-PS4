@@ -44,6 +44,8 @@ public:
     // Suppliers, on any thread. The most urgent piece; waits up to `wait_ms` for one.
     // False when there is none now. finish() is due for each.
     bool take(Job& job, uint32_t wait_ms);
+    // Only one that somebody waits for now. Does not wait.
+    bool take_awaited(Job& job);
     // Whether to go on. Not after a jump, while somebody waits for a piece that nobody fetches.
     bool wanted(const Job& job) const;
     bool urgent(const Job& job) const;  // somebody waits for it now
@@ -74,7 +76,8 @@ private:
     bool in_reach(uint64_t piece) const;
     bool awaited(uint64_t piece) const;
     int place_for(bool urgent) const;
-    bool choose(uint64_t& piece, int& place) const;
+    bool choose(uint64_t& piece, int& place, bool only_awaited = false) const;
+    void load(uint64_t piece, int place, Job& job);
     uint32_t length(uint64_t piece) const;
 
     const uint64_t size_, pieces_;

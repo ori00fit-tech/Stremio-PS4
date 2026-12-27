@@ -85,7 +85,7 @@ int PieceBuffer::place_for(bool urgent) const {
     return !urgent && free < 2 ? -1 : best;
 }
 
-bool PieceBuffer::choose(uint64_t& piece, int& place) const {
+bool PieceBuffer::choose(uint64_t& piece, int& place, bool only_awaited) const {
     // Those who wait first, and of them those where the film is read now: others may have
     // been left behind by a jump.
     const Head& main = main_head();
@@ -99,6 +99,7 @@ bool PieceBuffer::choose(uint64_t& piece, int& place) const {
         found = true;
     }
     if (found && (place = place_for(true)) >= 0) return true;
+    if (only_awaited) return false;
     if (!main.used || (place = place_for(false)) < 0) return false;
     // Then what comes next, at the head used last before the others.
     std::vector<const Head*> order;
@@ -162,6 +163,23 @@ bool PieceBuffer::cancelled() const {
     return cancelled_;
 }
 
+void PieceBuffer::load(uint64_t piece, int place, Job& job) {
+    Place& p = places_[static_cast<size_t>(place)];
+    if (p.state != State::Empty) index_.erase(p.piece);
+    p = {State::Loading, piece, ++tick_};
+    index_[piece] = place;
+    job = {piece, &data_[static_cast<size_t>(place) * piece_size_], length(piece)};
+}
+
+bool PieceBuffer::take_awaited(Job& job) {
+    const platform::Lock lock(mutex_);
+    uint64_t piece = 0;
+    int place = -1;
+    if (cancelled_ || awaited_.empty() || !choose(piece, place, true)) return false;
+    load(piece, place, job);
+    return true;
+}
+
 bool PieceBuffer::take(Job& job, uint32_t wait_ms) {
     const uint64_t until = platform::now_us() + uint64_t{wait_ms} * 1000;
     const platform::Lock lock(mutex_);
@@ -170,11 +188,7 @@ bool PieceBuffer::take(Job& job, uint32_t wait_ms) {
         uint64_t piece = 0;
         int place = -1;
         if (choose(piece, place)) {
-            Place& p = places_[static_cast<size_t>(place)];
-            if (p.state != State::Empty) index_.erase(p.piece);
-            p = {State::Loading, piece, ++tick_};
-            index_[piece] = place;
-            job = {piece, &data_[static_cast<size_t>(place) * piece_size_], length(piece)};
+            load(piece, place, job);
             return true;
         }
         const uint64_t now = platform::now_us();

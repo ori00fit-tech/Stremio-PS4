@@ -4,6 +4,7 @@
 // other peers. One thread speaks with all of them.
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <list>
@@ -106,6 +107,10 @@ private:
         std::vector<uint64_t> givers;      // peers, of each block
         uint32_t left = 0;
         bool urgent = false;
+        double rate = 0, best = 0;         // of those who have it: together, and of the quickest
+        Sha1 sum;                          // of the first `summed` blocks
+        uint32_t summed = 0;
+        bool preferred = false;            // others have made room for it
     };
 
     void run();
@@ -116,7 +121,16 @@ private:
     bool message(Peer& peer, const char* data, size_t size, uint64_t now);
     bool extended(Peer& peer, const char* data, size_t size, uint64_t now);
     bool block(Peer& peer, uint64_t piece, uint32_t begin, const char* data, size_t size, uint64_t now);
+    // Checksums are made in small portions: a large piece at once would stop everything.
+    bool check_pieces();
     void complete(Active& active);
+    double speed(const Peer& peer) const { return peer.received ? std::max(peer.rate, 100.0) : usual_rate_; }
+    double seconds_for(const Peer& peer, size_t blocks) const { return static_cast<double>(blocks) * kBlock / speed(peer); }
+    void measure(Active& active) const;
+    void add(const server::PieceBuffer::Job& job);
+    void ask(Peer& peer, Active& active, uint32_t block, uint64_t now);
+    void help_urgent(uint64_t now);
+    void prefer(Active& active);
     void ban(uint64_t peer);
     void ask_metadata(Peer& peer, uint64_t now);
     void metadata_arrived();
@@ -146,7 +160,7 @@ private:
         std::vector<uint64_t> givers, sums;
     };
     std::multimap<uint64_t, Suspects> suspects_;
-    double best_rate_ = 0;  // of one peer
+    double usual_rate_ = 50000;  // of one peer, for those who have not given anything yet
     std::string metadata_;
     std::vector<uint8_t> metadata_done_;
     std::vector<uint64_t> metadata_givers_;

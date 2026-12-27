@@ -32,21 +32,33 @@ void add_block(uint32_t (&h)[5], const uint8_t* p) {
 }
 }  // namespace
 
-Hash sha1(const void* data, size_t size) {
-    uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+void Sha1::add(const void* data, size_t size) {
     const auto* p = static_cast<const uint8_t*>(data);
-    size_t left = size;
-    for (; left >= 64; left -= 64, p += 64) add_block(h, p);
+    size_ += size;
+    for (; size >= 64; size -= 64, p += 64) add_block(h_, p);
+    if (size) std::memcpy(rest_, p, size);
+}
+
+Hash Sha1::result() const {
+    uint32_t h[5];
+    std::memcpy(h, h_, sizeof h);
+    const size_t left = size_ % 64;
     uint8_t end[128] = {};
-    if (left) std::memcpy(end, p, left);
+    std::memcpy(end, rest_, left);
     end[left] = 0x80;
     const size_t length = left < 56 ? 64 : 128;
-    const uint64_t bits = uint64_t{size} * 8;
+    const uint64_t bits = size_ * 8;
     for (size_t i = 0; i < 8; ++i) end[length - 1 - i] = static_cast<uint8_t>(bits >> (8 * i));
     for (size_t at = 0; at < length; at += 64) add_block(h, end + at);
     Hash out;
     for (size_t i = 0; i < 20; ++i) out[i] = static_cast<uint8_t>(h[i / 4] >> (24 - 8 * (i % 4)));
     return out;
+}
+
+Hash sha1(const void* data, size_t size) {
+    Sha1 sum;
+    sum.add(data, size);
+    return sum.result();
 }
 
 }  // namespace torrent

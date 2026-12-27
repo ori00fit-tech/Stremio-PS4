@@ -131,7 +131,7 @@ void PretendSeeder::serve(int socket) {
     if (!send_all(socket, out)) return;
     if (server::do_not_wait(socket) < 0) return;
     uint64_t free_at_us = 0;
-    std::deque<std::string> wishes;  // piece, place and length, 12 bytes
+    std::deque<std::pair<std::string, uint64_t>> wishes;  // piece, place and length, 12 bytes; not before
     in.clear();
     while (!stopped_) {
         char chunk[4096];
@@ -144,15 +144,16 @@ void PretendSeeder::serve(int socket) {
             if (in.size() < 4 + size) break;
             const std::string body = in.substr(4, size);
             in.erase(0, 4 + size);
-            if (size == 13 && body[0] == 6) wishes.push_back(body.substr(1));
-            if (size == 13 && body[0] == 8) wishes.erase(std::remove(wishes.begin(), wishes.end(), body.substr(1)), wishes.end());
+            if (size == 13 && body[0] == 6) wishes.emplace_back(body.substr(1), platform::now_us() + uint64_t{manners_.far_ms} * 1000);
+            if (size == 13 && body[0] == 8) 
+                wishes.erase(std::remove_if(wishes.begin(), wishes.end(), [&](const auto& w) { return w.first == body.substr(1); }), wishes.end());
             if (size > 2 && body[0] == 20 && body[1] == 3 && !send_all(socket, part_of_description(body))) return;
         }
-        if (wishes.empty() || platform::now_us() < free_at_us) {
+        if (wishes.empty() || platform::now_us() < std::max(free_at_us, wishes.front().second)) {
             if (n < 0) platform::sleep_us(2000);
             continue;
         }
-        const std::string wish = wishes.front();
+        const std::string wish = wishes.front().first;
         wishes.pop_front();
         const uint32_t length = get32(wish, 8);
         std::string data(std::min(length, kBlock), '\0');

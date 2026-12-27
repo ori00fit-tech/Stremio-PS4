@@ -97,7 +97,12 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     const ServerWatch& watch = *watch_;
     if (stream.server) watch_->start(stream.url);
     else watch_->done = true;
-    const auto news = [&] { return torrent ? torrent::status_text(torrent->stats()) : watch.text(); };
+    const auto news = [&] {
+        if (!torrent) return watch.text();
+        const auto file = torrent->film();
+        const uint64_t ms = player_.duration_ms();
+        return torrent::status_text(torrent->stats(), file && ms ? static_cast<double>(file->size()) * 1000 / static_cast<double>(ms) : 0);
+    };
     uint64_t news_at = 0;
     std::string opening_text, latest;
     player::Source source;

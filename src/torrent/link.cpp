@@ -55,8 +55,8 @@ bool parse_link(const std::string& address, Source& out) {
     return true;
 }
 
-std::string status_text(const Stats& s) {
-    char line[128];
+std::string status_text(const Stats& s, double film_rate) {
+    char line[160];
     const auto people = [](int n) { return n == 1 ? "person" : "people"; };
     if (s.state == State::Searching || s.state == State::Idle) {
         if (s.known == 0) return "Looking for people who share it...";
@@ -68,6 +68,11 @@ std::string status_text(const Stats& s) {
         std::snprintf(line, sizeof line, "Connected to %d %s, nobody gives anything yet", s.connected, people(s.connected));
     } else {
         std::snprintf(line, sizeof line, "%d %s, %.1f MB a second", s.giving, s.giving == 1 ? "person shares it with you" : "people share it with you", s.bytes_a_second / 1e6);
+        if (film_rate > 0) {
+            char more[48];
+            std::snprintf(more, sizeof more, "; the film takes %.1f", film_rate / 1e6);
+            return std::string(line) + more;
+        }
     }
     return line;
 }

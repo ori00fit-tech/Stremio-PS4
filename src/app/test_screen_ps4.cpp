@@ -40,6 +40,7 @@
 #include "server/piece_buffer.h"
 #include "server/pretend_swarm.h"
 #include "stremio/addons/manifest.h"
+#include "torrent/heavy_check.h"
 #include "torrent/link.h"
 #include "torrent/pretend_seeder.h"
 #include "torrent/torrent.h"
@@ -113,7 +114,7 @@ public:
     void run(const std::string& crash_report);
 
 private:
-    enum Card { kServer, kPieces, kTorrent, kSintel, kDeep, kTracks, kKeyboard, kFull, kHls, kSeek, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
+    enum Card { kServer, kPieces, kTorrent, kHeavy, kSintel, kDeep, kTracks, kKeyboard, kFull, kHls, kSeek, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
     struct Seek { uint64_t at_ms, to_ms; };
     struct Choice { uint64_t at_ms; int audio, subtitles; };
     struct Playback {
@@ -166,6 +167,7 @@ private:
     void run_pieces();
     bool open_torrent(Card card, torrent::Torrent& engine, std::string& problem);
     void run_torrent();
+    void run_heavy();
     void run_sintel();
     std::string check_server(server::LocalServer& local, const std::string& film, player::ByteSource& file, std::string& numbers);
     static std::string seek_problem(const player::Run& run, const Playback& playback);
@@ -190,6 +192,7 @@ private:
         {"Server inside the console", Status::Idle, {"No computer: requests, many connections, then a film from 127.0.0.1 with jumps, 20 s"}},
         {"Server with little memory and a bad network", Status::Idle, {"The bad network is only played: slow, broken pieces, 4 s without any. The film must wait and go on"}},
         {"Torrent, without the internet", Status::Idle, {"Our engine and five who share the clip, all in here: one is slow, one lies, one leaves"}},
+        {"Torrent as heavy as 1080p, without the internet", Status::Idle, {"12 Mbit/s from sixteen who share, 64 MB of memory, no picture. About 25 s"}},
         {"Torrent from the internet: Sintel", Status::Idle, {"A free film (Creative Commons, Blender). Needs about 30 MB; one minute, with a jump"}},
         {"HEVC 10-bit 1080p with sound, from the PKG", Status::Idle, {"No network: one beep and one flash every second"}},
         {"Sound tracks and subtitles, from the PKG", Status::Idle, {"Changes both by itself: high beeps first, low beeps after 9 s"}},
@@ -874,6 +877,35 @@ void Tests::run_torrent() {
     finish(kTorrent, run.interrupted ? Status::Incomplete : problem.empty() ? Status::Pass : Status::Fail);
 }
 
+// Numbers only: how much of this the console can do.
+void Tests::run_heavy() {
+    auto& lines = cards_[kHeavy].lines;
+    lines = {"Preparing 96 MB..."};
+    draw();
+    const size_t before = platform::free_memory().application;
+    size_t least = before;
+    uint64_t drawn_at = 0;
+    const torrent::HeavyResult r = torrent::check_heavy(64 * 1024 * 1024, [&](const torrent::Stats& s) {
+        const uint64_t now = sceKernelGetProcessTime();
+        least = std::min(least, platform::free_memory().application);
+        if (now - drawn_at > 500 * 1000) {
+            drawn_at = now;
+            sceSystemServicePowerTick();
+            lines = {"Reading at the speed of the film, Circle stops", describe(s)};
+            draw();
+        }
+        pad_.poll();
+        return !(pad_.pressed() & ORBIS_PAD_BUTTON_CIRCLE);
+    });
+    app::logf("torrent: heavy: %s", describe(r.stats).c_str());
+    const bool stopped = r.error == "stopped";
+    lines = {r.error.empty() ? "The engine keeps up with 12 Mbit/s" : "Engine: " + r.error,
+             format("first bytes %u ms, jump %u ms, waited %u ms; %.1f MB, %.1f wasted, loop at most %u ms", r.first_ms, r.jump_ms, r.waited_ms,
+                    static_cast<double>(r.stats.received) / 1e6, static_cast<double>(r.stats.wasted) / 1e6, r.stats.longest_loop_ms),
+             format("memory: %lu MB free before, at least %lu MB during it", before >> 20, least >> 20)};
+    finish(kHeavy, stopped ? Status::Incomplete : r.error.empty() ? Status::Pass : Status::Fail);
+}
+
 // Real people on the internet. The film may be shared by everybody.
 void Tests::run_sintel() {
     auto& lines = cards_[kSintel].lines;
@@ -1086,6 +1118,7 @@ void Tests::run_selected() {
         case kServer: run_server(); break;
         case kPieces: run_pieces(); break;
         case kTorrent: run_torrent(); break;
+        case kHeavy: run_heavy(); break;
         case kSintel: run_sintel(); break;
         case kHttps: run_http(card, kCinemetaUrl); break;
         case kApi: run_http(card, kApiUrl); break;

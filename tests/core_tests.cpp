@@ -719,6 +719,16 @@ void test_torrent_parts() {
     CHECK(status_text(s) == "12 people found, connecting...");
     s.state = State::Ready, s.connected = 3, s.giving = 1, s.bytes_a_second = 1.26e6;
     CHECK(status_text(s) == "1 person shares it with you, 1.3 MB a second");
+    CHECK(status_text(s, 1.5e6) == "1 person shares it with you, 1.3 MB a second; the film takes 1.5");
+    std::string text(1000, 'x');
+    for (size_t i = 0; i < text.size(); ++i) text[i] = static_cast<char>(i * 7);
+    for (const size_t size : {0, 1, 55, 56, 63, 64, 65, 119, 120, 128, 700, 1000}) {
+        Sha1 sum;
+        size_t at = 0;
+        for (; at + 128 < size; at += 128) sum.add(text.data() + at, 128);
+        sum.add(text.data() + at, size - at);
+        CHECK(sum.result() == sha1(text.data(), size));
+    }
     CHECK(!parse_answer("d14:failure reason2:noe", peers, interval) && !parse_answer("<html>", peers, interval));
 }
 
@@ -775,6 +785,30 @@ void test_torrent() {
         reader.join();
         CHECK(done && platform::now_us() - from < 2000 * 1000);
         CHECK(f->read(0, out.data(), 1) == -1);  // still safe to hold
+    }
+    {
+        // Far away and slow. A jump comes while all of them are busy with what follows the
+        // old place: the new piece goes first. One piece takes 0.2 s on this line.
+        std::vector<std::unique_ptr<PretendSeeder>> sharing;
+        std::vector<Address> peers;
+        for (int i = 0; i < 5; ++i) {
+            sharing.push_back(std::make_unique<PretendSeeder>(film, info, kPiece, PretendSeeder::Manners{40000u + 20000u * i, 0, 0, 80}));
+            CHECK(sharing.back()->start());
+            peers.push_back({server::kLoopback, sharing.back()->port()});
+        }
+        source.trackers = {};
+        Torrent t(options);
+        CHECK(t.start(source));
+        t.add_peers(peers);
+        const auto f = TorrentIo(t).open("");
+        CHECK(f && right(*f, 0));
+        uint8_t byte = 0;
+        for (const uint64_t at : {2500000u, 900000u, 1700000u}) {
+            platform::sleep_us(300 * 1000);
+            const uint64_t from = platform::now_us();
+            CHECK(f->read(at, &byte, 1) == 1 && byte == film->data[at]);
+            CHECK(platform::now_us() - from < 1500 * 1000);
+        }
     }
     {
         // It says why it does not work.
