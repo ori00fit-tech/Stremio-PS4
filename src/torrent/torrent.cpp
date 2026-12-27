@@ -161,7 +161,10 @@ void Torrent::run() {
         bool busy = false;
         if (now - managed_us_ >= kSecond / 10) manage(now);
         // Before the peers go on with what they have.
-        if (server::PieceBuffer::Job job; state_ == State::Ready && active_.size() < 2 * kMostActive && buffer_->take_awaited(job)) add(job);
+        if (server::PieceBuffer::Job job; state_ == State::Ready && active_.size() < 2 * kMostActive && buffer_->take_awaited(job)) {
+            add(job);
+            sort_active();
+        }
         for (auto p = peers_.begin(); p != peers_.end();) {
             if (pump(*p, now, busy)) {
                 ++p;
@@ -225,6 +228,10 @@ void Torrent::manage(uint64_t now) {
         }
         buffer_->finish(a->job, false);  // the film is read elsewhere now
         a = active_.erase(a);
+    }
+    if (state_ == State::Ready) {
+        sort_active();
+        take_sooner();
     }
     help_urgent(now);
     if (state_ == State::Searching && now - started_us_ > uint64_t{options_.give_up_ms} * 1000)
@@ -501,6 +508,25 @@ void Torrent::release_all(Peer& peer) {
     peer.requests.clear();
 }
 
+// After a jump there is still enough to ask for at the old place: what comes next at the
+// new one does not wait until that is done.
+void Torrent::take_sooner() {
+    server::PieceBuffer::Job job;
+    while (active_.size() < kMostActive) {
+        uint64_t last = 0;
+        for (const Active& a : active_)
+            if (std::any_of(a.asked.begin(), a.asked.end(), [&](const uint8_t& n) { return n == 0 && !a.done[static_cast<size_t>(&n - a.asked.data())]; })) last = std::max(last, a.order);
+        if (last == 0 || !buffer_->take_before(job, last)) return;
+        add(job);
+        sort_active();
+    }
+}
+
+void Torrent::sort_active() {
+    for (Active& a : active_) a.order = buffer_->order(a.job);
+    active_.sort([](const Active& a, const Active& b) { return a.order < b.order; });
+}
+
 void Torrent::measure(Active& a) const {
     a.rate = a.best = 0;
     for (const Peer& p : peers_) {
@@ -537,9 +563,9 @@ void Torrent::ask_blocks(Peer& peer, uint64_t now) {
     // The first pieces are needed soon. They are complete when the slowest block is there:
     // each peer takes only what it can bring in the time that all of them need together.
     constexpr int kSoon = 2, kNear = 4;
-    const auto in_time = [&](const Active& a) {
+    const auto in_time = [&](const Active& a, size_t blocks) {
         const double all = static_cast<double>(a.left) * kBlock / std::max(a.rate, 1.0);
-        return seconds_for(peer, peer.requests.size() + 1) <= all * 1.3 + 0.2;
+        return seconds_for(peer, blocks) <= all * 1.3 + 0.2;
     };
     while (peer.requests.size() < depth) {
         bool found = false;
@@ -555,9 +581,10 @@ void Torrent::ask_blocks(Peer& peer, uint64_t now) {
                 const bool soon = urgent || place <= kSoon;
                 for (uint32_t b = 0; b < a.asked.size() && peer.requests.size() < depth; ++b) {
                     if (a.done[b] || a.asked[b] != 0) continue;
-                    if (soon && !peer.requests.empty() && !in_time(a)) {
-                        // Nothing else before what somebody waits for: its turn comes soon.
-                        if (urgent) return;
+                    if (soon && !peer.requests.empty() && !in_time(a, peer.requests.size() + 1)) {
+                        // Nothing else before it if its turn comes soon: a line that is
+                        // always full of later pieces would never have time for this one.
+                        if (urgent || in_time(a, 1)) return;
                         break;
                     }
                     ask(peer, a, b, now);

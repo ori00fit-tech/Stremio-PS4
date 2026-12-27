@@ -110,6 +110,7 @@ private:
         double rate = 0, best = 0;         // of those who have it: together, and of the quickest
         Sha1 sum;                          // of the first `summed` blocks
         uint32_t summed = 0;
+        uint64_t order = 0;                // of the buffer: smaller is needed sooner
         bool preferred = false;            // others have made room for it
     };
 
@@ -131,6 +132,8 @@ private:
     void ask(Peer& peer, Active& active, uint32_t block, uint64_t now);
     void help_urgent(uint64_t now);
     void prefer(Active& active);
+    void sort_active();
+    void take_sooner();
     void ban(uint64_t peer);
     void ask_metadata(Peer& peer, uint64_t now);
     void metadata_arrived();

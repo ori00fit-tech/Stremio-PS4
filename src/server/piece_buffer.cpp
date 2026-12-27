@@ -8,6 +8,7 @@ namespace server {
 namespace {
 constexpr uint32_t kLookUs = 100 * 1000;     // nobody sleeps longer without looking around
 constexpr uint64_t kSameTime = 24;           // reads: heads that are used in turns
+constexpr uint32_t kLarge = 1024 * 1024;     // a piece that takes a while: the next one is begun with it
 }  // namespace
 
 PieceBuffer::PieceBuffer(uint64_t size, uint32_t piece_size, uint32_t places)
@@ -44,7 +45,7 @@ void PieceBuffer::move_head(uint64_t position, uint32_t size) {
         if (position + size > head->next && (position + size) / piece_size_ != head->next / piece_size_) head->ahead = std::min(most, head->ahead * 2);
     } else {
         head = std::min_element(heads_, heads_ + kHeads, [](const Head& a, const Head& b) { return a.used < b.used; });
-        head->ahead = 1;
+        head->ahead = piece_size_ >= kLarge && most >= 4 ? 2 : 1;
     }
     head->next = position + size;
     head->used = ++tick_;
@@ -207,6 +208,34 @@ bool PieceBuffer::wanted(const Job& job) const {
 bool PieceBuffer::urgent(const Job& job) const {
     const platform::Lock lock(mutex_);
     return awaited(job.piece);
+}
+
+uint64_t PieceBuffer::order(const Job& job) const {
+    const platform::Lock lock(mutex_);
+    return order_of(job.piece);
+}
+
+bool PieceBuffer::take_before(Job& job, uint64_t order) {
+    const platform::Lock lock(mutex_);
+    uint64_t piece = 0;
+    int place = -1;
+    if (cancelled_ || !choose(piece, place) || order_of(piece) >= order) return false;
+    load(piece, place, job);
+    return true;
+}
+
+uint64_t PieceBuffer::order_of(uint64_t piece) const {
+    if (awaited(piece)) return 0;
+    uint64_t best = UINT64_MAX;
+    if (!in_reach(piece)) return best;
+    for (const Head& h : heads_) {
+        const uint64_t from = h.next / piece_size_;
+        if (!h.used || piece < from || piece > from + h.ahead) continue;
+        // At the head used last before the others.
+        const auto newer = static_cast<uint64_t>(std::count_if(heads_, heads_ + kHeads, [&](const Head& o) { return o.used > h.used; }));
+        best = std::min(best, 1 + (newer << 40) + piece - from);
+    }
+    return best;
 }
 
 void PieceBuffer::finish(const Job& job, bool good) {

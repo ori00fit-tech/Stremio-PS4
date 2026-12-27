@@ -587,6 +587,16 @@ void test_piece_buffer() {
             most = std::max(most, b.stats().held);
         }
         CHECK(most == 8 && b.stats().waits == 3 && b.stats().fetched <= 70);
+        {
+            // After a jump what comes next there is needed sooner than the rest of the old place.
+            PieceBuffer d(film->size(), 1000, 16);
+            Job left, here, next;
+            CHECK(d.read_soon(0, out, 10, 1) == -1 && d.take(here, 0) && d.take(left, 0) && left.piece == 1);
+            CHECK(d.order(left) > 0 && !d.take_before(next, d.order(left)));  // nothing is sooner
+            CHECK(d.read_soon(50000, out, 10, 1) == -1 && d.take(here, 0) && here.piece == 50);
+            CHECK(d.take_before(next, d.order(left)) && next.piece == 51);
+            CHECK(d.order(here) < d.order(next) && d.order(next) < d.order(left));
+        }
         // A jump: what is being fetched there is given up as soon as somebody waits elsewhere.
         std::vector<Job> old;
         PieceBuffer c(film->size(), 1000, 4);

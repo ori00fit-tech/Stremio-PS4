@@ -46,9 +46,13 @@ public:
     bool take(Job& job, uint32_t wait_ms);
     // Only one that somebody waits for now. Does not wait.
     bool take_awaited(Job& job);
+    // Only one that is needed sooner than `order`. Does not wait.
+    bool take_before(Job& job, uint64_t order);
     // Whether to go on. Not after a jump, while somebody waits for a piece that nobody fetches.
     bool wanted(const Job& job) const;
     bool urgent(const Job& job) const;  // somebody waits for it now
+    // Smaller: needed sooner. What a jump left behind comes last.
+    uint64_t order(const Job& job) const;
     // `good`: complete and what it should be. Otherwise it is fetched again.
     void finish(const Job& job, bool good);
     bool cancelled() const;
@@ -74,6 +78,7 @@ private:
     void move_head(uint64_t position, uint32_t size);
     const Head& main_head() const;
     bool in_reach(uint64_t piece) const;
+    uint64_t order_of(uint64_t piece) const;
     bool awaited(uint64_t piece) const;
     int place_for(bool urgent) const;
     bool choose(uint64_t& piece, int& place, bool only_awaited = false) const;

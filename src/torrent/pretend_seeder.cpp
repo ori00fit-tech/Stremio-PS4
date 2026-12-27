@@ -145,7 +145,7 @@ void PretendSeeder::serve(int socket) {
             const std::string body = in.substr(4, size);
             in.erase(0, 4 + size);
             if (size == 13 && body[0] == 6) wishes.emplace_back(body.substr(1), platform::now_us() + uint64_t{manners_.far_ms} * 1000);
-            if (size == 13 && body[0] == 8) 
+            if (size == 13 && body[0] == 8)
                 wishes.erase(std::remove_if(wishes.begin(), wishes.end(), [&](const auto& w) { return w.first == body.substr(1); }), wishes.end());
             if (size > 2 && body[0] == 20 && body[1] == 3 && !send_all(socket, part_of_description(body))) return;
         }
