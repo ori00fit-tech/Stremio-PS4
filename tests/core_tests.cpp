@@ -27,6 +27,9 @@
 #include "network/patience.h"
 #include "network/web.h"
 #include "platform/files.h"
+#include "server/capacity.h"
+#include "server/local_server.h"
+#include "server/socket.h"
 #include "player/decoder_config.h"
 #include "player/frame_order.h"
 #include "player/hevc_sps.h"
@@ -407,6 +410,147 @@ void test_vobsub() {
     }
     decoder.open("size: 99999999x-3\npalette:", 0, 0, true);
     CHECK(decoder.decode(packet.data(), packet.size(), picture, from, to) && picture->width == 720 && picture->colors[1] == 0x88FFFFFF);
+}
+
+// The server inside the application, spoken to with plain sockets.
+struct Bytes : player::ByteSource {
+    explicit Bytes(size_t n) : data(n) { for (size_t i = 0; i < n; ++i) data[i] = static_cast<uint8_t>(i * 31 + i / 251); }
+    uint64_t size() const override { return data.size(); }
+    int32_t read(uint64_t at, uint8_t* out, uint32_t size) override {
+        while (waits && !cancelled) platform::sleep_us(1000);
+        if (cancelled) return -1;
+        const auto n = static_cast<uint32_t>(std::min<uint64_t>(size, data.size() - at));
+        std::memcpy(out, data.data() + at, n);
+        return static_cast<int32_t>(n);
+    }
+    void cancel() override { cancelled = true; }
+    std::vector<uint8_t> data;
+    std::atomic<bool> waits{false}, cancelled{false};
+};
+
+struct Visitor {
+    explicit Visitor(uint16_t port) : s(server::open_socket(true)) { CHECK(server::connect_to(s, server::kLoopback, port) >= 0); }
+    ~Visitor() { server::close_socket(s); }
+    void say(const std::string& text) { server::send_some(s, text.data(), text.size()); }
+    bool more() {
+        char chunk[4096];
+        const int64_t n = server::receive(s, chunk, sizeof chunk);
+        if (n > 0) got.append(chunk, static_cast<size_t>(n));
+        return n > 0;
+    }
+    // One answer; the body as long as the head says, unless it has none.
+    bool hear(std::string& head, std::string& body, bool has_body = true) {
+        size_t end;
+        while ((end = got.find("\r\n\r\n")) == std::string::npos)
+            if (!more()) return false;
+        head = got.substr(0, end + 4);
+        got.erase(0, end + 4);
+        const size_t length = has_body ? std::strtoul(head.c_str() + head.find("Content-Length: ") + 16, nullptr, 10) : 0;
+        while (got.size() < length)
+            if (!more()) return false;
+        body = got.substr(0, length);
+        got.erase(0, length);
+        return true;
+    }
+    int s;
+    std::string got;
+};
+
+void test_local_server() {
+    using namespace server;
+    uint64_t a = 0, b = 0;
+    CHECK(parse_range("bytes=0-0", 10, a, b) == server::Range::Part && a == 0 && b == 0);
+    CHECK(parse_range("bytes=4-", 10, a, b) == server::Range::Part && a == 4 && b == 9);
+    CHECK(parse_range("Bytes=4-99", 10, a, b) == server::Range::Part && a == 4 && b == 9);
+    CHECK(parse_range("bytes=-3", 10, a, b) == server::Range::Part && a == 7 && b == 9);
+    CHECK(parse_range("bytes=-30", 10, a, b) == server::Range::Part && a == 0 && b == 9);
+    for (const char* none : {"bytes=10-", "bytes=-0", "bytes=99-100"}) CHECK(parse_range(none, 10, a, b) == server::Range::Impossible);
+    CHECK(parse_range("bytes=0-", 0, a, b) == server::Range::Impossible);
+    for (const char* odd : {"", "bytes=", "bytes=-", "bytes=5-2", "bytes=1-2,4-5", "bytes=a-b", "items=1-2", "bytes=99999999999999999999-"})
+        CHECK(parse_range(odd, 10, a, b) == server::Range::Whole && a == 0 && b == 9);
+    server::Request r;
+    CHECK(parse_request("GET /stream/1?x=y HTTP/1.1\r\nRANGE:  bytes=1-2 \r\n\r\n", r) && r.path == "/stream/1" && r.range == "bytes=1-2" && r.keep);
+    CHECK(parse_request("GET / HTTP/1.0\r\n\r\n", r) && !r.keep);
+    for (const char* bad : {"", "\r\n\r\n", "GET\r\n\r\n", "GET / HTTP/2\r\n\r\n", "GET x HTTP/1.1\r\n\r\n", "GET / HTTP/1.1\r\nno colon\r\n\r\n",
+                            "GET / HTTP/1.1\r\nContent-Length: 5\r\n\r\n"})
+        CHECK(!parse_request(bad, r));
+
+    LocalServer local;
+    CHECK(local.start());
+    const auto film = std::make_shared<Bytes>(700001);
+    const std::string address = local.add(film), path = address.substr(local.address().size());
+    const std::string all(film->data.begin(), film->data.end());
+    std::string head, body;
+    {
+        // All on one connection, the last two sent together.
+        Visitor v(local.port());
+        v.say("GET /health HTTP/1.1\r\n\r\n");
+        CHECK(v.hear(head, body) && head.find(" 200 ") != std::string::npos && body.find("\"streams\":1") != std::string::npos);
+        v.say("GET " + path + " HTTP/1.1\r\n\r\n");
+        CHECK(v.hear(head, body) && head.find(" 200 ") != std::string::npos && body == all);
+        v.say("GET " + path + " HTTP/1.1\r\nRange: bytes=130000-400000\r\n\r\n");
+        CHECK(v.hear(head, body) && head.find(" 206 ") != std::string::npos && body == all.substr(130000, 270001));
+        CHECK(head.find("Content-Range: bytes 130000-400000/700001") != std::string::npos);
+        v.say("HEAD " + path + " HTTP/1.1\r\n\r\n");
+        CHECK(v.hear(head, body, false) && head.find("Content-Length: 700001") != std::string::npos);
+        v.say("GET " + path + " HTTP/1.1\r\nRange: bytes=700001-\r\n\r\n");
+        CHECK(v.hear(head, body) && head.find(" 416 ") != std::string::npos && head.find("bytes */700001") != std::string::npos);
+        v.say("GET /stream/77 HTTP/1.1\r\n\r\nGET /status/1 HTTP/1.1\r\nConnection: close\r\n\r\n");
+        CHECK(v.hear(head, body) && head.find(" 404 ") != std::string::npos);
+        CHECK(v.hear(head, body) && body.find("\"requests\":4") != std::string::npos && !v.more());
+    }
+    for (const std::string& bad : {std::string("POST / HTTP/1.1\r\n\r\n"), std::string("nonsense\r\n\r\n"), "GET / HTTP/1.1\r\nx: " + std::string(20000, 'x')}) {
+        Visitor v(local.port());
+        v.say(bad);
+        while (v.more()) {}
+        CHECK(v.got.compare(0, 10, "HTTP/1.1 4") == 0 || v.got.empty());  // a reset may overtake the answer
+    }
+    {
+        // Readers that hang up in the middle, more of them than may be there at a time.
+        for (int i = 0; i < 40; ++i) {
+            Visitor v(local.port());
+            v.say("GET " + path + " HTTP/1.1\r\n\r\n");
+            if (i % 2) v.more();
+        }
+        for (int i = 0; i < 200 && local.stats().connections > 0; ++i) platform::sleep_us(5000);
+        std::vector<std::unique_ptr<Visitor>> crowd;
+        for (int i = 0; i < 20; ++i) crowd.push_back(std::make_unique<Visitor>(local.port()));
+        for (int i = 0; i < 200 && local.stats().refused < 4; ++i) platform::sleep_us(5000);
+        CHECK(local.stats().refused >= 4 && local.stats().connections <= 16);
+        crowd.clear();
+        for (int i = 0; i < 200 && local.stats().connections > 0; ++i) platform::sleep_us(5000);
+        Visitor v(local.port());
+        v.say("GET /health HTTP/1.1\r\n\r\n");
+        CHECK(v.hear(head, body));
+    }
+    {
+        // A film that is taken away ends the reading, also of one that waits.
+        const auto slow = std::make_shared<Bytes>(1000);
+        slow->waits = true;
+        const std::string other = local.add(slow);
+        Visitor v(local.port());
+        v.say("GET " + other.substr(local.address().size()) + " HTTP/1.1\r\n\r\n");
+        platform::sleep_us(20 * 1000);
+        local.remove(other);
+        CHECK(!v.hear(head, body));
+        // stop() does not wait for the slow, nor for the silent.
+        slow->cancelled = false;
+        const std::string again = local.add(slow);
+        Visitor waiting(local.port()), silent(local.port());
+        waiting.say("GET " + again.substr(local.address().size()) + " HTTP/1.1\r\n\r\n");
+        platform::sleep_us(20 * 1000);
+        const uint64_t from = platform::now_us();
+        local.stop();
+        CHECK(platform::now_us() - from < 1000 * 1000);
+        CHECK(!waiting.hear(head, body) && !silent.more());
+    }
+    for (int i = 0; i < 20; ++i) CHECK(local.start());
+    const uint32_t own = network_address();
+    if (own != 0 && own != kLoopback) CHECK(!is_open(own, local.port()));
+    CHECK(is_open(kLoopback, local.port()));
+    local.stop();
+    const Capacity c = measure_capacity(100);
+    CHECK(c.connections == 100 && c.answered == 100 && c.no_waiting && c.datagrams && c.stopped_by.empty());
 }
 
 void test_server() {
@@ -1780,6 +1924,7 @@ int main(int argc, char** argv) {
     test_packed();
     test_log_text();
     test_vobsub();
+    test_local_server();
     test_server();
     test_streams();
     test_subtitle_pictures();

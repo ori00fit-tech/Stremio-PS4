@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <iterator>
 #include <memory>
@@ -29,7 +30,10 @@
 #include "player/engine_ps4.h"
 #include "player/local_io_ps4.h"
 #include "player/run_check.h"
+#include "platform/memory_ps4.h"
 #include "player/subtitles.h"
+#include "server/capacity.h"
+#include "server/local_server.h"
 #include "stremio/addons/manifest.h"
 #include "ui/display_ps4.h"
 
@@ -101,7 +105,7 @@ public:
     void run(const std::string& crash_report);
 
 private:
-    enum Card { kDeep, kTracks, kKeyboard, kFull, kHls, kSeek, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
+    enum Card { kServer, kDeep, kTracks, kKeyboard, kFull, kHls, kSeek, kTiming, kSpeed, kMkv, kHttps, kApi, kTls, kJson, kController, kCrash };
     struct Seek { uint64_t at_ms, to_ms; };
     struct Choice { uint64_t at_ms; int audio, subtitles; };
     struct Playback {
@@ -117,6 +121,7 @@ private:
         size_t seeks_done = 0;
         uint32_t slowest_seek_ms = 0;
         int64_t worst_landing_ms = 0;  // first picture after a jump, compared with its target
+        size_t least_memory = 0;       // free while it played, bytes
         player::VideoPlayer::Stats stats;
     };
 
@@ -142,6 +147,9 @@ private:
     std::string play_stream(const char* server, const char* file, player::Run& run, Playback& playback);
     void run_stream(Card card, const char* file);
     void run_seek();
+    void run_server();
+    std::string check_server(server::LocalServer& local, const std::string& film, player::ByteSource& file, std::string& numbers);
+    static std::string seek_problem(const player::Run& run, const Playback& playback);
     void run_deep();
     void run_tracks();
     void run_keyboard();
@@ -160,6 +168,7 @@ private:
     bool timed_before_ = false;
     int selected_ = 0;
     std::vector<app::TestCard> cards_{
+        {"Server inside the console", Status::Idle, {"No computer: requests, many connections, then a film from 127.0.0.1 with jumps, 20 s"}},
         {"HEVC 10-bit 1080p with sound, from the PKG", Status::Idle, {"No network: one beep and one flash every second"}},
         {"Sound tracks and subtitles, from the PKG", Status::Idle, {"Changes both by itself: high beeps first, low beeps after 9 s"}},
         {"Keyboard of the console", Status::Idle, {"Type something and confirm"}},
@@ -312,6 +321,8 @@ void Tests::play(const player::Source& source, player::Run& run, Playback& resul
         if (const uint64_t now = sceKernelGetProcessTime(); now - awake_at > 1000 * 1000) {
             awake_at = now;
             sceSystemServicePowerTick();
+            const size_t left = platform::free_memory().application;
+            result.least_memory = result.least_memory ? std::min(result.least_memory, left) : left;
         }
         pad_.poll();
         const uint32_t pressed = pad_.pressed();
@@ -510,6 +521,140 @@ void Tests::run_stream(Card card, const char* file) {
     finish(card, Status::Fail);
 }
 
+std::string Tests::seek_problem(const player::Run& run, const Playback& playback) {
+    if (!run.error.empty()) return run.error;
+    if (playback.seeks_done < playback.seeks.size()) return "not all jumps were made";
+    if (std::llabs(playback.worst_landing_ms) > 50) return "a jump landed in the wrong place";
+    if (run.sync.samples() < 200 || std::fabs(run.sync.worst_ms()) > 100) return "sound and picture are apart";
+    if (run.longest_gap_us > 200000 || run.audio_errors > 0) return "playback was not smooth";
+    return "";
+}
+
+// What a player asks of a server. Returns what is wrong, "" for nothing. Every step is
+// in the log before it begins: should one never end, the log tells which.
+std::string Tests::check_server(server::LocalServer& local, const std::string& film, player::ByteSource& file,
+                                std::string& numbers) {
+    const uint64_t size = file.size();
+    std::vector<uint8_t> whole(size);
+    if (file.read(0, whole.data(), static_cast<uint32_t>(size)) != static_cast<int32_t>(size)) return "the clip cannot be read";
+    const auto failed = [](const char* what, const network::HttpResult& r) {
+        return format("%s: HTTP %d, %s, %s", what, r.status, r.step, describe(r).c_str());
+    };
+
+    app::logf("server: /health");
+    const auto health = http_.get(local.address() + "/health");
+    app::logf("server: /health -> %d %s", health.status, health.body.c_str());
+    if (health.status != 200) return failed("/health", health);
+    app::logf("server: the whole film");
+    const auto all = http_.get(film, 16 * 1024 * 1024);
+    if (all.status != 200 || all.body.size() != size || std::memcmp(all.body.data(), whole.data(), size) != 0)
+        return failed("HTTP 200", all);
+
+    app::logf("server: parts");
+    network::RangeConnection connection(http_);
+    connection.open(film);
+    std::vector<uint8_t> part(1024 * 1024);
+    int parts = 0;
+    uint32_t slowest_ms = 0;
+    for (const uint64_t first : {uint64_t{0}, size / 2, uint64_t{1}, size - 1, size - part.size(), size / 3}) {
+        const uint64_t last = std::min(first + part.size(), size) - 1;
+        uint32_t received = 0;
+        uint64_t total = 0;
+        const auto r = connection.get(first, last, part.data(), received, total);
+        if (!r.ok || total != size || received != last - first + 1 || std::memcmp(part.data(), whole.data() + first, received) != 0)
+            return failed("HTTP 206", r);
+        slowest_ms = std::max(slowest_ms, r.milliseconds);
+        ++parts;
+    }
+
+    app::logf("server: a reader that hangs up");
+    uint64_t total = 0;
+    uint32_t received = 0;
+    const auto broken = connection.begin(0, size - 1, total);
+    if (broken.ok) connection.read(part.data(), 1000, received);
+    connection.end();
+    connection.close();
+    const auto after = http_.get(local.address() + "/health");
+    if (!broken.ok || after.status != 200) return failed("after a reader hung up", broken.ok ? after : broken);
+
+    app::logf("server: speed");
+    const network::Speed speed = network::measure_speed(http_, film, 4);
+    if (speed.failures) return "four readers at the same time failed";
+
+    app::logf("server: closed for the network");
+    const uint32_t own = server::network_address();
+    const bool reachable = own != 0 && own != 0x7F000001 && server::is_open(own, local.port());
+    app::logf("server: %s", own == 0 ? "no address in the network" : reachable ? "REACHABLE from the network" : "not reachable from the network");
+    if (reachable) return "the server can be reached from the network, it must not be";
+
+    app::logf("server: starting again");
+    for (int i = 0; i < 5; ++i) {
+        server::LocalServer other;
+        if (!other.start()) return format("start %d: %s 0x%08X", i + 2, other.failed_step(), static_cast<unsigned>(other.error()));
+        const auto r = http_.get(other.address() + "/health");
+        if (r.status != 200) return failed("after starting again", r);
+    }
+    numbers = format("%d parts right, slowest %u ms, %.0f Mbit/s", parts, slowest_ms,
+                     speed.milliseconds ? static_cast<double>(speed.bytes) * 8 / 1000 / speed.milliseconds : 0.0);
+    return "";
+}
+
+// Whether the console can be its own streaming server.
+void Tests::run_server() {
+    auto& lines = cards_[kServer].lines;
+    const auto fail = [&](const std::string& part, const std::string& problem) {
+        lines = {part + ": " + problem};
+        finish(kServer, Status::Fail);
+    };
+    lines = {"Requests..."};
+    draw();
+    const auto before = platform::free_memory();
+    if (const int rc = http_.init(); rc < 0) return fail("Network", format("%s 0x%08X", http_.failed_step(), static_cast<unsigned>(rc)));
+    std::shared_ptr<player::ByteSource> file = player::LocalIo().open("/app0/assets/m0/tracks.mkv");
+    if (!file) return fail("Clip", "not in the PKG");
+    server::LocalServer local;
+    if (!local.start()) return fail("Start", format("%s 0x%08X", local.failed_step(), static_cast<unsigned>(local.error())));
+    const std::string film = local.add(file);
+    app::logf("server: ready at %s", film.c_str());
+    std::string numbers;
+    if (const std::string problem = check_server(local, film, *file, numbers); !problem.empty()) return fail("Requests", problem);
+    app::logf("server: %s", numbers.c_str());
+
+    lines = {"Many connections..."};
+    draw();
+    const server::Capacity c = server::measure_capacity(100);
+    const std::string many = format("%d of %d connections at once, %d right, %s, UDP %s%s%s", c.connections, c.asked, c.answered,
+                                    c.no_waiting ? "no waiting" : "WAITS", c.datagrams ? "works" : "FAILS",
+                                    c.stopped_by.empty() ? "" : ", stopped by ", c.stopped_by.c_str());
+    app::logf("server: %s, %u ms", many.c_str(), c.milliseconds);
+
+    player::Run run = clip_run();
+    Playback playback;
+    playback.seeks = {{3000, 12500}, {15500, 5000}, {8000, 17000}};
+    playback.stop_ms = 19000;
+    network::NetworkIo io(http_, local.address());
+    player::Source source;
+    source.path = film;
+    source.io = &io;
+    source.open_timeout_ms = 30000;
+    play(source, run, playback);
+    const std::string problem = seek_problem(run, playback);
+    const auto s = local.stats();
+    const auto& e = io.last_error();
+    if (*e.step || e.status) app::logf("server: last failed request: %s, HTTP %d, %s", e.step, e.status, describe(e).c_str());
+    app::logf("server: %u requests, %u refused, %.1f MB sent", s.requests, s.refused, static_cast<double>(s.sent) / (1 << 20));
+    app::logf("server: free memory before %lu MB, least while playing %lu MB", before.application >> 20, playback.least_memory >> 20);
+    // The film decides. The connections only say what a torrent engine could count on.
+    lines = {run.interrupted    ? "Stopped or used by hand: let it run to the end to finish the test"
+             : !problem.empty() ? "Film: " + problem
+                                : "Works without a computer. Confirm by eye and ear: beep with flash after every jump",
+             format("%s; %lu/%lu jumps, slowest %u ms, first picture %u ms, gap %lu ms, %lu MB free", numbers.c_str(), playback.seeks_done,
+                    playback.seeks.size(), playback.slowest_seek_ms, playback.first_picture_ms, run.longest_gap_us / 1000,
+                    playback.least_memory >> 20),
+             many};
+    finish(kServer, run.interrupted ? Status::Incomplete : problem.empty() ? Status::Pass : Status::Fail);
+}
+
 void Tests::run_seek() {
     cards_[kSeek].lines = {"Opening, Circle stops"};
     draw();
@@ -518,12 +663,7 @@ void Tests::run_seek() {
     playback.seeks = {{3000, 12500}, {15500, 5000}, {8000, 17000}};
     playback.stop_ms = 19000;
     const std::string network = play_stream(kMediaServer, "clip.mp4", run, playback);
-    std::string problem = run.error;
-    if (problem.empty() && playback.seeks_done < playback.seeks.size()) problem = "not all jumps were made";
-    if (problem.empty() && std::llabs(playback.worst_landing_ms) > 50) problem = "a jump landed in the wrong place";
-    if (problem.empty() && (run.sync.samples() < 200 || std::fabs(run.sync.worst_ms()) > 100))
-        problem = "sound and picture are apart";
-    if (problem.empty() && (run.longest_gap_us > 200000 || run.audio_errors > 0)) problem = "playback was not smooth";
+    const std::string problem = seek_problem(run, playback);
     cards_[kSeek].lines = {
         run.interrupted    ? "Stopped or used by hand: let it run to the end to finish the test"
         : !problem.empty() ? problem
@@ -678,6 +818,7 @@ void Tests::run_selected() {
         case kSeek: run_seek(); break;
         case kSpeed: run_speed(); break;
         case kTiming: run_timing(); break;
+        case kServer: run_server(); break;
         case kHttps: run_http(card, kCinemetaUrl); break;
         case kApi: run_http(card, kApiUrl); break;
         case kTls: run_tls(); break;
