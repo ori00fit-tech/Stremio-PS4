@@ -190,7 +190,8 @@ namespace {
 template <class Advance>
 float width_of(const std::string& s, const Advance& advance) {
     float w = 0;
-    for (const uint32_t c : visual_order(s)) w += advance(c);
+    for (const uint32_t c : visual_order(s))
+        if (!is_over_letter(c)) w += advance(c);
     return w;
 }
 }  // namespace
@@ -218,16 +219,45 @@ int Canvas::text(const Font& font, int x, int y, int size, Color color,
     }
     const int width = mirror_ < 0 ? 0 : measure(font, size, shown);
     float pen = static_cast<float>(side(x, width));
-    for (const uint32_t cp : visual_order(shown)) {
-        const Font::Glyph& g = font.glyph(cp, size);
-        const int gx = static_cast<int>(std::lround(pen)) + g.xoff;
-        const int gy = y + g.yoff;
+    // Of the last letter with the marks on it so far: its middle, and where the next mark goes.
+    int middle = 0, above = y, below = y;
+    const auto draw = [&](const Font::Glyph& g, int gx, int gy) {
         for (int yy = std::max(0, top_ - gy); yy < g.height && gy + yy < bottom_; ++yy) {
             uint32_t* out = row(gy + yy);
             const uint8_t* in = &g.coverage[static_cast<size_t>(yy) * g.width];
             for (int xx = std::max(0, left_ - gx); xx < g.width && gx + xx < right_; ++xx)
                 if (in[xx]) out[gx + xx] = blend(out[gx + xx], color, in[xx]);
         }
+    };
+    const int gap = std::max(1, size / 24);
+    const auto put_mark = [&](uint32_t mark) {
+        const Font::Glyph& g = font.glyph(mark, size);
+        const bool under = mark == 0x064D || mark == 0x0650 || mark == 0x0655;
+        const int gy = under ? below + gap : above - gap - g.height;
+        draw(g, middle - g.width / 2, gy);
+        if (under) below = gy + g.height;
+        else above = gy;
+    };
+    constexpr uint32_t kShadda = 0x0651;
+    const auto order = visual_order(shown);
+    for (size_t i = 0; i < order.size(); ++i) {
+        const uint32_t cp = order[i];
+        if (is_over_letter(cp)) {
+            // Shadda is next to the letter, whatever was typed first.
+            size_t end = i;
+            while (end < order.size() && is_over_letter(order[end])) ++end;
+            for (const bool first : {true, false})
+                for (size_t k = i; k < end; ++k)
+                    if ((order[k] == kShadda) == first) put_mark(order[k]);
+            i = end - 1;
+            continue;
+        }
+        const Font::Glyph& g = font.glyph(cp, size);
+        const int gx = static_cast<int>(std::lround(pen)) + g.xoff, gy = y + g.yoff;
+        draw(g, gx, gy);
+        middle = gx + g.width / 2;
+        above = gy;
+        below = gy + g.height;
         pen += g.advance;
     }
     return mirror_ < 0 ? static_cast<int>(std::lround(pen)) : x + width;

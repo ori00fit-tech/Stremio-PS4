@@ -935,6 +935,8 @@ void test_films() {
     CHECK(player::looks_arabic("1\n00:01 --> 00:02\n" + std::string(30, '\xC7') + " <i>x</i>") && !player::looks_arabic("d\xE9j\xE0 vu, une phrase assez longue pour le dire") && !player::looks_arabic(""));
 
     const std::string root = "test-films";
+    std::filesystem::remove_all(root);
+    std::filesystem::remove_all(root + "-moved");  // of a run that failed
     const auto put = [&](const std::string& name, const std::string& data) { CHECK(platform::write_file(root + "/" + name, data)); };
     CHECK(platform::make_folder(root) && platform::make_folder(root + "/Series") && platform::make_folder(root + "/Series/.hidden"));
     put("Film.mkv", std::string(100, 'x'));
@@ -974,6 +976,28 @@ void test_films() {
         CHECK(films.lines()[1].left_ms == 600000 && films.lines()[1].length_ms == 1000000);
         films.at(root + "/Film.mkv", 990000, 1000000, true);  // seen
         CHECK(films.lines()[1].left_ms == 0);
+        // The same name and the same size in another folder, or the same disk in another place.
+        CHECK(platform::make_folder(root + "/Other"));
+        put("Other/E2.mp4", "x");
+        put("Series/Film.mkv", std::string(100, 'x'));
+        const auto left = [](app::Films& of, const char* folder, const char* film) {
+            while (!of.where().empty()) of.leave();
+            of.refresh();
+            of.enter(of.lines()[0]);
+            for (const char* const name : {folder, film})
+                for (const auto& l : std::vector<app::Films::Line>(of.lines()))
+                    if (l.name == name && l.folder) of.enter(l);
+                    else if (l.name == name) return l.left_ms;
+            return uint64_t{99};
+        };
+        CHECK(left(films, "Series", "E2.mp4") == 0);
+        films.at(root + "/Series/E2.mp4", 500000, 1000000, true);
+        CHECK(left(films, "Series", "E2.mp4") == 500000 && left(films, "Other", "E2.mp4") == 0);
+        CHECK(left(films, "Series", "Film.mkv") == 0);
+        std::filesystem::rename(root, root + "-moved");
+        app::Films moved({{root + "-moved", "USB disk 1"}}, "test-films.json");
+        CHECK(left(moved, "Series", "E2.mp4") == 500000 && left(moved, "Other", "E2.mp4") == 0);
+        std::filesystem::rename(root + "-moved", root);
         platform::write_file("test-films.json", "[1,{\"film\":3},{\"film\":\"a\",\"ms\":-1,\"length_ms\":2}]");
         app::Films odd(roots, "test-films.json");
         odd.refresh();
@@ -1385,8 +1409,8 @@ void test_arabic() {
     check("abc (1)", {'a', 'b', 'c', ' ', '(', '1', ')'});
     // Salam: Seen initial, Lam with Alef final, Meem isolated; from right to left.
     check("\u0633\u0644\u0627\u0645", {0xFEE1, 0xFEFC, 0xFEB3});
-    // The same without the vowel marks and with a number, which keeps its direction.
-    check("\u0633\u064E\u0644\u0627\u0645 12", {'1', '2', ' ', 0xFEE1, 0xFEFC, 0xFEB3});
+    // The same with a vowel mark and a number, which keeps its direction.
+    check("\u0633\u064E\u0644\u0627\u0645 12", {'1', '2', ' ', 0xFEE1, 0xFEFC, 0xFEB3, 0x064E});
     // Brackets turn around, Latin words do not.
     check("(\u0628) ok", {'o', 'k', ' ', '(', 0xFE8F, ')'});
     check("ok \u0628\u0628!", {'o', 'k', ' ', 0xFE90, 0xFE91, '!'});
@@ -1399,6 +1423,32 @@ void test_arabic() {
     check("\u200Fok, 1", {'o', 'k', ',', ' ', '1'});
     check("\u200Fok\u200F, 1", {'1', ' ', ',', 'o', 'k'});
     check("\u200Eab\u200E", {'a', 'b'});
+    // Whole lines, checked against another implementation (python-bidi): what is seen, in letters.
+    const auto seen = [](const std::string& text) {
+        std::string out;
+        for (const uint32_t c : ui::visual_order(text)) {
+            if (c < 0x80) out += static_cast<char>(c);
+            else out += c == 0x060C ? ',' : 'n';
+        }
+        return out;
+    };
+    const std::string n = "\u0628", nn = "\u0628 \u0628";
+    CHECK(seen(n + " Big Buck Bunny (2008) " + n) == "n Big Buck Bunny (2008) n");
+    CHECK(seen("The film " + n + " (1976) is long.") == "The film (1976) n is long.");
+    CHECK(seen(n + " (www.a.com/b) " + n + ".") == ".n (www.a.com/b) n");
+    CHECK(seen(n + " https://a.com/b?x=1 " + n) == "n https://a.com/b?x=1 n");
+    CHECK(seen(n + " \"The Matrix\" (1999) " + n + "!") == "!n The Matrix\" (1999)\" n");
+    CHECK(seen(n + " (" + n + " [" + nn + "]) " + n) == "n ([n n] n) n");
+    CHECK(seen("(" + n + ") hello (world)") == "hello (world) (n)");
+    CHECK(seen("a (" + n + ") c") == "a (n) c" && seen(n + " (a) " + n) == "n (a) n");
+    CHECK(seen(n + " 10:30 " + n + " 12:45") == "12:45 n 10:30 n");
+    CHECK(seen("S01E05 - " + n + " 5") == "S01E05 - 5 n");
+    CHECK(seen(n + " 1.5 GB, 50% " + n) == "n GB, 50% 1.5 n");  // the number belongs to the Arabic before it
+    CHECK(seen(n + "\u060C a.") == ".a ,n");
+    // Vowel marks stay on their letter, also when Lam and Alef become one.
+    check("\u0628\u064E\u0628\u0651\u0650", {0xFE90, 0x0651, 0x0650, 0xFE91, 0x064E});
+    check("\u0644\u064E\u0627", {0xFEFB, 0x064E});
+    CHECK(ui::is_over_letter(0x0651) && !ui::is_over_letter(0x0628));
 }
 
 // Every text a person can read in Arabic.
@@ -1442,29 +1492,50 @@ void test_words() {
                     }
     for (const uint32_t peers : {0u, 1u, 9u}) CHECK(!has(tr(stremio::stats_text({peers, 1e6})), "server"));
 
-    // Whole sentences in the sources, so that a new one is not forgotten.
-    int seen = 0;
-    for (const char* const name : {"app/shell.cpp", "app/subtitle_menu.cpp", "app/sound_menu.cpp", "app/films.cpp", "app/player_view.cpp", "torrent/torrent.cpp"}) {
-        std::ifstream file(std::string(SOURCE_DIR "/src/") + name);
+    // Whole sentences in the sources, so that a new one is not forgotten: every file of the
+    // screens, and those whose texts end there.
+    std::vector<std::string> files{"src/input/keyboard_ps4.cpp", "src/network/http_error.cpp", "src/player/demuxer.cpp", "src/player/engine_ps4.cpp",
+                                   "src/stremio/content.cpp", "src/torrent/link.cpp", "src/torrent/torrent.cpp",
+                                   "core/src/env.rs", "core/src/lib.rs", "core/src/server.rs", "core/src/view.rs"};
+    // They stay English: for finding out what is wrong.
+    const std::vector<std::string> technical{"crash_ps4.cpp", "libc_ps4.cpp", "log_ps4.cpp", "m0_screen.cpp", "test_screen_ps4.cpp"};
+    for (const auto& file : std::filesystem::directory_iterator(SOURCE_DIR "/src/app"))
+        if (const std::string name = file.path().filename().string(); file.path().extension() == ".cpp" && std::find(technical.begin(), technical.end(), name) == technical.end())
+            files.push_back("src/app/" + name);
+    CHECK(files.size() >= 18);
+    // Names, and texts for the log or for other programs.
+    const std::vector<std::string> not_shown{"Stremio", "Options", "English", "System Volume Information", "BitTorrent protocol", "Content-Type", "Local Files", "Open Films", "OpenSubtitles v3",
+                                             "Playback", "YouTube", "Videodec2 functions", "Videodec2 handle"};
+    int seen = 0, missing = 0;
+    for (const std::string& name : files) {
+        std::ifstream file(std::string(SOURCE_DIR "/") + name);
+        CHECK(file.good());
         for (std::string line; std::getline(file, line);) {
+            if (has(line, "#[cfg(test)]")) break;
             if (const size_t comment = line.find("// "); comment != std::string::npos) line.resize(comment);
-            if (has(line, "#include") || has(line, "log(")) continue;
+            if (has(line, "#include") || has(line, "log(") || has(line, "logf(") || has(line, "expect(")) continue;
+            // The panel with numbers.
+            if (name == "src/app/player_view.cpp" && (line.find("            {") == 0 || has(line, "return {{"))) continue;
+            const bool fails = has(line, "fail(\"") || has(line, "give_up(\"");
             for (size_t from = line.find('"'); from != std::string::npos; from = line.find('"', from + 1)) {
                 const size_t end = line.find('"', from + 1);
                 if (end == std::string::npos) break;
-                const std::string text = line.substr(from + 1, end - from - 1);
+                std::string text = line.substr(from + 1, end - from - 1);
                 from = end;
-                // Parts of sentences are above; the panel with numbers and the names of files stay English.
-                const bool whole = text.size() > 2 && text[0] >= 'A' && text[0] <= 'Z' && text[1] >= 'a' && text.back() != ' ' && !has(text, "%") && !has(text, "\\");
-                if (!whole || text == "Stremio" || text == "Options" || text == "System Volume Information" || text == "English" || text == "Playback" || text == "BitTorrent protocol" || has(text, "Language / ")) continue;
-                if (std::string(name) == "app/player_view.cpp" && (line.find("            {") == 0 || has(line, "return {{"))) continue;
+                if (const size_t place = text.find("{}"); place != std::string::npos) text.replace(place, 2, "X1");
+                // Parts of sentences are above.
+                const bool sentence = text.size() > 2 && text[0] >= 'A' && text[0] <= 'Z' && ((text[1] >= 'a' && text[1] <= 'z') || text[1] == ' ');
+                const bool failure = fails && std::count(text.begin(), text.end(), ' ') >= 2;
+                if ((!sentence && !failure) || text.back() == ' ' || has(text, "%") || has(text, "\\") || has(text, "Language / ")) continue;
+                if (std::find(not_shown.begin(), not_shown.end(), text) != not_shown.end()) continue;
                 ++seen;
-                if (tr(text) == text) std::printf("not translated in %s: %s\n", name, text.c_str());
-                CHECK(tr(text) != text);
+                if (tr(text) != text) continue;
+                ++missing;
+                std::printf("not translated in %s: %s\n", name.c_str(), text.c_str());
             }
         }
     }
-    CHECK(seen > 150);
+    CHECK(seen > 250 && missing == 0);
 
     // From right to left, a text ends where it would have begun.
     std::vector<uint32_t> pixels(200 * 40);

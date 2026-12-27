@@ -187,8 +187,12 @@ int App::run() {
 
     folder_ = data_folder();
     const std::string& folder = folder_;
-    app::logf("data: '%s'", folder.c_str());
     const auto in = [&](const char* sub) { return folder.empty() ? std::string() : folder + sub; };
+    // Shows whether the folder outlives the application, which has to be deleted for a new version.
+    std::string last_version;
+    if (!folder.empty() && platform::file_size(in("/version.txt")) < 32) platform::read_file(in("/version.txt"), last_version);
+    app::logf("data: '%s', last used by version '%s'", folder.c_str(), last_version.c_str());
+    if (!folder.empty() && last_version != APP_VERSION && !platform::replace_file(in("/version.txt"), APP_VERSION)) app::logf("data: the version cannot be written");
     const auto log = [](const std::string& line) { app::logf("%s", line.c_str()); };
     const network::WebFactory web = [this] { return std::make_unique<network::ConsoleWeb>(http_); };
     settings_ = std::make_unique<app::KeptSettings>(in("/settings.json"));

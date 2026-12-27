@@ -45,10 +45,12 @@ public:
 
 private:
     struct Place {
-        std::string film;  // name and size: a disk may be found under another path
+        std::string film;  // see key()
         uint64_t ms = 0, length_ms = 0;
     };
-    static std::string key(const std::string& path, uint64_t size);
+    // Where it is on its disk, and its size: films in two folders may have the same name.
+    // Not the path of the disk itself, which depends on where it was put in.
+    std::string key(const std::string& path, uint64_t size) const;
     void save(bool wait);
 
     const std::vector<Root> roots_;

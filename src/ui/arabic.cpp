@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <utility>
 
 #include "ui/utf8.h"
 
@@ -55,45 +56,61 @@ bool is_control(uint32_t c) {
 // They are invisible, but count as a letter of their direction.
 bool is_side(uint32_t c) { return c == 0x200E || c == 0x200F; }
 
-std::vector<uint32_t> join(const std::vector<uint32_t>& in) {
-    std::vector<uint32_t> out;
+// A character with the marks that belong to it.
+struct Letter { uint32_t c; std::vector<uint32_t> marks; };
+
+std::vector<Letter> join(const std::vector<Letter>& in) {
+    std::vector<Letter> out;
     for (size_t i = 0; i < in.size(); ++i) {
-        const Forms* f = forms(in[i]);
-        const bool before = i > 0 && joins_next(in[i - 1]) && joins_previous(in[i]);
-        const uint32_t next = i + 1 < in.size() ? in[i + 1] : 0;
-        if (in[i] == kLam) {  // Lam and Alef become one character
+        const uint32_t c = in[i].c;
+        const Forms* f = forms(c);
+        const bool before = i > 0 && joins_next(in[i - 1].c) && joins_previous(c);
+        const uint32_t next = i + 1 < in.size() ? in[i + 1].c : 0;
+        if (c == kLam) {  // Lam and Alef become one character
             const uint32_t both = next == 0x0622 ? 0xFEF5 : next == 0x0623 ? 0xFEF7 : next == 0x0625 ? 0xFEF9
                                 : next == 0x0627 ? 0xFEFB : 0;
             if (both) {
-                out.push_back(both + (before ? 1 : 0));
+                Letter one{both + (before ? 1 : 0), in[i].marks};
                 ++i;
+                one.marks.insert(one.marks.end(), in[i].marks.begin(), in[i].marks.end());
+                out.push_back(std::move(one));
                 continue;
             }
         }
         if (!f) {
-            if (!is_control(in[i]) || is_side(in[i])) out.push_back(in[i]);
+            if (!is_control(c) || is_side(c)) out.push_back(in[i]);
             continue;
         }
         const bool after = f->count == 4 && joins_previous(next);
-        out.push_back(f->isolated + (before ? 1u : 0u) + (after ? 2u : 0u));
+        out.push_back({f->isolated + (before ? 1u : 0u) + (after ? 2u : 0u), in[i].marks});
     }
     return out;
 }
 
-enum class Kind { Left, Right, Number, Neutral };
+// The classes of the Unicode bidirectional algorithm (UAX #9) that matter in one line.
+// Letter: Arabic, which changes the numbers after it; Digit: 0 to 9; Eastern: \u0661\u0662\u0663.
+enum class Kind { Left, Right, Letter, Digit, Eastern, Sign, Unit, Separator, Neutral };
 Kind kind(uint32_t c) {
     if (is_side(c)) return c == 0x200F ? Kind::Right : Kind::Left;
-    if (c == 0x060C) return Kind::Neutral;  // the Arabic comma
-    if ((c >= '0' && c <= '9') || (c >= 0x0660 && c <= 0x0669) || (c >= 0x06F0 && c <= 0x06F9)) return Kind::Number;
-    if ((c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFC))
-        return Kind::Right;
-    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= 0xC0 && c != 0xD7 && c != 0xF7 && c < 0x2000) ||
+    if ((c >= '0' && c <= '9') || (c >= 0x06F0 && c <= 0x06F9)) return Kind::Digit;
+    if ((c >= 0x0660 && c <= 0x0669) || c == 0x066B || c == 0x066C) return Kind::Eastern;
+    if (c == '+' || c == '-' || c == 0x2212) return Kind::Sign;
+    if (c == ',' || c == '.' || c == '/' || c == ':' || c == 0xA0 || c == 0x060C) return Kind::Separator;
+    if ((c >= '#' && c <= '%') || (c >= 0xA2 && c <= 0xA5) || c == 0xB0 || c == 0xB1 || c == 0x066A || (c >= 0x2030 && c <= 0x2034) || (c >= 0x20A0 && c <= 0x20CF))
+        return Kind::Unit;
+    if (c == 0x061B || c == 0x061F) return Kind::Letter;
+    if ((c >= 0x0600 && c <= 0x07BF) || (c >= 0x08A0 && c <= 0x08FF) || (c >= 0xFB50 && c <= 0xFDFF && c != 0xFD3E && c != 0xFD3F) || (c >= 0xFE70 && c <= 0xFEFC))
+        return Kind::Letter;
+    if ((c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFB4F)) return Kind::Right;
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == 0xAA || c == 0xB5 || c == 0xBA || (c >= 0xC0 && c != 0xD7 && c != 0xF7 && c < 0x2000) ||
         (c >= 0x2C00 && c < 0xFB1D && !(c >= 0x3000 && c <= 0x3004)))
         return Kind::Left;
     return Kind::Neutral;
 }
+
+constexpr uint32_t kPairs[][2] = {{'(', ')'}, {'[', ']'}, {'{', '}'}, {'<', '>'}, {0xAB, 0xBB}, {0x2039, 0x203A}};
+constexpr size_t kBrackets = 3;  // the others only turn around
 uint32_t mirrored(uint32_t c) {
-    static constexpr uint32_t kPairs[][2] = {{'(', ')'}, {'[', ']'}, {'{', '}'}, {'<', '>'}, {0xAB, 0xBB}, {0x2039, 0x203A}};
     for (const auto& p : kPairs) {
         if (c == p[0]) return p[1];
         if (c == p[1]) return p[0];
@@ -101,71 +118,145 @@ uint32_t mirrored(uint32_t c) {
     return c;
 }
 
+// Rules W1 to W7: what the numbers and the signs beside them count as.
+void settle_numbers(std::vector<Kind>& k, Kind edge) {
+    const size_t n = k.size();
+    Kind strong = edge;
+    for (Kind& now : k) {
+        if (now == Kind::Left || now == Kind::Right || now == Kind::Letter) strong = now;
+        else if (now == Kind::Digit && strong == Kind::Letter) now = Kind::Eastern;
+    }
+    for (Kind& now : k)
+        if (now == Kind::Letter) now = Kind::Right;
+    for (size_t i = 1; i + 1 < n; ++i) {
+        if (k[i - 1] != k[i + 1]) continue;
+        if (k[i - 1] == Kind::Digit && (k[i] == Kind::Sign || k[i] == Kind::Separator)) k[i] = Kind::Digit;
+        else if (k[i - 1] == Kind::Eastern && k[i] == Kind::Separator) k[i] = Kind::Eastern;
+    }
+    for (size_t i = 0; i < n;) {
+        size_t end = i;
+        while (end < n && k[end] == Kind::Unit) ++end;
+        if (end > i && ((i > 0 && k[i - 1] == Kind::Digit) || (end < n && k[end] == Kind::Digit))) std::fill(k.begin() + static_cast<std::ptrdiff_t>(i), k.begin() + static_cast<std::ptrdiff_t>(end), Kind::Digit);
+        i = end + 1;
+    }
+    strong = edge;
+    for (Kind& now : k) {
+        if (now == Kind::Sign || now == Kind::Unit || now == Kind::Separator) now = Kind::Neutral;
+        if (now == Kind::Left || now == Kind::Right) strong = now;
+        else if (now == Kind::Digit && strong == Kind::Left) now = Kind::Left;
+    }
+}
+
+// As neighbours of neutral characters, numbers count as text from right to left.
+Kind side_of(Kind k) { return k == Kind::Digit || k == Kind::Eastern ? Kind::Right : k; }
+
+// Rule N0: both brackets of a pair take the direction of what they hold.
+void settle_brackets(const std::vector<Letter>& text, std::vector<Kind>& k, Kind edge) {
+    struct Pair { size_t from, to; };
+    std::vector<Pair> pairs;
+    std::vector<std::pair<uint32_t, size_t>> open;  // the bracket that closes, and where it began
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (k[i] != Kind::Neutral) continue;
+        for (size_t p = 0; p < kBrackets; ++p) {
+            if (text[i].c == kPairs[p][0]) open.push_back({kPairs[p][1], i});
+            if (text[i].c != kPairs[p][1]) continue;
+            for (size_t o = open.size(); o-- > 0;) {
+                if (open[o].first != text[i].c) continue;
+                pairs.push_back({open[o].second, i});
+                open.resize(o);
+                break;
+            }
+        }
+    }
+    std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) { return a.from < b.from; });
+    for (const Pair& p : pairs) {
+        bool same = false, other = false;
+        for (size_t i = p.from + 1; i < p.to; ++i) {
+            const Kind inside = side_of(k[i]);
+            same = same || inside == edge;
+            other = other || (inside != Kind::Neutral && inside != edge);
+        }
+        if (!same && !other) continue;
+        Kind now = edge;
+        if (!same) {
+            Kind before = edge;
+            for (size_t i = 0; i < p.from; ++i)
+                if (k[i] != Kind::Neutral) before = side_of(k[i]);
+            if (before != edge) now = before;
+        }
+        k[p.from] = k[p.to] = now;
+    }
+}
+
+bool is_drawn_mark(uint32_t c) { return (c >= 0x064B && c <= 0x0655) || c == 0x0670; }
+
 }  // namespace
 
+bool is_over_letter(uint32_t c) { return is_drawn_mark(c); }
+
 std::vector<uint32_t> visual_order(const std::string& line) {
-    std::vector<uint32_t> text;
-    bool any_right = false, right = false, decided = false;  // `right`: the line's own direction
+    std::vector<Letter> text;
+    bool any_right = false;
+    Kind edge = Kind::Neutral;  // the line's own direction: that of its first letter
     for (size_t i = 0; i < line.size();) {
         const uint32_t c = next_codepoint(line, i);
-        if (is_mark(c)) continue;
-        const Kind k = kind(c);
-        any_right = any_right || k == Kind::Right;
-        if (!decided && (k == Kind::Left || k == Kind::Right)) {
-            decided = true;
-            right = k == Kind::Right;
-        }
-        text.push_back(c);
-    }
-    text = join(text);
-    const auto seen = [](std::vector<uint32_t> all) {
-        all.erase(std::remove_if(all.begin(), all.end(), is_side), all.end());
-        return all;
-    };
-    if (!any_right || text.empty()) return seen(std::move(text));
-
-    // Even levels run left to right, odd ones the other way.
-    const size_t n = text.size();
-    const int base = right ? 1 : 0;
-    std::vector<Kind> kinds(n);
-    for (size_t i = 0; i < n; ++i) kinds[i] = kind(text[i]);
-    // "3.5", "1,000" and "10:30" are one number.
-    for (size_t i = 1; i + 1 < n; ++i)
-        if (kinds[i] == Kind::Neutral && kinds[i - 1] == Kind::Number && kinds[i + 1] == Kind::Number &&
-            (text[i] == '.' || text[i] == ',' || text[i] == ':' || text[i] == '/'))
-            kinds[i] = Kind::Number;
-    std::vector<int> levels(n);
-    Kind strong = right ? Kind::Right : Kind::Left;
-    for (size_t i = 0; i < n; ++i) {
-        if (kinds[i] == Kind::Left || kinds[i] == Kind::Right) strong = kinds[i];
-        if (kinds[i] == Kind::Number && strong == Kind::Left) kinds[i] = Kind::Left;
-    }
-    const auto side = [&](size_t i) { return kinds[i] == Kind::Left ? Kind::Left : Kind::Right; };
-    for (size_t i = 0; i < n;) {
-        if (kinds[i] != Kind::Neutral) {
-            levels[i] = kinds[i] == Kind::Right ? 1 : kinds[i] == Kind::Number ? 2 : base ? 2 : 0;
-            ++i;
+        if (is_mark(c)) {
+            if (is_drawn_mark(c) && !text.empty() && !is_control(text.back().c)) text.back().marks.push_back(c);
             continue;
         }
+        const Kind k = kind(c);
+        const bool right = k == Kind::Right || k == Kind::Letter;
+        any_right = any_right || right || k == Kind::Eastern;
+        if (edge == Kind::Neutral && (right || k == Kind::Left)) edge = right ? Kind::Right : Kind::Left;
+        text.push_back({c, {}});
+    }
+    if (edge == Kind::Neutral) edge = Kind::Left;
+    text = join(text);
+    std::vector<uint32_t> out;
+    const auto put = [&out](const Letter& l) {
+        if (is_side(l.c)) return;
+        out.push_back(l.c);
+        out.insert(out.end(), l.marks.begin(), l.marks.end());
+    };
+    if (!any_right || text.empty()) {
+        for (const Letter& l : text) put(l);
+        return out;
+    }
+
+    const size_t n = text.size();
+    std::vector<Kind> kinds(n);
+    for (size_t i = 0; i < n; ++i) kinds[i] = kind(text[i].c);
+    settle_numbers(kinds, edge);
+    settle_brackets(text, kinds, edge);
+    // Rules N1 and N2: between two of the same direction as they are, else as the line.
+    for (size_t i = 0; i < n;) {
         size_t end = i;
         while (end < n && kinds[end] == Kind::Neutral) ++end;
-        const Kind edge = right ? Kind::Right : Kind::Left;
-        const Kind before = i > 0 ? side(i - 1) : edge, after = end < n ? side(end) : edge;
-        const int level = before != after ? base : before == Kind::Right ? 1 : base ? 2 : 0;
-        for (; i < end; ++i) levels[i] = level;
+        const Kind before = i > 0 ? side_of(kinds[i - 1]) : edge, after = end < n ? side_of(kinds[end]) : edge;
+        for (; i < end; ++i) kinds[i] = before == after ? before : edge;
+        ++i;
     }
-    for (size_t i = 0; i < n; ++i)
-        if (levels[i] % 2) text[i] = mirrored(text[i]);
+    // Even levels run from left to right, odd ones the other way.
+    const int base = edge == Kind::Right ? 1 : 0;
+    std::vector<int> levels(n);
+    std::vector<size_t> order(n);
+    for (size_t i = 0; i < n; ++i) {
+        levels[i] = kinds[i] == Kind::Right ? 1 : kinds[i] == Kind::Left ? 2 * base : 2;
+        order[i] = i;
+    }
+    for (size_t i = n; i-- > 0 && (text[i].c == ' ' || is_side(text[i].c));) levels[i] = base;
     for (int level = 2; level >= 1; --level)
         for (size_t i = 0; i < n;) {
             size_t end = i;
-            while (end < n && levels[end] >= level) ++end;
-            std::reverse(text.begin() + static_cast<std::ptrdiff_t>(i), text.begin() + static_cast<std::ptrdiff_t>(end));
-            // The levels move with their characters.
-            std::reverse(levels.begin() + static_cast<std::ptrdiff_t>(i), levels.begin() + static_cast<std::ptrdiff_t>(end));
+            while (end < n && levels[order[end]] >= level) ++end;
+            std::reverse(order.begin() + static_cast<std::ptrdiff_t>(i), order.begin() + static_cast<std::ptrdiff_t>(end));
             i = std::max(end, i + 1);
         }
-    return seen(std::move(text));
+    for (const size_t at : order) {
+        if (levels[at] % 2) text[at].c = mirrored(text[at].c);
+        put(text[at]);
+    }
+    return out;
 }
 
 }  // namespace ui

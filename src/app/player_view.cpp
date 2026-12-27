@@ -5,7 +5,9 @@
 
 #include "player/yuv.h"
 #include "app/sound_menu.h"
+#include "ui/arabic.h"
 #include "ui/theme.h"
+#include "ui/utf8.h"
 #include "ui/words.h"
 
 namespace app {
@@ -151,7 +153,9 @@ void draw_player_page(Canvas& c, const Font& font, const std::string& title, con
 void draw_subtitle(ui::Canvas& c, const ui::Font& font, const std::string& text, int x, int y, int width,
                    int height, int percent, bool top) {
     constexpr int kOutline = 2;
-    const int kSize = 50 * percent / 100, kLine = 58 * percent / 100;
+    bool marks = false;  // they need room between the lines
+    for (size_t i = 0; i < text.size() && !marks;) marks = ui::is_over_letter(ui::next_codepoint(text, i));
+    const int kSize = 50 * percent / 100, kLine = (marks ? 72 : 58) * percent / 100;
     const int room = width - 2 * kSize;
     const auto lines = ui::Canvas::wrap(font, kSize, text, room);
     int base = top ? y + kLine : y + height - kSize - static_cast<int>(lines.size() - 1) * kLine;

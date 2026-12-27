@@ -73,7 +73,10 @@ Films::Films(std::vector<Root> roots, std::string places, Log log)
     }
 }
 
-std::string Films::key(const std::string& path, uint64_t size) { return base(path) + "/" + std::to_string(size); }
+std::string Films::key(const std::string& path, uint64_t size) const {
+    const size_t disk = open_.empty() ? 0 : open_.front().size() + 1;
+    return path.substr(std::min(disk, path.size())) + "/" + std::to_string(size);
+}
 
 void Films::save(bool wait) {
     if (places_path_.empty()) return;
