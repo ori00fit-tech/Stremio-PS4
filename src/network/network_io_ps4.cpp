@@ -8,7 +8,7 @@
 namespace network {
 namespace {
 
-constexpr size_t kMaxPart = 64 * 1024 * 1024;
+constexpr size_t kMaxSmall = 8 * 1024 * 1024;
 constexpr int kRedirects = 5;
 
 class MemoryFile : public player::ByteSource {
@@ -59,14 +59,45 @@ std::unique_ptr<player::ByteSource> NetworkIo::open(const std::string& address) 
     // A playlist comes from outside: it must not lead to local files or plain HTTP.
     if (canceller_.cancelled() || address.compare(0, 8, "https://") != 0) return nullptr;
     collect_closed();
-    if (is_playlist(address)) {
+    if (is_playlist(address) || std::find(playlists_.begin(), playlists_.end(), address) != playlists_.end()) {
         playlist_ = true;
         return open_whole(address);
     }
     if (!no_ranges_)
-        if (auto file = open_ranges(address)) return file;
-    // Too large to hold in memory, unless it is a part of a stream.
-    return playlist_ && no_ranges_ ? open_whole(address) : nullptr;
+        if (auto file = open_ranges(address)) {
+            uint8_t start[10];
+            const int32_t n = playlist_ ? 0 : file->read(0, start, sizeof start);
+            if (n <= 0 || !looks_like_playlist(std::string(start, start + n))) return file;
+            // Whole, for the address it really comes from.
+            file.reset();
+            playlists_.push_back(address);
+            playlist_ = true;
+            return open_whole(address);
+        }
+    if (!no_ranges_) return nullptr;
+    return playlist_ ? open_whole(address) : open_small(address);
+}
+
+// A server without ranges: a playlist or a short clip still plays, a film is too
+// large to hold in memory.
+std::unique_ptr<player::ByteSource> NetworkIo::open_small(const std::string& address) {
+    collect_closed();  // the attempt with a range is not the last error any more
+    auto file = open_whole(address, kMaxSmall);
+    if (!file) return nullptr;
+    std::string start(512, '\0');
+    start.resize(static_cast<size_t>(std::max(0, file->read(0, reinterpret_cast<uint8_t*>(start.data()), 512))));
+    if (looks_like_playlist(start)) {
+        playlists_.push_back(address);
+        playlist_ = true;
+    } else if (looks_like_page(start)) {
+        scePthreadMutexLock(&mutex_);
+        error_ = {};
+        error_.status = 200;
+        error_.step = kPageStep;
+        scePthreadMutexUnlock(&mutex_);
+        return nullptr;
+    }
+    return file;
 }
 
 std::unique_ptr<player::ByteSource> NetworkIo::open_ranges(const std::string& address) {
@@ -114,11 +145,11 @@ void NetworkIo::collect_closed() {
     // `closed` waits for the fetchers here, without the lock.
 }
 
-std::unique_ptr<player::ByteSource> NetworkIo::open_whole(const std::string& address) {
+std::unique_ptr<player::ByteSource> NetworkIo::open_whole(const std::string& address, size_t most) {
     std::string url = address;
     Patience patience;
     for (int hop = 0; !canceller_.cancelled();) {
-        HttpResult r = client_.get(url, kMaxPart, &canceller_);
+        HttpResult r = client_.get(url, most, &canceller_);
         if (r.ok && r.status / 100 == 3 && ++hop <= kRedirects) {
             const std::string next = redirect_target(url, r.location);
             if (!next.empty()) {
@@ -138,7 +169,7 @@ std::unique_ptr<player::ByteSource> NetworkIo::open_whole(const std::string& add
         }
         scePthreadMutexUnlock(&mutex_);
         // The player looks for the parts next to the address it knows.
-        if (ok && url != address && is_playlist(address)) r.body = absolute_playlist(r.body, url);
+        if (ok && url != address && looks_like_playlist(r.body)) r.body = absolute_playlist(r.body, url);
         if (ok) {
             worked_ = true;
             playlist_busy_ = false;
@@ -148,6 +179,7 @@ std::unique_ptr<player::ByteSource> NetworkIo::open_whole(const std::string& add
         playlist_busy_ = is_busy(r.status);
         const uint32_t pause_ms = patience.failed(sceKernelGetProcessTime() / 1000);
         const uint32_t wait = playlist_busy_ ? busy_pause_ms(r.retry_after) : pause_ms;
+        if (r.status == 200 && r.error == 0) break;  // too large: it will not get smaller
         if (!may_pass(r.status, r.error, r.cause()) ||
             patience.failing_ms(sceKernelGetProcessTime() / 1000) + wait > opening_limit_ms(worked_, r.status))
             break;

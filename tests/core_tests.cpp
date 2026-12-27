@@ -538,6 +538,9 @@ void test_http_errors() {
     CHECK(cause(0) == Cause::None);
     CHECK(cause(0x80436007) == Cause::Dns && cause(0x80436003) == Cause::Dns);
     CHECK(cause(0x80431063) == Cause::Connection && cause(0x80410124) == Cause::Connection);
+    CHECK(cause(0x804101E6) == Cause::Dns && cause(0x804101E9) == Cause::Dns && cause(0x804101EB) == Cause::Connection);
+    CHECK(network::plain_reason(403, Cause::None) == "The server refuses access" && network::plain_reason(200, Cause::None).empty());
+    CHECK(!network::plain_reason(0, Cause::Dns).empty());
     CHECK(cause(0x80431068) == Cause::Timeout);
     CHECK(cause(0x80435060) == Cause::Certificate);
     CHECK(cause(0x80431075, 0x80435060) == Cause::Certificate);
@@ -782,6 +785,8 @@ void test_web() {
         {"g;x=1/./y", "/b/c/g;x=1/y"}, {"g;x=1/../y", "/b/c/y"}, {"g?y/./x", "/b/c/g?y/./x"},
         {"g?y/../x", "/b/c/g?y/../x"}, {"g#s/../x", "/b/c/g#s/../x"}};
     for (const auto& [to, want] : examples) CHECK(redirect_target("https://a/b/c/d;p?q", to) == std::string("https://a") + want);
+    CHECK(looks_like_playlist("#EXTM3U\n") && looks_like_playlist("\xEF\xBB\xBF#EXTM3U") && !looks_like_playlist("#EXT") && !looks_like_playlist(""));
+    CHECK(looks_like_page(" \n<html>") && looks_like_page("{}") && looks_like_page("") && !looks_like_page(std::string("\0\0\0 ftyp", 8)));
     CHECK(absolute_playlist("?token=1\r\n../s.ts?a=/../b", "https://a/v/x/i.m3u8?k=2") ==
           "https://a/v/x/i.m3u8?token=1\r\nhttps://a/v/s.ts?a=/../b");
     // Never away from encryption, nor to anything that is not the web.
@@ -978,10 +983,10 @@ public:
         ++version_;
     }
     // More of them have come.
-    void answer(std::vector<stremio::Stream> streams) {
+    void answer(std::vector<stremio::Stream> streams, std::vector<std::string> failed = {}) {
         auto d = std::make_shared<stremio::Details>(*details_);
         d->streams = std::move(streams);
-        d->streams_failed.clear();
+        d->streams_failed = std::move(failed);
         details_ = d;
         ++version_;
     }
@@ -1414,10 +1419,19 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         };
         std::vector<stremio::Stream> streams{stream("Torrent", "", 1080, 0), stream("4K", "https://a/4k", 2160, 9100000000), stream("Watch", "https://a/w", 0, 0),
                                              stream("720p", "https://a/720", 720, 850000000), stream("1080p", "https://a/1080", 1080, 2300000000)};
+        streams[0].description = "Film.1080p \U0001F464 726 \U0001F4BE 838.35 MB \u2699\uFE0F Nyaa\nMulti Subs / \U0001F1EC\U0001F1E7 / \U0001F1EB\U0001F1F7";
         library.answer(streams);
         settle(shell);
         shell.draw(c);
         if (preview_dir) write_ppm(std::string(preview_dir) + "/streams.ppm", c);
+        if (preview_dir) {
+            library.answer({streams[0], streams[0]}, {"Comet", "Easynews", "Jackett Community", "Stream Cinema"});
+            settle(shell);
+            shell.draw(c);
+            write_ppm(std::string(preview_dir) + "/none.ppm", c);
+            library.answer(streams);
+            settle(shell);
+        }
         shell.press(Button::Down);  // the 720p one
         streams.push_back(stream("1080p, large", "https://b/1080", 1080, 5000000000));
         library.answer(streams);

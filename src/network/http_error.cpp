@@ -8,6 +8,8 @@ constexpr uint32_t kCertificate = 0x80435060, kTlsFirst = 0x80435061, kTlsLast =
 // wrong host, 0x8095F00C unknown CA, 0x8095F00D expired.
 constexpr uint32_t kSslMask = 0xFFFFFF00, kSslLibrary = 0x8095F000;
 constexpr uint32_t kDnsFirst = 0x80436001, kDnsLast = 0x8043600A;
+// The resolver of libSceNet. 0x804101E6 and 0x804101E9 were seen on a PS4.
+constexpr uint32_t kResolverFirst = 0x804101DC, kResolverLast = 0x804101EA;
 
 // Bit values as published for the PS Vita's libhttp. 0x04, 0x08 and 0x20 were
 // confirmed on a PS4; callers also print the raw number.
@@ -20,7 +22,7 @@ constexpr struct { uint32_t bit; const char* name; } kChecks[] = {
 Cause classify(int error, int ssl_error, uint32_t ssl_detail) {
     if (error >= 0) return Cause::None;
     const auto e = static_cast<uint32_t>(error), s = static_cast<uint32_t>(ssl_error);
-    if (e >= kDnsFirst && e <= kDnsLast) return Cause::Dns;
+    if ((e >= kDnsFirst && e <= kDnsLast) || (e >= kResolverFirst && e <= kResolverLast)) return Cause::Dns;
     if (e == kTimeout) return Cause::Timeout;
     if (e == kCertificate || s == kCertificate) return Cause::Certificate;
     const bool tls = e == kSsl || (e & kSslMask) == kSslLibrary ||
@@ -42,6 +44,23 @@ const char* cause_text(Cause cause) {
         case Cause::Other: break;
     }
     return "other error";
+}
+
+std::string plain_reason(int status, Cause cause) {
+    switch (cause) {
+        case Cause::Dns: return "The server was not found: its name leads nowhere";
+        case Cause::Connection: return "The server cannot be reached";
+        case Cause::Timeout: return "The server did not answer in time";
+        case Cause::Certificate: return "The server cannot prove who it is";
+        case Cause::Tls: return "No secure connection to the server";
+        case Cause::None:
+        case Cause::Other: break;
+    }
+    if (status == 401 || status == 403) return "The server refuses access";
+    if (status == 404 || status == 410) return "The film is not there any more";
+    if (status == 429) return "The server gets too many requests";
+    if (status >= 500) return "The server is out of order";
+    return "";
 }
 
 std::string certificate_detail(uint32_t detail) {

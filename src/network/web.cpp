@@ -91,6 +91,16 @@ std::string redirect_target(const std::string& from, const std::string& location
     return scheme.compare(0, 7, "http://") == 0 && lower(from.substr(0, 7)) == "http://" ? to : "";
 }
 
+bool looks_like_playlist(const std::string& data) {
+    const size_t mark = data.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
+    return data.compare(mark, 7, "#EXTM3U") == 0;
+}
+
+bool looks_like_page(const std::string& data) {
+    const size_t at = data.find_first_not_of("\xEF\xBB\xBF \t\r\n");
+    return at == std::string::npos || data[at] == '<' || data[at] == '{';
+}
+
 std::string absolute_playlist(const std::string& playlist, const std::string& url) {
     std::string out;
     for (size_t at = 0; at < playlist.size();) {

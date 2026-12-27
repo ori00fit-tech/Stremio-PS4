@@ -232,7 +232,11 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         std::snprintf(detail, sizeof detail, "Last request: HTTP %d, %s, %s 0x%08X", e.status, network::cause_text(e.cause()),
                       e.step, static_cast<unsigned>(e.error));
     app::logf("play: %s. %s", error.c_str(), detail);
-    show_failure(title, error, detail);
+    std::string reason = network::plain_reason(e.status, e.cause());
+    if (e.status == 200 && std::string(e.step) == network::kPageStep) reason = "The address leads to a page or a notice, not to a film. Try another stream";
+    else if (e.status == 200 && !position) reason = "The server only sends the whole film at once, which cannot be played";
+    if (!reason.empty()) app::logf("play: %s", reason.c_str());
+    show_failure(title, reason.empty() ? error : reason, reason.empty() ? detail : "(" + error + ") " + detail);
     return false;
 }
 

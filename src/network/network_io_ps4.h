@@ -14,8 +14,12 @@
 
 namespace network {
 
-// Playlists are fetched whole, everything else in ranges over several connections.
+// Playlists and what servers without ranges send are fetched whole, everything else in ranges over several connections.
 // The parts of an HLS stream also work with servers without ranges.
+constexpr size_t kMaxPart = 64 * 1024 * 1024;
+// HttpResult::step when the address leads to a page.
+inline constexpr const char* kPageStep = "a page, not a film";
+
 class NetworkIo : public player::MediaIo {
 public:
     struct Stats {
@@ -37,12 +41,14 @@ public:
     HttpResult last_error() const;
 
 private:
-    std::unique_ptr<player::ByteSource> open_whole(const std::string& address);
+    std::unique_ptr<player::ByteSource> open_whole(const std::string& address, size_t most = kMaxPart);
+    std::unique_ptr<player::ByteSource> open_small(const std::string& address);
     std::unique_ptr<player::ByteSource> open_ranges(const std::string& address);
     void collect_closed();
 
     HttpClient& client_;
     ConnectionPool pool_;
+    std::vector<std::string> playlists_;  // whose addresses do not tell; the same thread
     bool playlist_ = false, no_ranges_ = false, worked_ = false;  // only the player's thread
     Canceller canceller_;
     std::atomic<bool> playlist_busy_{false};

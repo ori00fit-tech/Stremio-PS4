@@ -6,6 +6,7 @@
 
 #include "app/player_view.h"
 #include "ui/theme.h"
+#include "ui/utf8.h"
 
 namespace app {
 namespace {
@@ -34,13 +35,34 @@ std::string type_name(const std::string& type) {
 }
 
 // Add-ons use line breaks and symbols freely.
-std::string one_line(const std::string& text) {
+// Symbols and flags that the fonts do not have are left out, with the slashes between them.
+std::string one_line(const Font& font, const std::string& text) {
     std::string out;
-    for (const char c : text) {
-        if (c == '\n') out += "  \u00b7  ";
-        else if (c != '\r') out += c;
+    bool left_out = false;
+    for (size_t i = 0; i < text.size();) {
+        const size_t from = i;
+        const uint32_t c = ui::next_codepoint(text, i);
+        const bool symbol = (c >= 0x2190 && c <= 0x2BFF) || (c >= 0xE000 && c <= 0xF8FF) || (c >= 0xFE00 && c <= 0xFE0F) || c >= 0x1F000;
+        if (c == '\r') continue;
+        if (symbol && !font.has(c)) {
+            left_out = true;
+            continue;
+        }
+        if (c == '\n') {
+            out += "  \u00b7  ";
+            left_out = false;
+            continue;
+        }
+        if (left_out && c == ' ' && (out.empty() || out.back() == ' ')) continue;
+        if (left_out && c == '/') {
+            const size_t last = out.find_last_not_of(' ');
+            if (last == std::string::npos || out[last] == '/') continue;
+        }
+        if (c != ' ' && c != '/') left_out = false;
+        out.append(text, from, i - from);
     }
-    return out;
+    const size_t end = left_out ? out.find_last_not_of(" /") + 1 : out.size();
+    return out.substr(0, end);
 }
 
 std::string joined(const std::vector<std::string>& parts, const char* between) {
@@ -720,7 +742,7 @@ void Shell::draw_row(Canvas& c, const stremio::Row& row, int y, int column, doub
             c.rect(kMargin, top, c.width() - 2 * kMargin, 120, kCard);
             if (focused) c.rect(kMargin, top, 8, 120, kAccent);
             c.text(font_, kMargin + 36, top + 52, 30, kBad, "Could not be loaded");
-            c.text(font_, kMargin + 36, top + 92, 24, kMuted, one_line(row.error), c.width() - kMargin - 36);
+            c.text(font_, kMargin + 36, top + 92, 24, kMuted, one_line(font_, row.error), c.width() - kMargin - 36);
             return;
         }
         for (int x = kMargin; x < c.width(); x += each) c.rect(x, top, kPosterW, kPosterH, kCard);
@@ -783,7 +805,7 @@ void Shell::draw_title(Canvas& c) {
             c.text(font_, x, y, 28, kText, line);
             y += 38;
         }
-        if (!details_->meta_error.empty()) c.text(font_, x, y, 28, kBad, one_line(details_->meta_error), right);
+        if (!details_->meta_error.empty()) c.text(font_, x, y, 28, kBad, one_line(font_, details_->meta_error), right);
     } else {
         c.text(font_, x, y, 28, kMuted, "Loading...");
     }
@@ -818,15 +840,23 @@ void Shell::draw_streams(Canvas& c, int y) {
     // After an episode was chosen, the old list is still there for a moment.
     const bool current = episode_.empty() || details_->video == episode_;
     const bool loading = details_->streams_loading || details_->meta_loading || !current;
-    c.text(font_, kMargin, y, 32, kText, episode_.empty() ? "Streams" : episode_name_, right - 260);
-    if (loading) {
-        c.text(font_, right - 160, y, 26, kMuted, "Loading...");
-    } else if (!details_->streams_failed.empty()) {
-        const std::string text = "No answer: " + joined(details_->streams_failed, ", ");
-        c.text(font_, right - Canvas::measure(font_, 24, text), y, 24, kBad, text);
-    }
-    y += 24;
     const auto& streams = details_->streams;
+    const auto playable_ones = std::count_if(streams.begin(), streams.end(), [](const auto& s) { return !s.url.empty(); });
+    const auto silent = details_->streams_failed.size();
+    std::string state;
+    if (loading) {
+        state = "Loading...";
+    } else {
+        if (!streams.empty())
+            state = playable_ones ? std::to_string(playable_ones) + " of " + std::to_string(streams.size()) + " can be played here"
+                                  : "None of these " + std::to_string(streams.size()) + " can be played here";
+        if (silent) state += std::string(state.empty() ? "" : ", ") + "no answer from " +
+                             (silent < 3 ? joined(details_->streams_failed, ", ") : std::to_string(silent) + " add-ons");
+    }
+    const int state_x = right - Canvas::measure(font_, 24, state);
+    c.text(font_, state_x, y, 24, loading || playable_ones ? kMuted : kBad, state);
+    c.text(font_, kMargin, y, 32, kText, episode_.empty() ? "Streams" : episode_name_, state_x - 32);
+    y += 24;
     if (!current) return;
     if (streams.empty()) {
         if (!loading) c.text(font_, kMargin, y + 56, 28, kMuted, "None of your add-ons has a stream for this title.");
@@ -838,14 +868,15 @@ void Shell::draw_streams(Canvas& c, int y) {
         const bool here = i == stream_at_, playable = !s.url.empty();
         c.rect(kMargin, y, right - kMargin, kListRow, here ? kCardFocus : kCard);
         if (here) c.rect(kMargin, y, 8, kListRow, kAccent);
+        const Color faint = here ? kMuted : kFaint;
         const std::string side = playable ? s.addon : s.addon + ": " + s.reason;
         const int side_x = right - 28 - Canvas::measure(font_, 24, side);
-        c.text(font_, side_x, y + 36, 24, playable ? kGood : kFaint, side);
-        c.text(font_, kMargin + 32, y + 36, 28, playable ? kText : kFaint, one_line(s.name.empty() ? s.addon : s.name),
+        c.text(font_, side_x, y + 36, 24, playable ? kGood : faint, side);
+        c.text(font_, kMargin + 32, y + 36, 28, playable ? kText : faint, one_line(font_, s.name.empty() ? s.addon : s.name),
                side_x - 24);
         const std::string facts = playable ? stream_facts(s) : "";
         const int facts_x = right - 28 - Canvas::measure(font_, 22, facts);
-        c.text(font_, kMargin + 32, y + 68, 22, playable ? kMuted : kFaint, one_line(s.description), facts_x - 24);
+        c.text(font_, kMargin + 32, y + 68, 22, playable ? kMuted : faint, one_line(font_, s.description), facts_x - 24);
         if (playable) c.text(font_, facts_x, y + 68, 22, s.height > stremio::kMostHeight ? kBad : kMuted, facts);
     }
 }
@@ -907,9 +938,9 @@ void Shell::draw_addons(Canvas& c) {
             const std::string side = a.is_protected ? "Always installed" : server_name(a.url);
             const int side_x = right - Canvas::measure(font_, 22, side);
             c.text(font_, side_x, y, 22, kFaint, side);
-            const int end = c.text(font_, kMargin + 32, y, 30, kText, one_line(a.name), side_x - 160);
+            const int end = c.text(font_, kMargin + 32, y, 30, kText, one_line(font_, a.name), side_x - 160);
             c.text(font_, end + 16, y, 22, kFaint, a.version, side_x - 24);
-            const std::string offers = offers_text(a), text = one_line(a.description);
+            const std::string offers = offers_text(a), text = one_line(font_, a.description);
             c.text(font_, kMargin + 32, y + 38, 22, kMuted, joined({offers, text}, "   \u00b7   "), right);
         }
     }
@@ -932,11 +963,11 @@ void Shell::draw_addon(Canvas& c) {
     }
     if (!addon_->found) {
         c.text(font_, kMargin, 220, 34, kBad, "No add-on was found");
-        c.text(font_, kMargin, 270, 26, kMuted, one_line(addon_->error), right);
+        c.text(font_, kMargin, 270, 26, kMuted, one_line(font_, addon_->error), right);
         return draw_hints(c, {{"Circle", "Back"}});
     }
     const stremio::Addon& a = addon_->addon;
-    c.text(font_, kMargin, 230, 52, kText, one_line(a.name), right);
+    c.text(font_, kMargin, 230, 52, kText, one_line(font_, a.name), right);
     c.text(font_, kMargin, 284, 26, kFaint, a.version + "   \u00b7   " + server_name(a.url), right);
     c.text(font_, kMargin, 340, 28, kBusy, "Has: " + offers_text(a), right);
     int y = 400;
@@ -967,7 +998,7 @@ void Shell::draw_account(Canvas& c) {
         }
         return y + 24;
     };
-    if (!a.error.empty()) c.text(font_, kMargin, c.height() - kFooter - 40, 26, kBad, one_line(a.error), right);
+    if (!a.error.empty()) c.text(font_, kMargin, c.height() - kFooter - 40, 26, kBad, one_line(font_, a.error), right);
     if (a.signing_in) {
         c.text(font_, kMargin, 220, 40, kText, "Confirmed. Signing in...");
         return draw_hints(c, {{"Circle", "Back"}});

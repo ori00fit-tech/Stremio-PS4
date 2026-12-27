@@ -34,6 +34,10 @@ uint32_t retry_after(const std::string& headers);
 // The address a redirect leads to, "" when it must not be followed: only https, or
 // from http to http.
 std::string redirect_target(const std::string& from, const std::string& location);
+// Told by its beginning: many addresses of playlists do not end in .m3u8.
+bool looks_like_playlist(const std::string& data);
+// A page or an answer for programs, where a film was expected.
+bool looks_like_page(const std::string& data);
 // Makes the relative addresses in an HLS playlist from `url` complete.
 std::string absolute_playlist(const std::string& playlist, const std::string& url);
 // "https://host:port"

@@ -202,8 +202,18 @@ bool Demuxer::Impl::open(MediaIo& media_io, const std::string& address) {
         return flag && *flag;
     };
     AVDictionary* options = nullptr;
-    av_dict_set(&options, "http_persistent", "0", 0);  // HLS: connections are ours
-    int rc = avformat_open_input(&format, address.c_str(), nullptr, &options);
+    // FFmpeg wants to see .m3u8 in the address. Here the beginning tells, and the names
+    // of the parts do not matter: MediaIo opens nothing but https.
+    uint8_t start[10] = {};
+    const int got = avio_read(pb, start, sizeof start);
+    avio_seek(pb, 0, SEEK_SET);
+    const AVInputFormat* kind = nullptr;
+    if (got == sizeof start && std::memcmp(start + (start[0] == 0xEF ? 3 : 0), "#EXTM3U", 7) == 0) {
+        kind = av_find_input_format("hls");
+        av_dict_set(&options, "http_persistent", "0", 0);  // connections are ours
+        av_dict_set(&options, "extension_picky", "0", 0);
+    }
+    int rc = avformat_open_input(&format, address.c_str(), kind, &options);
     av_dict_free(&options);
     if (rc < 0) {  // the context is freed, our stream is not
         close_stream(pb);

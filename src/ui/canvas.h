@@ -15,6 +15,7 @@ using Color = uint32_t;  // 0xRRGGBB
 
 class Font {
 public:
+    bool has(uint32_t codepoint) const;
     // Keeps a pointer to `data`; the caller must keep it alive.
     bool load(const std::vector<uint8_t>& data);
     // Has the characters this font lacks; must outlive it.
@@ -32,7 +33,6 @@ private:
         std::vector<uint8_t> coverage;
     };
     const Glyph& glyph(uint32_t codepoint, int size) const;
-    bool has(uint32_t codepoint) const;
     void* info_ = nullptr;  // stbtt_fontinfo
     const Font* fallback_ = nullptr;
     mutable std::unordered_map<uint64_t, Glyph> cache_;
