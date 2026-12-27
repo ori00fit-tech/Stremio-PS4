@@ -91,6 +91,7 @@ const Font::Glyph& Font::glyph(uint32_t cp, int size) const {
 }
 
 void Canvas::clip(int x, int y, int w, int h) {
+    x = side(x, w);
     left_ = std::max(x, 0);
     top_ = std::max(y, 0);
     right_ = std::min(x + w, width_);
@@ -98,6 +99,7 @@ void Canvas::clip(int x, int y, int w, int h) {
 }
 
 void Canvas::rect(int x, int y, int w, int h, Color color) {
+    x = side(x, w);
     const int x0 = std::max(x, left_), x1 = std::min(x + w, right_);
     const int y0 = std::max(y, top_), y1 = std::min(y + h, bottom_);
     if (x0 >= x1) return;
@@ -113,6 +115,8 @@ void Canvas::frame(int x, int y, int w, int h, int t, Color color) {
 }
 
 void Canvas::shade(int x, int y, int w, int h, Color color, int alpha, int end, bool sideways) {
+    x = side(x, w);
+    if (sideways && mirror_ >= 0) std::swap(alpha, end);
     const int x0 = std::max(x, left_), x1 = std::min(x + w, right_);
     const int y0 = std::max(y, top_), y1 = std::min(y + h, bottom_);
     const int length = std::max(1, (sideways ? w : h) - 1);
@@ -172,6 +176,7 @@ void Canvas::indexed(int x, int y, int to_w, int to_h, const uint8_t* pixels, in
 }
 
 void Canvas::image(int x, int y, const Image& image) {
+    x = side(x, image.width);
     const int x0 = std::max(x, left_), x1 = std::min(x + image.width, right_);
     const int y0 = std::max(y, top_), y1 = std::min(y + image.height, bottom_);
     if (x0 >= x1) return;
@@ -211,7 +216,8 @@ int Canvas::text(const Font& font, int x, int y, int size, Color color,
         }
         shown = s.substr(0, ends[low]) + "...";
     }
-    float pen = static_cast<float>(x);
+    const int width = mirror_ < 0 ? 0 : measure(font, size, shown);
+    float pen = static_cast<float>(side(x, width));
     for (const uint32_t cp : visual_order(shown)) {
         const Font::Glyph& g = font.glyph(cp, size);
         const int gx = static_cast<int>(std::lround(pen)) + g.xoff;
@@ -224,7 +230,7 @@ int Canvas::text(const Font& font, int x, int y, int size, Color color,
         }
         pen += g.advance;
     }
-    return static_cast<int>(std::lround(pen));
+    return mirror_ < 0 ? static_cast<int>(std::lround(pen)) : x + width;
 }
 
 std::vector<std::string> Canvas::wrap(const Font& font, int size, const std::string& text, int width,

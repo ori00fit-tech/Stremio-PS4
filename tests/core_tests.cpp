@@ -52,6 +52,7 @@
 #include "ui/image.h"
 #include "ui/image_loader.h"
 #include "ui/utf8.h"
+#include "ui/words.h"
 
 #define CHECK(condition)                                                        \
     do {                                                                        \
@@ -1392,6 +1393,105 @@ void test_arabic() {
     // Persian: the invisible separator ends the joining.
     check("\u06CC\u200C\u062E", {0xFEA5, 0xFBFC});
     CHECK(ui::visual_order("").empty());
+    // An invisible mark keeps a full stop with its Latin sentence, or a line from right to left.
+    check("\u0628 ok.", {'.', 'o', 'k', ' ', 0xFE8F});
+    check("\u0628 \u200Eok.\u200E", {'o', 'k', '.', ' ', 0xFE8F});
+    check("\u200Fok, 1", {'o', 'k', ',', ' ', '1'});
+    check("\u200Fok\u200F, 1", {'1', ' ', ',', 'o', 'k'});
+    check("\u200Eab\u200E", {'a', 'b'});
+}
+
+// Every text a person can read in Arabic.
+void test_words() {
+    using ui::tr;
+    CHECK(!ui::arabic() && tr("Settings") == "Settings" && ui::comma() == ", " && ui::isolated("a.") == "a.");
+    ui::set_console_arabic(true);
+    CHECK(ui::arabic());
+    ui::set_language("en");
+    CHECK(!ui::arabic());
+    ui::set_console_arabic(false);
+    ui::set_language("ar");
+    CHECK(ui::arabic() && tr("Settings") != "Settings" && tr("Some Film") == "Some Film" && tr("").empty());
+
+    const auto has = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
+    // The number inside stays, no English word does.
+    for (const std::string text : {"Season 7", "7 episodes", "7 of 7 can be played here", "None of these 7 can be played here", "no answer from 7 add-ons", "7 min left",
+                                   "2x7, 7 min left", "2x7, next", "7 Mar 2026", "about 7.5 Mbit/s", "7 sharing", "left at 1:07 of 2:07", "USB disk 7", "Delay +0.70 s", "Size 70%", "+0.70 s",
+                                   "Continue from 1:07", "The next episode in 7.   Cross: now.   Circle: stop.", "season 7 of 7", "7 titles in the library", "17 min"}) {
+        const std::string arabic = tr(text);
+        CHECK(arabic != text && has(arabic, "7") && !has(arabic, "{"));
+        for (const char* const word : {"of", "min", "left", "next", "add-ons", "episode", "these", "disk", "Mar", "in"}) CHECK(!has(arabic, word));
+    }
+    CHECK(has(tr("Could not sign in. HTTP 404"), "HTTP 404") && has(tr("Cannot be played here: YouTube"), "YouTube"));
+    CHECK(!has(tr("Cannot be played here: not supported yet"), "yet"));
+    CHECK(has(tr("Square again removes Films (2020) from your account, on all devices."), "\u200EFilms (2020)\u200E"));
+    CHECK(tr("AV1: this console cannot play it") != "AV1: this console cannot play it" && tr("Sound: Arabic") != "Sound: Arabic");
+    for (const auto& name : app::language_names()) CHECK(tr(name) != name);
+    for (const auto cause : {network::Cause::Dns, network::Cause::Connection, network::Cause::Timeout, network::Cause::Certificate, network::Cause::Tls})
+        CHECK(tr(network::plain_reason(0, cause)) != network::plain_reason(0, cause));
+    for (const int status : {403, 404, 429, 503}) CHECK(tr(network::plain_reason(status, network::Cause::None)) != network::plain_reason(status, network::Cause::None));
+    for (const int known : {0, 9})
+        for (const int connected : {0, 1, 9})
+            for (const int giving : {0, 1, 9})
+                for (const uint32_t silent : {0u, 9000u})
+                    for (const auto state : {torrent::State::Searching, torrent::State::Ready}) {
+                        torrent::Stats s;
+                        s.state = state, s.known = known, s.connected = connected, s.giving = giving, s.silent_ms = silent;
+                        const std::string text = torrent::status_text(s, giving ? 1e6 : 0);
+                        CHECK(tr(text) != text && !has(tr(text), "people") && !has(tr(text), "person") && !has(tr(text), "film"));
+                    }
+    for (const uint32_t peers : {0u, 1u, 9u}) CHECK(!has(tr(stremio::stats_text({peers, 1e6})), "server"));
+
+    // Whole sentences in the sources, so that a new one is not forgotten.
+    int seen = 0;
+    for (const char* const name : {"app/shell.cpp", "app/subtitle_menu.cpp", "app/sound_menu.cpp", "app/films.cpp", "app/player_view.cpp", "torrent/torrent.cpp"}) {
+        std::ifstream file(std::string(SOURCE_DIR "/src/") + name);
+        for (std::string line; std::getline(file, line);) {
+            if (const size_t comment = line.find("// "); comment != std::string::npos) line.resize(comment);
+            if (has(line, "#include") || has(line, "log(")) continue;
+            for (size_t from = line.find('"'); from != std::string::npos; from = line.find('"', from + 1)) {
+                const size_t end = line.find('"', from + 1);
+                if (end == std::string::npos) break;
+                const std::string text = line.substr(from + 1, end - from - 1);
+                from = end;
+                // Parts of sentences are above; the panel with numbers and the names of files stay English.
+                const bool whole = text.size() > 2 && text[0] >= 'A' && text[0] <= 'Z' && text[1] >= 'a' && text.back() != ' ' && !has(text, "%") && !has(text, "\\");
+                if (!whole || text == "Stremio" || text == "Options" || text == "System Volume Information" || text == "English" || text == "Playback" || text == "BitTorrent protocol" || has(text, "Language / ")) continue;
+                if (std::string(name) == "app/player_view.cpp" && (line.find("            {") == 0 || has(line, "return {{"))) continue;
+                ++seen;
+                if (tr(text) == text) std::printf("not translated in %s: %s\n", name, text.c_str());
+                CHECK(tr(text) != text);
+            }
+        }
+    }
+    CHECK(seen > 150);
+
+    // From right to left, a text ends where it would have begun.
+    std::vector<uint32_t> pixels(200 * 40);
+    ui::Canvas c(pixels.data(), 200, 40, 200);
+    c.mirror(0, 200);
+    c.rect(10, 0, 20, 1, 0x112233);
+    CHECK(pixels[169] == 0 && pixels[170] != 0 && pixels[189] != 0 && pixels[190] == 0);
+    c.mirror(100, 100);  // only this half
+    c.clip(100, 0, 50, 40);
+    c.rect(100, 2, 100, 1, 0x112233);
+    CHECK(pixels[2 * 200 + 149] == 0 && pixels[2 * 200 + 150] != 0 && pixels[2 * 200 + 199] != 0);
+    c.no_mirror();
+    c.no_clip();
+    c.rect(0, 4, 1, 1, 0x112233);
+    CHECK(pixels[4 * 200] != 0 && pixels[4 * 200 + 199] == 0);
+    std::ifstream file(SOURCE_DIR "/assets/fonts/Gontserrat-Regular.ttf", std::ios::binary);
+    const std::vector<uint8_t> data{std::istreambuf_iterator<char>(file), {}};
+    ui::Font font;
+    CHECK(font.load(data));
+    std::fill(pixels.begin(), pixels.end(), 0);
+    c.mirror(0, 200);
+    CHECK(c.text(font, 20, 30, 20, 0xFFFFFF, "abc") == 20 + ui::Canvas::measure(font, 20, "abc"));
+    int first = 200, last = 0;
+    for (int i = 0; i < 200 * 40; ++i)
+        if (pixels[static_cast<size_t>(i)] & 0xFFFFFF) first = std::min(first, i % 200), last = std::max(last, i % 200);
+    CHECK(last <= 180 && last > 174 && first >= 180 - ui::Canvas::measure(font, 20, "abc"));
+    ui::set_language("");
 }
 
 void test_web() {
@@ -1844,6 +1944,14 @@ void test_subtitle_menu(const ui::Font& font) {
     CHECK(platform::write_file(path, "{\"sound_delay\":-99999,\"streams\":\"x\"}") && app::load_settings(path).sound_delay == -2000 &&
           app::load_settings(path).streams == stremio::StreamOrder::Best);
     CHECK(app::save_settings(path, {"", 100, "", false}) && !app::load_settings(path).next_episode);
+    {
+        app::Settings chosen;
+        CHECK(app::load_settings(path).language.empty());
+        chosen.language = "ar";
+        CHECK(app::save_settings(path, chosen) && app::load_settings(path).language == "ar");
+        chosen.language = "xx";
+        CHECK(app::save_settings(path, chosen) && app::load_settings(path).language.empty());
+    }
     platform::remove_file(path);
     CHECK(!app::save_settings("", {}));
 
@@ -2001,6 +2109,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
     {
         // Add-ons and settings.
         FakeLibrary library;
+        platform::remove_file("shell-settings.json");  // of a run that failed
         app::KeptSettings settings("shell-settings.json");
         app::Shell shell(library, images, font, settings, "test");
         shell.start();
@@ -2041,7 +2150,13 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(!library.asked.empty());
         CHECK(library.board()->rows[0].progress != stremio::Progress::Waiting);
 
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Right, Button::Down, Button::Left, Button::Down, Button::Left});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Right});
+        CHECK(settings.now.language == "ar" && ui::arabic());
+        press({Button::Left});  // the next one is on the left now
+        CHECK(settings.now.language == "en" && !ui::arabic());
+        press({Button::Right});
+        CHECK(settings.now.language.empty() && !ui::arabic());
+        press({Button::Down, Button::Right, Button::Down, Button::Left, Button::Down, Button::Left});
         CHECK(!settings.now.subtitles.empty() && settings.now.subtitle_size == 85 && settings.now.sound > settings.now.subtitles);
         CHECK(app::load_settings("shell-settings.json").sound == settings.now.sound);
         press({Button::Right, Button::Up, Button::Up, Button::Left});
@@ -2155,7 +2270,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.start();
         settle(shell);
         for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
-        for (int i = 0; i < 5; ++i) shell.press(Button::Down);
+        for (int i = 0; i < 6; ++i) shell.press(Button::Down);
         CHECK(!settings.now.torrents);
         shell.press(Button::Cross);
         CHECK(library.torrents && app::load_settings("server-settings.json").torrents);
@@ -2543,6 +2658,7 @@ int main(int argc, char** argv) {
     test_block_cache();
     test_frame_order();
     test_arabic();
+    test_words();
     test_web();
     test_patience();
     test_files();

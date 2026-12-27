@@ -6,6 +6,7 @@
 #include "player/yuv.h"
 #include "app/sound_menu.h"
 #include "ui/theme.h"
+#include "ui/words.h"
 
 namespace app {
 using namespace ui;
@@ -88,6 +89,7 @@ void draw_player_facts(Canvas& c, const Font& font, const PlayerFacts& facts) {
 void draw_player_bar(Canvas& c, const Font& font, const PlayerBar& bar) {
     const int width = c.width(), right = width - kMargin, top = c.height() - kPlayerBar;
     c.rect(0, top, width, kPlayerBar, kBackground);
+    if (arabic()) c.mirror(0, width);
     const bool hours = std::max(bar.position_ms, bar.duration_ms) >= 3600 * 1000;
     std::string time = clock(bar.position_ms, hours);
     if (bar.duration_ms) time += " / " + clock(bar.duration_ms, hours);
@@ -95,6 +97,8 @@ void draw_player_bar(Canvas& c, const Font& font, const PlayerBar& bar) {
     c.text(font, time_x, top + 48, 30, bar.seeking ? kBusy : kText, time);
     c.text(font, kMargin, top + 48, 30, kText, bar.title, time_x - 40);
 
+    // Time runs from left to right in every language, as the buttons do.
+    c.no_mirror();
     const int track = right - kMargin;
     c.rect(kMargin, top + 72, track, 8, kLine);
     if (bar.duration_ms) {
@@ -103,10 +107,11 @@ void draw_player_bar(Canvas& c, const Font& font, const PlayerBar& bar) {
         c.rect(kMargin, top + 72, at, 8, kAccent);
         c.rect(kMargin + at - 4, top + 64, 8, 24, bar.seeking ? kBusy : kText);
     }
+    if (arabic()) c.mirror(0, width);
     int x = kMargin;
     const auto hint = [&](const char* button, const std::string& meaning, int most) {
-        x = c.text(font, x, top + 128, 24, kText, button);
-        x = c.text(font, x + 10, top + 128, 24, kMuted, meaning, x + 10 + most) + 40;
+        x = c.text(font, x, top + 128, 24, kText, tr(button));
+        x = c.text(font, x + 10, top + 128, 24, kMuted, tr(meaning), x + 10 + most) + 40;
     };
     hint("Cross", bar.paused ? "Resume" : "Pause", 200);
     hint("Left/Right", "10 s", 100);
@@ -116,21 +121,31 @@ void draw_player_bar(Canvas& c, const Font& font, const PlayerBar& bar) {
     hint("L2/R2", "Speed " + speed_text(bar.speed), 160);
     hint("Options", "Details", 100);
     hint("Circle", "Stop", 100);
-    if (!bar.note.empty()) c.text(font, kMargin, top + 164, 24, kBusy, bar.note, right);
+    if (!bar.note.empty()) c.text(font, kMargin, top + 164, 24, kBusy, tr(bar.note), right);
+    c.no_mirror();
 }
 
 void draw_player_page(Canvas& c, const Font& font, const std::string& title, const std::string& text,
                       const std::string& detail, bool error, bool another) {
     c.rect(0, 0, c.width(), c.height(), kBackground);
+    if (arabic()) c.mirror(0, c.width());
     const int right = c.width() - kMargin;
     int y = c.height() / 2 - 80;
     c.text(font, kMargin, y, 48, kText, title, right);
-    c.text(font, kMargin, y += 64, 34, error ? kBad : kMuted, text, right);
+    c.text(font, kMargin, y += 64, 34, error ? kBad : kMuted, tr(text), right);
     y += 20;
-    for (const auto& line : Canvas::wrap(font, 24, detail, right - kMargin, 5))
+    // The first line is the reason, the others are for those who look for it.
+    const size_t end = std::min(detail.find('\n'), detail.size());
+    for (const auto& line : Canvas::wrap(font, 24, tr(detail.substr(0, end)) + detail.substr(end), right - kMargin, 5))
         c.text(font, kMargin, y += 34, 24, kFaint, line, right);
-    c.text(font, kMargin, c.height() - 60, 26, kMuted,
-           std::string(error ? "Circle  Back" : "Circle  Stop") + (another ? "        Triangle  Another source" : ""));
+    int x = kMargin;
+    const auto hint = [&](const char* button, const char* meaning) {
+        x = c.text(font, x, c.height() - 60, 26, kText, tr(button));
+        x = c.text(font, x + 12, c.height() - 60, 26, kMuted, tr(meaning)) + 48;
+    };
+    hint("Circle", error ? "Back" : "Stop");
+    if (another) hint("Triangle", "Another source");
+    c.no_mirror();
 }
 
 void draw_subtitle(ui::Canvas& c, const ui::Font& font, const std::string& text, int x, int y, int width,

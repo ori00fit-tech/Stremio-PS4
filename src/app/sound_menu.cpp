@@ -6,6 +6,7 @@
 
 #include "app/subtitle_menu.h"
 #include "ui/theme.h"
+#include "ui/words.h"
 
 namespace app {
 using namespace ui;
@@ -53,11 +54,12 @@ SoundMenu::Result SoundMenu::press(Button button, int& delay_ms) {
 void SoundMenu::draw(Canvas& c, const Font& font, int delay_ms) const {
     constexpr int kX = SubtitleMenu::kX, kY = SubtitleMenu::kY, kWidth = SubtitleMenu::kWidth, kHeight = SubtitleMenu::kHeight;
     constexpr int kLine = 52, kLines = 7, right = kX + kWidth - 32;
+    if (ui::arabic()) c.mirror(kX, kWidth);
     c.clip(kX, kY, kWidth, kHeight);
     c.rect(kX, kY, kWidth, kHeight, kBackground);
-    c.text(font, kX + 32, kY + 56, 34, kText, "Sound");
+    c.text(font, kX + 32, kY + 56, 34, kText, ui::tr("Sound"));
     const int count = static_cast<int>(tracks_.size());
-    if (count == 0) c.text(font, kX + 32, kY + 126, 24, kMuted, "None in this film");
+    if (count == 0) c.text(font, kX + 32, kY + 126, 24, kMuted, ui::tr("None in this film"));
     const int first = std::clamp(at_ - kLines / 2, 0, std::max(0, count - kLines));
     for (int i = first; i < std::min(count, first + kLines); ++i) {
         const Track& t = tracks_[static_cast<size_t>(i)];
@@ -68,19 +70,20 @@ void SoundMenu::draw(Canvas& c, const Font& font, int delay_ms) const {
         }
         if (i == chosen_) c.rect(kX + 18, y + 18, 12, 12, kGood);
         c.text(font, kX + 44, y + 33, 24, !t.supported ? kFaint : i == at_ ? kText : kMuted,
-               std::to_string(i + 1) + ".  " + t.name + (t.supported ? "" : ": not supported"), right);
+               ui::line_start() + std::to_string(i + 1) + ui::line_start() + ".  " + t.name + (t.supported ? "" : ui::line_start() + ": " + ui::tr("not supported")), right);
     }
-    const std::string delay = delay_text(delay_ms);
-    c.text(font, kX + 32, kY + 506, 30, kText, "Delay of the sound");
+    const std::string delay = ui::tr(delay_text(delay_ms));
+    c.text(font, kX + 32, kY + 506, 30, kText, ui::tr("Delay of the sound"));
     c.text(font, right - Canvas::measure(font, 30, delay), kY + 506, 30, delay_ms ? kBusy : kText, delay);
-    c.text(font, kX + 32, kY + 546, 22, kMuted, "More when the sound is early, less when it is late. Kept for every film.", right);
+    c.text(font, kX + 32, kY + 546, 22, kMuted, ui::tr("More when the sound is early, less when it is late. Kept for every film."), right);
     int x = kX + 32;
     const std::pair<const char*, const char*> hints[] = {{"Left/Right", "0.02 s"}, {"L1/R1", "0.2 s"}, {"Cross", "Choose"}, {"Circle", "Close"}};
     for (const auto& [button, meaning] : hints) {
-        x = c.text(font, x, kY + kHeight - 28, 22, kText, button);
-        x = c.text(font, x + 8, kY + kHeight - 28, 22, kMuted, meaning) + 28;
+        x = c.text(font, x, kY + kHeight - 28, 22, kText, ui::tr(button));
+        x = c.text(font, x + 8, kY + kHeight - 28, 22, kMuted, ui::tr(meaning)) + 28;
     }
     c.no_clip();
+    c.no_mirror();
 }
 
 }  // namespace app

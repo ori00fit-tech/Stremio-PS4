@@ -18,6 +18,7 @@
 #include "server/direct_io.h"
 #include "torrent/link.h"
 #include "ui/theme.h"
+#include "ui/words.h"
 
 namespace app {
 namespace {
@@ -388,8 +389,8 @@ void PlayerScreen::jump(int64_t ms) {
 void PlayerScreen::open_sounds() {
     std::vector<SoundMenu::Track> tracks;
     for (const auto& t : player_.info().audio) {
-        std::string name = language_name(t.language) + (t.title.empty() ? "" : ", " + t.title) + ", " + t.codec;
-        if (t.channels > 0) name += t.channels > 5 ? ", surround" : t.channels == 1 ? ", mono" : ", stereo";
+        std::string name = ui::tr(language_name(t.language)) + (t.title.empty() ? "" : ui::comma() + t.title) + ui::comma() + t.codec;
+        if (t.channels > 0) name += ui::comma() + ui::tr(t.channels > 5 ? "surround" : t.channels == 1 ? "mono" : "stereo");
         tracks.push_back({std::move(name), t.supported});
     }
     sounds_.open(std::move(tracks), player_.audio_track());
@@ -628,8 +629,8 @@ std::string PlayerScreen::sound_name() const {
     const auto& tracks = player_.info().audio;
     if (n < 0 || n >= static_cast<int>(tracks.size())) return "none";
     const auto& t = tracks[static_cast<size_t>(n)];
-    std::string name = language_name(t.language);
-    if (!t.title.empty()) name += ", " + t.title;
+    std::string name = ui::tr(language_name(t.language));
+    if (!t.title.empty()) name += ui::comma() + t.title;
     if (tracks.size() > 1) name += " (" + std::to_string(n + 1) + "/" + std::to_string(tracks.size()) + ")";
     return name;
 }

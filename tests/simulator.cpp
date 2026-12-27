@@ -11,6 +11,7 @@
 //   streams         until the open title has its streams
 //   time            how long the screen takes to draw
 //   soak=<seconds>  any buttons in any order, and whether the memory grows
+// ARABIC=1: a console whose language is Arabic.
 // REPLAY=<folder> keeps every answer there and asks the network only once for each.
 // With it, BAD=<percent> of the requests fail and SLOW=<ms> is the longest answer.
 #include <sys/stat.h>
@@ -30,6 +31,7 @@
 #include "platform/files.h"
 #include "stremio/service.h"
 #include "ui/image_loader.h"
+#include "ui/words.h"
 
 namespace {
 
@@ -141,6 +143,8 @@ int main(int argc, char** argv) {
     service.start();
     ui::ImageLoader images(web, folder + "/images", log);
     app::KeptSettings settings(folder + "/settings.json");
+    ui::set_console_arabic(std::getenv("ARABIC") != nullptr);
+    ui::set_language(settings.now.language);
     app::Shell shell(service, images, font, settings, "simulator");
     shell.start();
 

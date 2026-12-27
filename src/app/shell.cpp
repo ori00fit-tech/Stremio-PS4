@@ -7,6 +7,7 @@
 #include "app/player_view.h"
 #include "ui/theme.h"
 #include "ui/utf8.h"
+#include "ui/words.h"
 
 namespace app {
 namespace {
@@ -20,7 +21,7 @@ constexpr int kRowsTop = 128, kFooter = 72;
 constexpr int kListRow = 84, kListGap = 8, kListRows = 5;
 const char* const kMenu[] = {"Library", "Watch history", "Add-ons", "Account", "Settings", "Films from USB", "Load everything again", "Test screens", "Close the application"};
 constexpr int kMenuCount = 9;
-constexpr int kSettingCount = 7, kServerSetting = 6;
+enum Setting { kLanguage, kSubtitles, kSubtitleSize, kSound, kNextEpisode, kStreamOrder, kTorrents, kServerSetting, kSettingCount };
 constexpr int kFilmRows = 7, kAddonRows = 7;  // on the screen
 constexpr uint64_t kSecondUs = 1000 * 1000, kNextEpisodeUs = 10 * kSecondUs;
 constexpr int kMostInARow = 4;  // then somebody has to be there
@@ -65,10 +66,10 @@ std::string one_line(const Font& font, const std::string& text) {
     return out.substr(0, end);
 }
 
-std::string joined(const std::vector<std::string>& parts, const char* between) {
+std::string joined(const std::vector<std::string>& parts, const std::string& between) {
     std::string out;
     for (const std::string& part : parts)
-        if (!part.empty()) out += (out.empty() ? "" : between) + part;
+        if (!part.empty()) out += (out.empty() ? "" : between) + isolated(part);
     return out;
 }
 
@@ -94,12 +95,12 @@ std::string next_language(const std::string& now, int step) {
 std::string offers_text(const stremio::Addon& addon) {
     std::vector<std::string> parts;
     for (const auto& o : addon.offers) {
-        if (o == "catalog") parts.push_back("lists");
-        else if (o == "meta") parts.push_back("descriptions");
-        else if (o == "stream") parts.push_back(addon.torrents ? "torrents" : "streams");
-        else if (o == "subtitles") parts.push_back("subtitles");
+        if (o == "catalog") parts.push_back(tr("lists"));
+        else if (o == "meta") parts.push_back(tr("descriptions"));
+        else if (o == "stream") parts.push_back(tr(addon.torrents ? "torrents" : "streams"));
+        else if (o == "subtitles") parts.push_back(tr("subtitles"));
     }
-    return joined(parts, ", ");
+    return joined(parts, comma());
 }
 
 // Only the server: the rest may contain keys, and people send photos of the screen.
@@ -140,7 +141,7 @@ Shell::Action Shell::take_action() {
 }
 
 void Shell::show_message(const std::string& text) {
-    message_ = text;
+    message_ = tr(text);
     dirty_ = true;
 }
 
@@ -157,6 +158,12 @@ void Shell::search(const std::string& query) {
 // --- Buttons
 
 void Shell::press(Button button) {
+    // What comes next is on the left then.
+    if (arabic()) {
+        const bool sideways = shows_rows() || screen_ == Screen::Title;
+        if (button == Button::Left || button == Button::Right) button = button == Button::Left ? Button::Right : Button::Left;
+        else if (sideways && (button == Button::L1 || button == Button::R1)) button = button == Button::L1 ? Button::R1 : Button::L1;
+    }
     dirty_ = true;
     message_.clear();
     in_a_row_ = 0;
@@ -363,12 +370,18 @@ void Shell::press_settings(Button button) {
     const int step = button == Button::Left ? -1 : button == Button::Right || button == Button::Cross ? 1 : 0;
     if (step == 0) return;
     Settings& s = settings_.now;
-    if (setting_at_ == 0) s.subtitles = next_language(s.subtitles, step);
-    if (setting_at_ == 1) s.subtitle_size = next_subtitle_size(s.subtitle_size, step);
-    if (setting_at_ == 2) s.sound = next_language(s.sound, step);
-    if (setting_at_ == 3) s.next_episode = !s.next_episode;
-    if (setting_at_ == 4) s.streams = static_cast<stremio::StreamOrder>((static_cast<int>(s.streams) + step + 3) % 3);
-    if (setting_at_ == 5) {
+    if (setting_at_ == kLanguage) {
+        constexpr const char* kAll[] = {"", "ar", "en"};
+        const int now = s.language == "ar" ? 1 : s.language == "en" ? 2 : 0;
+        s.language = kAll[(now + step + 3) % 3];
+        set_language(s.language);
+    }
+    if (setting_at_ == kSubtitles) s.subtitles = next_language(s.subtitles, step);
+    if (setting_at_ == kSubtitleSize) s.subtitle_size = next_subtitle_size(s.subtitle_size, step);
+    if (setting_at_ == kSound) s.sound = next_language(s.sound, step);
+    if (setting_at_ == kNextEpisode) s.next_episode = !s.next_episode;
+    if (setting_at_ == kStreamOrder) s.streams = static_cast<stremio::StreamOrder>((static_cast<int>(s.streams) + step + 3) % 3);
+    if (setting_at_ == kTorrents) {
         s.torrents = !s.torrents;
         library_.set_torrents(s.torrents);
     }
@@ -765,6 +778,7 @@ bool Shell::update(uint64_t now) {
 
 void Shell::draw(Canvas& c) {
     c.no_clip();
+    if (arabic()) c.mirror(0, c.width());
     if (screen_ == Screen::Title) {
         draw_title(c);
     } else if (screen_ == Screen::Addons) {
@@ -780,7 +794,7 @@ void Shell::draw(Canvas& c) {
     } else {
         c.rect(0, 0, c.width(), c.height(), kBackground);
         const bool home = screen_ == Screen::Home, history = screen_ == Screen::History, saved = screen_ == Screen::Library;
-        const int end = c.text(font_, kMargin, 92, 46, kText, home ? "Stremio" : history ? "Watch history" : saved ? "Library" : "Search");
+        const int end = c.text(font_, kMargin, 92, 46, kText, tr(home ? "Stremio" : history ? "Watch history" : saved ? "Library" : "Search"));
         c.text(font_, end + 28, 92, 34, kMuted, home ? "PS4  " + version_ : history || saved ? "" : query_, c.width() - kMargin);
         draw_rows(c, rows(), kRowsTop);
         std::vector<std::pair<std::string, std::string>> hints{{"Cross", "Open"}};
@@ -790,6 +804,7 @@ void Shell::draw(Canvas& c) {
         draw_hints(c, hints);
     }
     if (menu_) draw_menu(c);
+    c.no_mirror();
 }
 
 void Shell::draw_hints(Canvas& c, const std::vector<std::pair<std::string, std::string>>& hints) {
@@ -801,8 +816,8 @@ void Shell::draw_hints(Canvas& c, const std::vector<std::pair<std::string, std::
     }
     int x = kMargin;
     for (const auto& [button, meaning] : hints) {
-        x = c.text(font_, x, y, 26, kText, button);
-        x = c.text(font_, x + 12, y, 26, kMuted, meaning) + 48;
+        x = c.text(font_, x, y, 26, kText, tr(button));
+        x = c.text(font_, x + 12, y, 26, kMuted, tr(meaning)) + 48;
     }
 }
 
@@ -812,15 +827,15 @@ void Shell::draw_rows(Canvas& c, Rows& rows, int top) {
         if (screen_ == Screen::History) {
             const bool here = !account_ || account_->user.empty();
             c.text(font_, kMargin, top + 60, 34, kMuted,
-                   here ? "Nothing yet. What you play is listed here, on this console only." : "Nothing yet. What you play is listed here.");
+                   tr(here ? "Nothing yet. What you play is listed here, on this console only." : "Nothing yet. What you play is listed here."));
             return;
         }
         if (screen_ == Screen::Library) {
-            c.text(font_, kMargin, top + 60, 34, kMuted, "Empty. Triangle on the page of a film or series puts it here.");
+            c.text(font_, kMargin, top + 60, 34, kMuted, tr("Empty. Triangle on the page of a film or series puts it here."));
             return;
         }
         const bool nothing = screen_ == Screen::Search && rows.content;
-        c.text(font_, kMargin, top + 60, 34, kMuted, nothing ? "Nothing found" : "Loading...");
+        c.text(font_, kMargin, top + 60, 34, kMuted, tr(nothing ? "Nothing found" : "Loading..."));
         return;
     }
     c.clip(0, top, c.width(), bottom - top);
@@ -835,15 +850,15 @@ void Shell::draw_rows(Canvas& c, Rows& rows, int top) {
 
 void Shell::draw_row(Canvas& c, const stremio::Row& row, int y, int column, double shift, bool focused) {
     const int end = c.text(font_, kMargin, y + 40, 32, focused ? kText : kMuted, 
-                           row.type == stremio::kContinue ? row.title : row.title + "  \u00b7  " + type_name(row.type));
+                           row.type == stremio::kContinue ? tr(row.title) : line_start() + tr(row.title) + dot() + tr(type_name(row.type)));
     c.text(font_, end + 24, y + 40, 24, kFaint, row.addon, c.width() - kMargin);
     const int top = y + kRowTitle, each = kPosterW + kGap;
     if (row.items.empty()) {
         if (row.progress == Progress::Failed) {
             c.rect(kMargin, top, c.width() - 2 * kMargin, 120, kCard);
             if (focused) c.rect(kMargin, top, 8, 120, kAccent);
-            c.text(font_, kMargin + 36, top + 52, 30, kBad, "Could not be loaded");
-            c.text(font_, kMargin + 36, top + 92, 24, kMuted, one_line(font_, row.error), c.width() - kMargin - 36);
+            c.text(font_, kMargin + 36, top + 52, 30, kBad, tr("Could not be loaded"));
+            c.text(font_, kMargin + 36, top + 92, 24, kMuted, one_line(font_, tr(row.error)), c.width() - kMargin - 36);
             return;
         }
         for (int x = kMargin; x < c.width(); x += each) c.rect(x, top, kPosterW, kPosterH, kCard);
@@ -871,7 +886,7 @@ void Shell::draw_row(Canvas& c, const stremio::Row& row, int y, int column, doub
         }
         if (here) c.frame(x - 8, top - 8, kPosterW + 16, kPosterH + 16, 6, kAccent);
         c.text(font_, x, top + kPosterH + 38, 24, here ? kText : kMuted, item.name, x + kPosterW);
-        c.text(font_, x, top + kPosterH + 64, 20, item.note.empty() ? kFaint : kMuted, item.note.empty() ? item.year : item.note, x + kPosterW);
+        c.text(font_, x, top + kPosterH + 64, 20, item.note.empty() ? kFaint : kMuted, item.note.empty() ? item.year : tr(item.note), x + kPosterW);
     }
 }
 
@@ -898,17 +913,20 @@ void Shell::draw_title(Canvas& c) {
     int y = kTop + 100;
     if (ready) {
         std::vector<std::string> facts{details_->year, details_->runtime};
+        if (const int minutes = stremio::stated_minutes(details_->runtime); arabic() && minutes > 0) facts[1] = tr(std::to_string(minutes) + " min");
         if (!details_->rating.empty()) facts.push_back("IMDb " + details_->rating);
-        facts.push_back(joined(details_->genres, ", "));
-        c.text(font_, x, y, 28, kBusy, joined(facts, "   \u00b7   "), right);
+        std::vector<std::string> genres;
+        for (const auto& genre : details_->genres) genres.push_back(tr(genre));
+        facts.push_back(joined(genres, comma()));
+        c.text(font_, x, y, 28, kBusy, line_start() + joined(facts, dot()), right);
         y += 48;
         for (const auto& line : Canvas::wrap(font_, 28, details_->description, right - x, 5)) {
             c.text(font_, x, y, 28, kText, line);
             y += 38;
         }
-        if (!details_->meta_error.empty()) c.text(font_, x, y, 28, kBad, one_line(font_, details_->meta_error), right);
+        if (!details_->meta_error.empty()) c.text(font_, x, y, 28, kBad, one_line(font_, tr(details_->meta_error)), right);
     } else {
-        c.text(font_, x, y, 28, kMuted, "Loading...");
+        c.text(font_, x, y, 28, kMuted, tr("Loading..."));
     }
     const int list = kTop + kPosterH + 76;
     const std::pair<std::string, std::string> keep{"Triangle", ready && details_->saved ? "Out of the library" : "Into the library"};
@@ -927,17 +945,16 @@ void Shell::draw_title(Canvas& c) {
 namespace {
 // Only what the add-on says.
 std::string stream_facts(const stremio::Stream& s, double rate) {
-    std::string text = s.height ? std::to_string(s.height) + "p" : "unknown quality";
-    if (s.height > stremio::kMostHeight) text += ", too large for this console";
-    if (!s.codec.empty()) text += ", " + s.codec + ": this console cannot play it";
-    else if (!s.format.empty()) text += ", " + s.format;
-    if (!s.flaw.empty()) text += ", " + s.flaw;
-    char size[32] = "";
-    if (rate > 0) std::snprintf(size, sizeof size, ", about %.1f Mbit/s", rate), text += size, size[0] = 0;
-    if (s.size >= 1000000000) std::snprintf(size, sizeof size, ", %.1f GB", static_cast<double>(s.size) / 1e9);
-    else if (s.size > 0) std::snprintf(size, sizeof size, ", %.0f MB", static_cast<double>(s.size) / 1e6);
-    text += size;
-    return s.sharing < 0 ? text : text + ", " + std::to_string(s.sharing) + " sharing";
+    std::vector<std::string> parts{s.height ? std::to_string(s.height) + "p" : tr("unknown quality")};
+    if (s.height > stremio::kMostHeight) parts.push_back(tr("too large for this console"));
+    parts.push_back(s.codec.empty() ? s.format : tr(s.codec + ": this console cannot play it"));
+    parts.push_back(tr(s.flaw));
+    char text[48] = "";
+    if (rate > 0) std::snprintf(text, sizeof text, "about %.1f Mbit/s", rate), parts.push_back(tr(text));
+    if (s.size >= 1000000000) std::snprintf(text, sizeof text, "%.1f GB", static_cast<double>(s.size) / 1e9), parts.push_back(text);
+    else if (s.size > 0) std::snprintf(text, sizeof text, "%.0f MB", static_cast<double>(s.size) / 1e6), parts.push_back(text);
+    if (s.sharing >= 0) parts.push_back(tr(std::to_string(s.sharing) + " sharing"));
+    return joined(parts, comma());
 }
 }  // namespace
 
@@ -951,21 +968,23 @@ void Shell::draw_streams(Canvas& c, int y) {
     const auto silent = details_->streams_failed.size();
     std::string state;
     if (loading) {
-        state = "Loading...";
+        state = tr("Loading...");
     } else {
+        const std::string all = std::to_string(streams.size());
+        std::vector<std::string> parts;
         if (!streams.empty())
-            state = playable_ones ? std::to_string(playable_ones) + " of " + std::to_string(streams.size()) + " can be played here"
-                                  : "None of these " + std::to_string(streams.size()) + " can be played here";
-        if (silent) state += std::string(state.empty() ? "" : ", ") + "no answer from " +
-                             (silent < 3 ? joined(details_->streams_failed, ", ") : std::to_string(silent) + " add-ons");
+            parts.push_back(tr(playable_ones ? std::to_string(playable_ones) + " of " + all + " can be played here" : "None of these " + all + " can be played here"));
+        if (silent)
+            parts.push_back(tr("no answer from " + (silent < 3 ? joined(details_->streams_failed, comma()) : std::to_string(silent) + " add-ons")));
+        state = joined(parts, comma());
     }
     const int state_x = right - Canvas::measure(font_, 24, state);
     c.text(font_, state_x, y, 24, loading || playable_ones ? kMuted : kBad, state);
-    c.text(font_, kMargin, y, 32, kText, episode_.empty() ? "Streams" : episode_name_, state_x - 32);
+    c.text(font_, kMargin, y, 32, kText, episode_.empty() ? tr("Streams") : episode_name_, state_x - 32);
     y += 24;
     if (!current) return;
     if (streams.empty()) {
-        if (!loading) c.text(font_, kMargin, y + 56, 28, kMuted, "None of your add-ons has a stream for this title.");
+        if (!loading) c.text(font_, kMargin, y + 56, 28, kMuted, tr("None of your add-ons has a stream for this title."));
         return;
     }
     const int count = static_cast<int>(streams.size()), first = first_shown(stream_at_, count, kListRows);
@@ -975,13 +994,13 @@ void Shell::draw_streams(Canvas& c, int y) {
         c.rect(kMargin, y, right - kMargin, kListRow, here ? kCardFocus : kCard);
         if (here) c.rect(kMargin, y, 8, kListRow, kAccent);
         const Color faint = here ? kMuted : kFaint;
-        const std::string side = playable ? s.addon + (s.server ? ", through your server" : s.torrent ? ", torrent" : "") : s.addon + ": " + s.reason;
+        const std::string side = line_start() + (playable ? joined({s.addon, tr(s.server ? "through your server" : s.torrent ? "torrent" : "")}, comma()) : isolated(s.addon) + line_start() + ": " + tr(s.reason));
         const int side_x = right - 28 - Canvas::measure(font_, 24, side);
         c.text(font_, side_x, y + 36, 24, playable ? kGood : faint, side);
         c.text(font_, kMargin + 32, y + 36, 28, playable ? kText : faint, one_line(font_, s.name.empty() ? s.addon : s.name),
                side_x - 24);
         const bool best = i == suggested_;
-        const std::string facts = playable ? (best ? s.last ? "Last time: " : "Recommended: " : "") +
+        const std::string facts = playable ? line_start() + (best ? tr(s.last ? "Last time" : "Recommended") + ": " : "") +
                                                  stream_facts(s, best ? stremio::needed_rate(s, stremio::stated_minutes(details_->runtime)) : 0) : "";
         const int facts_x = right - 28 - Canvas::measure(font_, 22, facts);
         c.text(font_, kMargin + 32, y + 68, 22, playable ? kMuted : faint, one_line(font_, s.description), facts_x - 24);
@@ -993,11 +1012,11 @@ void Shell::draw_episodes(Canvas& c, int y) {
     const int right = c.width() - kMargin;
     const auto list = episodes();
     const int number = seasons_[season_];
-    const std::string name = number > 0 ? "Season " + std::to_string(number) : seasons_.size() > 1 ? "Specials" : "Videos";
+    const std::string name = tr(number > 0 ? "Season " + std::to_string(number) : seasons_.size() > 1 ? "Specials" : "Videos");
     const int end = c.text(font_, kMargin, y, 32, kText, name);
     c.text(font_, end + 24, y, 24, kMuted,
-           std::to_string(list.size()) + (list.size() == 1 ? " episode" : " episodes") +
-               (seasons_.size() > 1 ? ", " + std::to_string(season_ + 1) + " of " + std::to_string(seasons_.size()) : ""));
+           joined({tr(std::to_string(list.size()) + (list.size() == 1 ? " episode" : " episodes")),
+                   seasons_.size() > 1 ? tr("season " + std::to_string(season_ + 1) + " of " + std::to_string(seasons_.size())) : ""}, comma()));
     y += 24;
     const int count = static_cast<int>(list.size()), first = first_shown(episode_at_, count, kListRows);
     for (int i = first; i < std::min(count, first + kListRows); ++i, y += kListRow + kListGap) {
@@ -1013,24 +1032,23 @@ void Shell::draw_episodes(Canvas& c, int y) {
 
 void Shell::draw_heading(Canvas& c, const std::string& title, const std::string& more) {
     c.rect(0, 0, c.width(), c.height(), kBackground);
-    const int end = c.text(font_, kMargin, 92, 46, kText, title);
-    c.text(font_, end + 28, 92, 28, kMuted, more, c.width() - kMargin);
+    const int end = c.text(font_, kMargin, 92, 46, kText, tr(title));
+    c.text(font_, end + 28, 92, 28, kMuted, tr(more), c.width() - kMargin);
 }
 
-int Shell::draw_line(Canvas& c, int n, bool here) {
-    constexpr int kEach = 116;
-    const int y = kRowsTop + 16 + n * kEach;
-    c.rect(kMargin, y, c.width() - 2 * kMargin, kEach - 10, here ? kCardFocus : kCard);
-    if (here) c.rect(kMargin, y, 8, kEach - 10, kAccent);
-    return y + 46;
+int Shell::draw_line(Canvas& c, int n, bool here, int each) {
+    const int y = kRowsTop + 16 + n * each;
+    c.rect(kMargin, y, c.width() - 2 * kMargin, each - 10, here ? kCardFocus : kCard);
+    if (here) c.rect(kMargin, y, 8, each - 10, kAccent);
+    return y + each / 2 - 12;
 }
 
 void Shell::draw_addons(Canvas& c) {
     draw_heading(c, "Add-ons", "They bring the lists, the streams and the subtitles");
     const int right = c.width() - kMargin - 28, count = addon_lines(), first = first_shown(addon_at_, count, kAddonRows);
     const auto action = [&](int y, const char* name, const char* more) {
-        c.text(font_, kMargin + 32, y, 30, kText, name);
-        c.text(font_, kMargin + 32, y + 38, 22, kMuted, more, right);
+        c.text(font_, kMargin + 32, y, 30, kText, tr(name));
+        c.text(font_, kMargin + 32, y + 38, 22, kMuted, tr(more), right);
     };
     const int added = addons_ ? static_cast<int>(addons_->installed.size()) : 0;
     for (int i = first; i < std::min(count, first + kAddonRows); ++i) {
@@ -1043,13 +1061,13 @@ void Shell::draw_addons(Canvas& c) {
             action(y, "Put the first add-ons back", "Installs those that came with the application and were removed");
         } else {
             const stremio::Addon& a = addons_->installed[static_cast<size_t>(i - 2)];
-            const std::string side = a.is_protected ? "Always installed" : server_name(a.url);
+            const std::string side = a.is_protected ? tr("Always installed") : server_name(a.url);
             const int side_x = right - Canvas::measure(font_, 22, side);
             c.text(font_, side_x, y, 22, kFaint, side);
             const int end = c.text(font_, kMargin + 32, y, 30, kText, one_line(font_, a.name), side_x - 160);
             c.text(font_, end + 16, y, 22, kFaint, a.version, side_x - 24);
             const std::string offers = offers_text(a), text = one_line(font_, a.description);
-            c.text(font_, kMargin + 32, y + 38, 22, kMuted, joined({offers, text}, "   \u00b7   "), right);
+            c.text(font_, kMargin + 32, y + 38, 22, kMuted, line_start() + joined({offers, text}, dot()), right);
         }
     }
     const int at = addon_at_ - 2;
@@ -1066,18 +1084,18 @@ void Shell::draw_addon(Canvas& c) {
     draw_heading(c, "Add an add-on", "");
     const int right = c.width() - kMargin;
     if (!addon_ || (!addon_->found && addon_->error.empty())) {
-        c.text(font_, kMargin, 220, 34, kMuted, "Asking...");
+        c.text(font_, kMargin, 220, 34, kMuted, tr("Asking..."));
         return draw_hints(c, {{"Circle", "Back"}});
     }
     if (!addon_->found) {
-        c.text(font_, kMargin, 220, 34, kBad, "No add-on was found");
-        c.text(font_, kMargin, 270, 26, kMuted, one_line(font_, addon_->error), right);
+        c.text(font_, kMargin, 220, 34, kBad, tr("No add-on was found"));
+        c.text(font_, kMargin, 270, 26, kMuted, one_line(font_, tr(addon_->error)), right);
         return draw_hints(c, {{"Circle", "Back"}});
     }
     const stremio::Addon& a = addon_->addon;
     c.text(font_, kMargin, 230, 52, kText, one_line(font_, a.name), right);
-    c.text(font_, kMargin, 284, 26, kFaint, a.version + "   \u00b7   " + server_name(a.url), right);
-    c.text(font_, kMargin, 340, 28, kBusy, "Has: " + offers_text(a), right);
+    c.text(font_, kMargin, 284, 26, kFaint, joined({a.version, server_name(a.url)}, dot()), right);
+    c.text(font_, kMargin, 340, 28, kBusy, tr("Has: " + offers_text(a)), right);
     int y = 400;
     for (const auto& line : Canvas::wrap(font_, 28, a.description, right - kMargin, 7)) {
         c.text(font_, kMargin, y, 28, kText, line);
@@ -1089,7 +1107,7 @@ void Shell::draw_addon(Canvas& c) {
             ? "It is made by others, and learns which titles you open. It goes into your account, on all devices."
         : addon_->needs_configuration ? "It has to be configured first, on its website. Then add the address you get there."
                                       : "It is made by others, and learns which titles you open. Only install what you trust.";
-    c.text(font_, kMargin, y, 26, addon_->needs_configuration ? kBad : kMuted, text, right);
+    c.text(font_, kMargin, y, 26, addon_->needs_configuration ? kBad : kMuted, tr(text), right);
     if (addon_->installed || addon_->needs_configuration) return draw_hints(c, {{"Circle", "Back"}});
     draw_hints(c, {{"Cross", installing_ ? "Installing..." : "Install"}, {"Circle", "Back"}});
 }
@@ -1100,21 +1118,21 @@ void Shell::draw_account(Canvas& c) {
     if (!account_) return;
     const stremio::Account& a = *account_;
     const auto lines = [&](int x, int y, const char* text) {
-        for (const auto& line : Canvas::wrap(font_, 28, text, right - x, 4)) {
+        for (const auto& line : Canvas::wrap(font_, 28, tr(text), right - x, 4)) {
             c.text(font_, x, y, 28, kMuted, line);
             y += 40;
         }
         return y + 24;
     };
-    if (!a.error.empty()) c.text(font_, kMargin, c.height() - kFooter - 40, 26, kBad, one_line(font_, a.error), right);
+    if (!a.error.empty()) c.text(font_, kMargin, c.height() - kFooter - 40, 26, kBad, one_line(font_, tr(a.error)), right);
     if (a.signing_in) {
-        c.text(font_, kMargin, 220, 40, kText, "Confirmed. Signing in...");
+        c.text(font_, kMargin, 220, 40, kText, tr("Confirmed. Signing in..."));
         return draw_hints(c, {{"Circle", "Back"}});
     }
     if (!a.user.empty()) {
         c.text(font_, kMargin, 220, 46, kText, a.user, right);
         c.text(font_, kMargin, 280, 30, a.syncing ? kBusy : kGood,
-               std::to_string(a.saved) + (a.saved == 1 ? " title" : " titles") + " in the library" + (a.syncing ? "   \u00b7   Exchanging..." : ""));
+               joined({tr(std::to_string(a.saved) + (a.saved == 1 ? " title" : " titles") + " in the library"), a.syncing ? tr("Exchanging...") : ""}, dot()));
         const int y = lines(kMargin, 360, "The library, the history and the add-ons are those of your account, and the same on your "
                                           "other devices. They are exchanged when the application starts.");
         lines(kMargin, y, "Signing out takes them off this console and tells Stremio to forget its key. The history and add-ons from "
@@ -1122,10 +1140,10 @@ void Shell::draw_account(Canvas& c) {
         return draw_hints(c, {{"Cross", "Exchange now"}, {"Square", "Sign out"}, {"Circle", "Back"}});
     }
     if (a.code.empty()) {
-        c.text(font_, kMargin, 220, 40, kText, a.asking ? "Asking for a code..." : "Not signed in");
+        c.text(font_, kMargin, 220, 40, kText, tr(a.asking ? "Asking for a code..." : "Not signed in"));
         int y = lines(kMargin, 290, "You do not type your password here. The console shows a code, and you confirm it on a phone or "
                                     "computer where you are signed in to Stremio.");
-        c.text(font_, kMargin, y, 28, kBusy, "The history and add-ons of this console make room for those of your account, until you sign out.", right);
+        c.text(font_, kMargin, y, 28, kBusy, tr("The history and add-ons of this console make room for those of your account, until you sign out."), right);
         lines(kMargin, y + 64, "The console talks to Stremio directly. The key it gets is kept in /data/stremio-ps4/core: do not "
                                "share that folder.");
         if (a.asking) return draw_hints(c, {{"Circle", "Back"}});
@@ -1135,9 +1153,9 @@ void Shell::draw_account(Canvas& c) {
     c.rect(kMargin, 190, kPicture + 2 * kEdge, kPicture + 2 * kEdge, 0xFFFFFF);
     if (const auto image = images_.get(a.picture, kPicture, kPicture)) c.image(kMargin + kEdge, 190 + kEdge, *image);
     const int x = kMargin + kPicture + 2 * kEdge + 72;
-    c.text(font_, x, 236, 32, kText, "Scan this with your phone, or open", right);
+    c.text(font_, x, 236, 32, kText, tr("Scan this with your phone, or open"), right);
     c.text(font_, x, 296, 44, kBusy, a.address, right);
-    c.text(font_, x, 366, 32, kText, "and enter", right);
+    c.text(font_, x, 366, 32, kText, tr("and enter"), right);
     c.text(font_, x, 486, 110, kText, a.code, right);
     lines(x, 560, "This page goes on by itself once you have confirmed. Whoever knows the code can use it: do not send photos of it.");
     draw_hints(c, {{"Cross", "New code"}, {"Circle", "Cancel"}});
@@ -1149,8 +1167,10 @@ void Shell::draw_settings(Canvas& c) {
     const auto server = library_.server();
     using State = stremio::Server::State;
     const std::string about = server->state == State::None || server->error.empty() ? "Stremio on your computer, in the same network: it plays torrents" : server->error;
-    const std::string state = s.server.empty() ? "None" : s.server + (server->state == State::Ready ? ", ready" : server->state == State::Checking ? ", asking..." : server->state == State::Failed ? ", not ready" : "");
+    const std::string state = s.server.empty() ? "None" : joined({s.server, tr(server->state == State::Ready ? "ready" : server->state == State::Checking ? "asking..." : server->state == State::Failed ? "not ready" : "")}, comma());
     const std::string lines[kSettingCount][3] = {
+        {arabic() ? "اللغة / Language" : "Language / اللغة", "Language of the screens",
+         s.language == "ar" ? "العربية" : s.language == "en" ? "English" : arabic() ? "As the console: Arabic" : "As the console: English"},
         {"Subtitles", "Shown by themselves when there are any in this language", s.subtitles.empty() ? "Off" : s.subtitles},
         {"Size of the subtitles", "Also with Square in the menu of the player", std::to_string(s.subtitle_size) + "%"},
         {"Sound", "Used when the film has it; Square changes it while playing", s.sound.empty() ? "As in the film" : s.sound},
@@ -1163,11 +1183,12 @@ void Shell::draw_settings(Canvas& c) {
     const int right = c.width() - kMargin - 32;
     for (int i = 0; i < kSettingCount; ++i) {
         const bool here = i == setting_at_;
-        const int y = draw_line(c, i, here);
-        const std::string value = here && i != kServerSetting ? "<   " + lines[i][2] + "   >" : lines[i][2];
+        const int y = draw_line(c, i, here, 104);
+        const std::string text = i == kLanguage && !s.language.empty() ? lines[i][2] : tr(lines[i][2]);
+        const std::string value = here && i != kServerSetting ? "<   " + text + "   >" : text;
         c.text(font_, right - Canvas::measure(font_, 30, value), y + 16, 30, i == kServerSetting && server->state == State::Failed ? kBad : i == kServerSetting && server->state == State::Ready ? kGood : here ? kText : kMuted, value);
-        c.text(font_, kMargin + 32, y, 30, kText, lines[i][0]);
-        c.text(font_, kMargin + 32, y + 38, 22, kMuted, lines[i][1]);
+        c.text(font_, kMargin + 32, y, 30, kText, tr(lines[i][0]));
+        c.text(font_, kMargin + 32, y + 38, 22, kMuted, tr(lines[i][1]));
     }
     if (setting_at_ == kServerSetting && !s.server.empty()) draw_hints(c, {{"Cross", "Address"}, {"Square", "Remove"}, {"Circle", "Back"}});
     else if (setting_at_ == kServerSetting) draw_hints(c, {{"Cross", "Address"}, {"Circle", "Back"}});
@@ -1181,24 +1202,24 @@ void Shell::draw_films(Canvas& c) {
     const auto& lines = films_ ? films_->lines() : none;
     if (lines.empty()) {
         const bool roots = !films_ || films_->where().empty();
-        c.text(font_, kMargin, kRowsTop + 60, 34, kMuted, roots ? "No USB disk with files was found." : "There is no film in this folder.");
+        c.text(font_, kMargin, kRowsTop + 60, 34, kMuted, tr(roots ? "No USB disk with files was found." : "There is no film in this folder."));
         const char* const help = roots ? "Use exFAT or FAT32: the console does not read NTFS. Films can also be copied into /data/stremio-ps4/films, for example with FTP."
                                        : "MKV, MP4, MOV and TS files are listed. The console cannot play AVI and WebM.";
-        c.text(font_, kMargin, kRowsTop + 110, 26, kFaint, help, right);
+        c.text(font_, kMargin, kRowsTop + 110, 26, kFaint, tr(help), right);
         return draw_hints(c, {{"Triangle", "Look again"}, {"Circle", "Back"}});
     }
     const int count = static_cast<int>(lines.size()), first = first_shown(film_at_, count, kFilmRows);
     for (int i = first; i < std::min(count, first + kFilmRows); ++i) {
         const Films::Line& l = lines[static_cast<size_t>(i)];
         const int y = draw_line(c, i - first, i == film_at_);
-        c.text(font_, kMargin + 32, y, 30, kText, one_line(font_, l.name), right);
-        std::string more = "Folder";
+        c.text(font_, kMargin + 32, y, 30, kText, one_line(font_, films_->where().empty() ? tr(l.name) : l.name), right);
+        std::string more = tr("Folder");
         if (!l.folder) {
             char size[32];
             if (l.size >= 1000000000) std::snprintf(size, sizeof size, "%.1f GB", static_cast<double>(l.size) / 1e9);
             else std::snprintf(size, sizeof size, "%.0f MB", static_cast<double>(l.size) / 1e6);
-            more = l.size == 0 ? "Cannot be read" : size;
-            if (l.left_ms > 0) more += "   \u00b7   left at " + clock_text(l.left_ms) + " of " + clock_text(l.length_ms);
+            more = l.size == 0 ? tr("Cannot be read") : size;
+            if (l.left_ms > 0) more = line_start() + more + dot() + tr("left at " + clock_text(l.left_ms) + " of " + clock_text(l.length_ms));
         }
         c.text(font_, kMargin + 32, y + 38, 22, kMuted, more, right);
     }
@@ -1214,14 +1235,14 @@ void Shell::draw_menu(Canvas& c) {
     const int x = (c.width() - kWidth) / 2, y = (c.height() - height) / 2;
     c.shade(0, 0, c.width(), c.height(), 0, 150);
     c.rect(x, y, kWidth, height, kCard);
-    c.text(font_, x + 40, y + 62, 36, kText, "Menu");
+    c.text(font_, x + 40, y + 62, 36, kText, tr("Menu"));
     for (int i = 0; i < kMenuCount; ++i) {
         const int top = y + 96 + i * kEach;
         if (i == menu_at_) {
             c.rect(x, top, kWidth, kEach - 8, kCardFocus);
             c.rect(x, top, 8, kEach - 8, kAccent);
         }
-        c.text(font_, x + 40, top + 52, 30, i == menu_at_ ? kText : kMuted, kMenu[i]);
+        c.text(font_, x + 40, top + 52, 30, i == menu_at_ ? kText : kMuted, tr(kMenu[i]));
     }
 }
 

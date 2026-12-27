@@ -122,7 +122,7 @@ private:
     void draw_films(ui::Canvas& c);
     void draw_heading(ui::Canvas& c, const std::string& title, const std::string& more);
     // A line of a list, `n`-th from the top. Returns the y of its first baseline.
-    int draw_line(ui::Canvas& c, int n, bool here);
+    int draw_line(ui::Canvas& c, int n, bool here, int each = 116);
     void draw_hints(ui::Canvas& c, const std::vector<std::pair<std::string, std::string>>& hints);
 
     // The title page shows episodes until one is chosen; everything else has streams.

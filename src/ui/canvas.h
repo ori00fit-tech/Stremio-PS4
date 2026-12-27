@@ -50,7 +50,13 @@ public:
 
     // Nothing is drawn outside this rectangle.
     void clip(int x, int y, int w, int h);
-    void no_clip() { clip(0, 0, width_, height_); }
+    void no_clip() { left_ = top_ = 0, right_ = width_, bottom_ = height_; }
+
+    // Everything but row() and indexed() between `x` and `x` + `w` changes sides, for
+    // languages from right to left. Text and pictures are not turned around themselves:
+    // they end where they would have begun.
+    void mirror(int x, int w) { mirror_ = 2 * x + w; }
+    void no_mirror() { mirror_ = -1; }
 
     void rect(int x, int y, int w, int h, Color color);
     void frame(int x, int y, int w, int h, int thickness, Color color);
@@ -74,7 +80,9 @@ public:
 private:
     uint32_t* pixels_;
     int width_, height_, stride_;
+    int side(int x, int w) const { return mirror_ < 0 ? x : mirror_ - x - w; }
     int left_ = 0, top_ = 0, right_, bottom_;
+    int mirror_ = -1;  // left and right edge together
 };
 
 }  // namespace ui

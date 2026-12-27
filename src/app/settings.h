@@ -24,6 +24,7 @@ struct Settings {
     bool torrents = false;
     int line_kb = 0;     // a second, what torrents brought lately, 0: not measured
     std::string server;  // address of the streaming server as it was typed, "": none
+    std::string language;  // of the screens: "en", "ar" or "" for that of the console
 };
 
 // After a film: a slow one alone does not say much about the line, several do.

@@ -52,6 +52,9 @@ bool is_control(uint32_t c) {
            c == 0x061C || c == 0xFEFF;
 }
 
+// They are invisible, but count as a letter of their direction.
+bool is_side(uint32_t c) { return c == 0x200E || c == 0x200F; }
+
 std::vector<uint32_t> join(const std::vector<uint32_t>& in) {
     std::vector<uint32_t> out;
     for (size_t i = 0; i < in.size(); ++i) {
@@ -68,7 +71,7 @@ std::vector<uint32_t> join(const std::vector<uint32_t>& in) {
             }
         }
         if (!f) {
-            if (!is_control(in[i])) out.push_back(in[i]);
+            if (!is_control(in[i]) || is_side(in[i])) out.push_back(in[i]);
             continue;
         }
         const bool after = f->count == 4 && joins_previous(next);
@@ -79,6 +82,7 @@ std::vector<uint32_t> join(const std::vector<uint32_t>& in) {
 
 enum class Kind { Left, Right, Number, Neutral };
 Kind kind(uint32_t c) {
+    if (is_side(c)) return c == 0x200F ? Kind::Right : Kind::Left;
     if (c == 0x060C) return Kind::Neutral;  // the Arabic comma
     if ((c >= '0' && c <= '9') || (c >= 0x0660 && c <= 0x0669) || (c >= 0x06F0 && c <= 0x06F9)) return Kind::Number;
     if ((c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFC))
@@ -105,7 +109,7 @@ std::vector<uint32_t> visual_order(const std::string& line) {
     for (size_t i = 0; i < line.size();) {
         const uint32_t c = next_codepoint(line, i);
         if (is_mark(c)) continue;
-        const Kind k = c == 0x200F ? Kind::Right : c == 0x200E ? Kind::Left : kind(c);
+        const Kind k = kind(c);
         any_right = any_right || k == Kind::Right;
         if (!decided && (k == Kind::Left || k == Kind::Right)) {
             decided = true;
@@ -114,7 +118,11 @@ std::vector<uint32_t> visual_order(const std::string& line) {
         text.push_back(c);
     }
     text = join(text);
-    if (!any_right || text.empty()) return text;
+    const auto seen = [](std::vector<uint32_t> all) {
+        all.erase(std::remove_if(all.begin(), all.end(), is_side), all.end());
+        return all;
+    };
+    if (!any_right || text.empty()) return seen(std::move(text));
 
     // Even levels run left to right, odd ones the other way.
     const size_t n = text.size();
@@ -157,7 +165,7 @@ std::vector<uint32_t> visual_order(const std::string& line) {
             std::reverse(levels.begin() + static_cast<std::ptrdiff_t>(i), levels.begin() + static_cast<std::ptrdiff_t>(end));
             i = std::max(end, i + 1);
         }
-    return text;
+    return seen(std::move(text));
 }
 
 }  // namespace ui

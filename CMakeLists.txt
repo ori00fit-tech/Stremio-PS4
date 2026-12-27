@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stremio-ps4 VERSION 1.6.2 LANGUAGES C CXX)
+project(stremio-ps4 VERSION 1.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -53,7 +53,8 @@ set(CORE_SOURCES
   src/ui/canvas.cpp
   src/ui/image.cpp
   src/ui/image_loader.cpp
-  src/ui/utf8.cpp)
+  src/ui/utf8.cpp
+  src/ui/words.cpp)
 
 # The pictures of many add-ons are WebP.
 file(GLOB WEBP_SOURCES CONFIGURE_DEPENDS third_party/webp/src/*/*.c)

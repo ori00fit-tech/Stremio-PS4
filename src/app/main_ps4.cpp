@@ -21,6 +21,7 @@
 #include "stremio/service.h"
 #include "ui/display_ps4.h"
 #include "ui/image_loader.h"
+#include "ui/words.h"
 
 namespace {
 
@@ -103,21 +104,21 @@ void App::act(const app::Shell::Action& action) {
         case Kind::None: break;
         case Kind::AskSearch: {
             std::string text, error;
-            const auto result = input::edit_text("Search films and series", false, text, error, [this] { draw(); });
+            const auto result = input::edit_text(ui::tr("Search films and series"), false, text, error, [this] { draw(); });
             if (result == input::KeyboardResult::Done) shell_->search(text);
             if (result == input::KeyboardResult::Failed) shell_->show_message(error);
             break;
         }
         case Kind::AskAddress: {
             std::string error;
-            const auto result = input::edit_text("Address of the add-on", false, address_, error, [this] { draw(); });
+            const auto result = input::edit_text(ui::tr("Address of the add-on"), false, address_, error, [this] { draw(); });
             if (result == input::KeyboardResult::Done) shell_->check_addon(address_);
             if (result == input::KeyboardResult::Failed) shell_->show_message(error);
             break;
         }
         case Kind::AskServer: {
             std::string text = settings_->now.server, error;
-            const auto result = input::edit_text("Streaming server, like 192.168.1.5", false, text, error, [this] { draw(); });
+            const auto result = input::edit_text(ui::tr("Streaming server, like 192.168.1.5"), false, text, error, [this] { draw(); });
             if (result == input::KeyboardResult::Done) shell_->set_server(text);
             if (result == input::KeyboardResult::Failed) shell_->show_message(error);
             break;
@@ -191,6 +192,11 @@ int App::run() {
     const auto log = [](const std::string& line) { app::logf("%s", line.c_str()); };
     const network::WebFactory web = [this] { return std::make_unique<network::ConsoleWeb>(http_); };
     settings_ = std::make_unique<app::KeptSettings>(in("/settings.json"));
+    int32_t language = -1;
+    const int32_t asked = sceSystemServiceParamGetInt(ORBIS_SYSTEM_SERVICE_PARAM_ID_LANG, &language);
+    app::logf("language: the console has %d (0x%08X), chosen '%s'", language, static_cast<unsigned>(asked), settings_->now.language.c_str());
+    ui::set_console_arabic(asked == 0 && language == ORBIS_SYSTEM_PARAM_LANG_ARABIC);
+    ui::set_language(settings_->now.language);
     player_ = std::make_unique<app::PlayerScreen>(display_, font_, pad_, http_, *settings_);
     images_ = std::make_unique<ui::ImageLoader>(web, in("/images"), log);
     service_ = std::make_unique<stremio::Service>(stremio::Service::Options{web, in("/core"), in("/web"), log});

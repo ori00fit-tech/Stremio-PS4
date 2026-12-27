@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "ui/theme.h"
+#include "ui/words.h"
 
 namespace app {
 using namespace ui;
@@ -75,6 +76,8 @@ void SubtitleMenu::open(const SubtitleChoice& chosen) {
 
 SubtitleMenu::Result SubtitleMenu::press(Button button, Settings& settings, int& delay_ms) {
     if (!open_) return Result::None;
+    // The languages are on the right then.
+    if (ui::arabic() && (button == Button::Left || button == Button::Right)) button = button == Button::Left ? Button::Right : Button::Left;
     const auto files = of_language();
     const int count = static_cast<int>(in_files_ ? files.size() : languages_.size());
     int& at = in_files_ ? file_at_ : language_at_;
@@ -105,14 +108,15 @@ SubtitleMenu::Result SubtitleMenu::press(Button button, Settings& settings, int&
 
 void SubtitleMenu::draw(Canvas& c, const Font& font, const Settings& settings, int delay_ms) const {
     const int right = kX + kWidth;
+    if (ui::arabic()) c.mirror(kX, kWidth);
     c.clip(kX, kY, kWidth, kHeight);
     c.rect(kX, kY, kWidth, kHeight, kBackground);
-    c.text(font, kX + 32, kY + 56, 34, kText, "Subtitles");
+    c.text(font, kX + 32, kY + 56, 34, kText, ui::tr("Subtitles"));
     if (more_to_come_) {
-        const std::string text = "Asking the add-ons...";
+        const std::string text = ui::tr("Asking the add-ons...");
         c.text(font, right - 32 - Canvas::measure(font, 22, text), kY + 54, 22, kBusy, text);
     } else if (choices_.empty()) {
-        const std::string text = "None for this film";
+        const std::string text = ui::tr("None for this film");
         c.text(font, right - 32 - Canvas::measure(font, 22, text), kY + 54, 22, kMuted, text);
     }
     // `focus`: the buttons move in this list.
@@ -129,14 +133,14 @@ void SubtitleMenu::draw(Canvas& c, const Font& font, const Settings& settings, i
     int from = first(language_at_, languages_.size());
     for (int i = from; i < std::min(static_cast<int>(languages_.size()), from + kLines); ++i) {
         const std::string& name = languages_[static_cast<size_t>(i)];
-        line(kX, kLanguages, i - from, i == language_at_, !in_files_, name == chosen_.language, name.empty() ? "Off" : name);
+        line(kX, kLanguages, i - from, i == language_at_, !in_files_, name == chosen_.language, ui::tr(name.empty() ? "Off" : name));
     }
     const auto files = of_language();
     from = first(file_at_, files.size());
     for (int i = from; i < std::min(static_cast<int>(files.size()), from + kLines); ++i) {
         const auto& f = *files[static_cast<size_t>(i)];
         line(kX + kLanguages + 12, kWidth - kLanguages - 12, i - from, i == file_at_, in_files_, f.same(chosen_),
-             std::to_string(i + 1) + ".  " + f.label);
+             ui::line_start() + std::to_string(i + 1) + ui::line_start() + ".  " + ui::tr(f.label));
     }
     char delay[32];
     std::snprintf(delay, sizeof delay, "%+d.%02d s", delay_ms / 1000, std::abs(delay_ms) % 1000 / 10);
@@ -148,10 +152,11 @@ void SubtitleMenu::draw(Canvas& c, const Font& font, const Settings& settings, i
                                                          {"Square", "Size " + std::to_string(settings.subtitle_size) + "%"},
                                                          {"Circle", "Close"}};
     for (const auto& [button, meaning] : hints) {
-        x = c.text(font, x, y, 22, kText, button);
-        x = c.text(font, x + 8, y, 22, kMuted, meaning) + 32;
+        x = c.text(font, x, y, 22, kText, ui::tr(button));
+        x = c.text(font, x + 8, y, 22, kMuted, ui::tr(meaning)) + 32;
     }
     c.no_clip();
+    c.no_mirror();
 }
 
 }  // namespace app
