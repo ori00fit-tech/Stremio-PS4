@@ -47,6 +47,8 @@ public:
         uint64_t first_frame_ms = 0;
         uint32_t audio_blocks = 0;  // 1024-sample blocks accepted by the audio port
         uint32_t audio_errors = 0;
+        uint32_t recoveries = 0;    // times the decoder had to be made anew
+        uint64_t ahead_video_ms = 0, ahead_sound_ms = 0, ahead_bytes = 0;  // read, not decoded yet
         int32_t warning = 0;        // last warning code reported by the library
     };
 

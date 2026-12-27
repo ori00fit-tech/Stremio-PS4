@@ -25,10 +25,10 @@ void send(const Json& command) {
 // For the log, which people send around: the address of an add-on may contain the
 // settings and keys of its user.
 std::string brief(const std::string& url) {
-    const std::string server = network::server_of(url), path = url.substr(server.size(), url.find('?') - server.size());
-    size_t at = path.size();
-    for (int part = 0; part < 3 && at != std::string::npos && at > 0; ++part) at = path.rfind('/', at - 1);
-    return at == std::string::npos || at == 0 ? server + path : server + "/..." + path.substr(at);
+    const std::string path = url.substr(0, url.find('?'));
+    for (const char* kind : {"/catalog/", "/meta/", "/stream/", "/subtitles/", "/manifest.json"})
+        if (const size_t at = path.rfind(kind); at != std::string::npos) return network::server_of(url) + " " + path.substr(at + 1);
+    return network::server_of(url);
 }
 
 // Can be sent twice without harm. Stremio's servers are also asked for things with POST.

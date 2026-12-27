@@ -33,6 +33,7 @@ struct MediaInfo {
     std::string format, audio_codec;
     std::vector<Track> audio, subtitles;
     int audio_track = -1;  // in `audio`, at the start
+    int64_t picture_us = 0;  // how long one lasts, 0 when unknown
     bool hdr = false;
     bool hlg = false;  // that kind of HDR, otherwise PQ
 };

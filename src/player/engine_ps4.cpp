@@ -419,6 +419,7 @@ bool Engine::recover() {
     if (recoveries_ == kMaxRecoveries - 1 && to + 2 * kRecoveredUs < static_cast<int64_t>(info_.duration_us)) to += kRecoveredUs;
     decode_from_us_ = now_us() + int64_t{recoveries_} * 1000 * 1000;
     ++recoveries_;
+    ++stats_.recoveries;
     recovered_at_us_ = to;
     bad_pictures_ = 0;
     app::logf("engine: the decoder fails, new one (%d)", recoveries_);
@@ -646,6 +647,9 @@ VideoPlayer::Stats Engine::stats() const {
     s.warning = audio_error_;
     Lock lock(*this);
     s.stalls = stalls_;
+    s.ahead_video_ms = packets_.empty() ? 0 : static_cast<uint64_t>(std::max<int64_t>(0, packets_.back().time_us - packets_.front().time_us)) / 1000;
+    s.ahead_sound_ms = static_cast<uint64_t>(samples_us(sound_count_)) / 1000;
+    s.ahead_bytes = packet_bytes_;
     return s;
 }
 

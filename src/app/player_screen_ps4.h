@@ -18,6 +18,10 @@
 #include "stremio/content.h"
 #include "ui/display_ps4.h"
 
+namespace network {
+class NetworkIo;
+}
+
 namespace app {
 
 class PlayerScreen {
@@ -64,6 +68,8 @@ private:
     void collect_subtitles(const stremio::Stream& stream, Listener& listener);
     void show_subtitles(const SubtitleChoice& choice);
     void draw_menu(ui::Canvas& canvas, bool fresh);
+    void draw_facts(ui::Canvas& canvas, bool fresh);
+    PlayerFacts facts(const network::NetworkIo& io) const;
     void drop_download();
     void manage_download();
     std::string sound_name() const;
@@ -93,6 +99,10 @@ private:
     std::shared_ptr<const stremio::AddonSubtitles> addon_subtitles_;  // those in the menu
     bool menu_drawn_ = false, menu_dirty_ = false;
     std::vector<uint32_t> under_menu_;  // the picture there: a paused film draws no other
+    bool facts_open_ = false, facts_drawn_ = false;
+    std::vector<uint32_t> facts_pixels_, under_facts_;
+    double draw_ms_ = 0;     // for the colours of a picture, of late
+    bool tone_mapped_ = false;
     uint64_t download_at_us_ = 0;  // when the chosen file is to be fetched, 0: no more
     std::string note_;             // about the subtitles
 };

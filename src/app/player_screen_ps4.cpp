@@ -11,6 +11,7 @@
 #include "app/log.h"
 #include "network/network_io_ps4.h"
 #include "network/patience.h"
+#include "platform/memory_ps4.h"
 #include "ui/theme.h"
 
 namespace app {
@@ -19,6 +20,7 @@ using State = player::VideoPlayer::State;
 constexpr uint64_t kSecond = 1000 * 1000;
 constexpr uint64_t kBarTime = 4 * kSecond;
 constexpr uint64_t kSeekDelay = 400 * 1000;  // also before fetching subtitles
+constexpr uint64_t kLogEvery = 300ull * 1000 * 1000;  // a line about a long film
 constexpr size_t kMaxDropped = 4;
 constexpr uint64_t kSlow = 700 * 1000;  // without a new picture: waiting for the network
 
@@ -35,7 +37,8 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
     target_ms_ = -1;
     note_.clear();
     subtitles_ = {};
-    subtitles_decided_ = menu_drawn_ = false;
+    subtitles_decided_ = menu_drawn_ = facts_drawn_ = tone_mapped_ = false;
+    draw_ms_ = 0;
     subtitle_delay_ms_ = 0;
     addon_subtitles_.reset();
     menu_ = {};
@@ -81,6 +84,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     int hdr_pictures = 0;
     bool hdr_told = false, hdr_too_slow = false;
     bool started = false, bar_shown = false, opening_busy = false, jumped = false;
+    uint64_t facts_at = 0, logged_at = 0;
     uint64_t told_at = 0, awake_at = 0, picture_at = 0, bar_drawn_at = 0;
     while (!stop_ && (player_.state() == State::Opening || player_.state() == State::Playing)) {
         const uint64_t now = platform::now_us();
@@ -109,6 +113,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         if (fresh) {
             if (!started) {
                 started = true;
+                logged_at = now;
                 bar_until_us_ = now + kBarTime;
                 const auto& i = player_.info();
                 app::logf("play: first picture after %lu ms, %s, %ux%u%s, %lu sound, %lu subtitle tracks",
@@ -134,11 +139,14 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             if (hdr_too_slow) image.hdr = nullptr;
             const uint64_t draw_from = platform::now_us();
             converter_.draw(image, canvas.row(0), canvas.stride(), rect);
+            const uint64_t draw_us = platform::now_us() - draw_from;
+            draw_ms_ += (static_cast<double>(draw_us) / 1000 - draw_ms_) * (draw_ms_ > 0 ? 0.05 : 1);
+            tone_mapped_ = image.hdr != nullptr;
             if (image.hdr) {
                 const uint64_t at = player_.position_ms();
                 const uint32_t dropped = player_.stats().dropped_frames;
                 if (hdr_pictures == 0) hdr_us = 0, hdr_from_ms = at, hdr_dropped = dropped;
-                hdr_us += platform::now_us() - draw_from;
+                hdr_us += draw_us;
                 if (++hdr_pictures > kHdrWindow) {
                     // Pale colours are better than a film that stutters.
                     const uint64_t shown_us = (at - hdr_from_ms) * 1000;
@@ -180,9 +188,24 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             bar_drawn_at = now;
         }
         bar_shown = bar;
+        const bool new_facts = started && facts_open_ && (!facts_drawn_ || now > facts_at + kSecond / 2);
+        if (new_facts) {
+            facts_at = now;
+            facts_pixels_.resize(size_t{kFactsWidth} * kFactsHeight);
+            ui::Canvas panel(facts_pixels_.data(), kFactsWidth, kFactsHeight, kFactsWidth);
+            draw_player_facts(panel, font_, facts(io));
+        }
+        const bool facts_changes = started && (facts_open_ ? fresh || new_facts : facts_drawn_);
+        if (facts_changes) draw_facts(canvas, fresh);
+        if (started && now > logged_at + kLogEvery) {
+            logged_at = now;
+            std::string line;
+            for (const auto& [name, value] : facts_lines(facts(io))) line += "; " + name + ": " + value;
+            app::logf("play: at %lu s%s", player_.position_ms() / 1000, line.c_str());
+        }
         const bool menu_changes = started && (menu_.is_open() ? fresh || menu_dirty_ || !menu_drawn_ : menu_drawn_);
         if (menu_changes) draw_menu(canvas, fresh);
-        if (fresh || draw_bar || menu_changes) display_.present();
+        if (fresh || draw_bar || menu_changes || facts_changes) display_.present();
         else sceKernelUsleep(1000);
     }
 
@@ -233,6 +256,7 @@ void PlayerScreen::press(uint32_t pressed) {
     if (pressed & ORBIS_PAD_BUTTON_R1) jump(60000);
     if (pressed & ORBIS_PAD_BUTTON_SQUARE) next_sound();
     if (pressed & ORBIS_PAD_BUTTON_TRIANGLE) menu_.open(subtitles_);
+    if (pressed & ORBIS_PAD_BUTTON_OPTIONS) facts_open_ = !facts_open_;
 }
 
 // Several presses add up to one jump: each one costs a request.
@@ -336,6 +360,48 @@ void PlayerScreen::draw_menu(ui::Canvas& canvas, bool fresh) {
     menu_.draw(canvas, font_, settings_, subtitle_delay_ms_);
     menu_drawn_ = true;
     menu_dirty_ = false;
+}
+
+void PlayerScreen::draw_facts(ui::Canvas& canvas, bool fresh) {
+    constexpr size_t kRow = size_t{kFactsWidth} * sizeof(uint32_t);
+    under_facts_.resize(size_t{kFactsWidth} * kFactsHeight);
+    for (int y = 0; y < kFactsHeight; ++y) {
+        uint32_t* const row = canvas.row(kFactsY + y) + kFactsX;
+        uint32_t* const under = under_facts_.data() + static_cast<size_t>(y) * kFactsWidth;
+        if (fresh || (facts_open_ && !facts_drawn_)) std::memcpy(under, row, kRow);
+        std::memcpy(row, facts_open_ ? facts_pixels_.data() + static_cast<size_t>(y) * kFactsWidth : under, kRow);
+    }
+    facts_drawn_ = facts_open_;
+}
+
+PlayerFacts PlayerScreen::facts(const network::NetworkIo& io) const {
+    const auto& i = player_.info();
+    const auto s = player_.stats();
+    const auto net = io.stats();
+    const auto memory = platform::free_memory();
+    PlayerFacts f;
+    f.container = i.format;
+    f.video = std::string(i.codec == player::VideoCodec::H264 ? "H.264" : "HEVC") + ", profile " + std::to_string(i.profile) +
+              ", level " + std::to_string(i.level) + (i.hdr ? i.hlg ? ", HLG" : ", HDR10 (PQ)" : "");
+    f.width = i.width, f.height = i.height;
+    if (i.picture_us > 0) f.pictures_a_second = 1e6 / static_cast<double>(i.picture_us);
+    if (s.ahead_video_ms > 500) f.kbit_a_second = s.ahead_bytes * 8 / s.ahead_video_ms;
+    f.sound = i.has_audio ? i.audio_codec + ", " + std::to_string(i.channels) + " channels, " + std::to_string(i.sample_rate) + " Hz" : "none";
+    const int track = player_.subtitle_track();
+    f.subtitles = subtitles_.kind == SubtitleChoice::Kind::Off ? "off"
+                : subtitles_.kind == SubtitleChoice::Kind::File || track < 0 ? "a file, " + subtitles_.language
+                : i.subtitles[static_cast<size_t>(track)].codec + " in the film, " + subtitles_.language;
+    f.ahead_video_ms = s.ahead_video_ms, f.ahead_sound_ms = s.ahead_sound_ms, f.ahead_bytes = s.ahead_bytes;
+    f.shown = s.video_frames, f.dropped = s.dropped_frames, f.stalls = s.stalls, f.recoveries = s.recoveries;
+    f.draw_ms = draw_ms_;
+    if (i.hdr) f.colors = tone_mapped_ ? "HDR colours" : "HDR colours left out";
+    int64_t late = 0;
+    f.paused = player_.paused();
+    f.has_sync = player_.sync_offset(late);
+    f.sync_ms = static_cast<int>(late / 1000);
+    f.requests = net.requests, f.failures = net.failures, f.bytes = net.bytes;
+    f.free_application = memory.application, f.free_video = memory.video;
+    return f;
 }
 
 void PlayerScreen::Download::run(const std::string& url, const std::string& language) {

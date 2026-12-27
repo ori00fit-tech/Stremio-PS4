@@ -13,6 +13,7 @@
 #include <random>
 
 #include "app/m0_screen.h"
+#include "app/log_text.h"
 #include "app/player_view.h"
 #include "app/shell.h"
 #include "network/block_cache.h"
@@ -360,6 +361,23 @@ void test_subtitle_pictures() {
     const auto vtt = player::parse_subtitles("WEBVTT\n\n00:01.000 --> 00:02.000 line:10%\na\n\n00:01.000 --> 00:02.000 line:90%\nb\n\n"
                                              "00:01.000 --> 00:02.000 line:-1\nc\n");
     CHECK(player::text_at(vtt, 1500000, true) == "a" && player::text_at(vtt, 1500000) == "b\nc");
+}
+
+// The log must not carry keys: only the server of an address stays.
+void test_log_text() {
+    const auto clean = [](const char* line) { return app::without_addresses(line); };
+    CHECK(clean("engine: opening https://cdn.example:8080/KEY/film.mkv?token=KEY") == "engine: opening https://cdn.example:8080/...");
+    CHECK(clean("image: https://posters.example/KEY/a.jpg: HTTP 404") == "image: https://posters.example/... HTTP 404");
+    CHECK(clean("a https://user:KEY@one.example/x and http://two.example?KEY.") == "a https://one.example/... and http://two.example/...");
+    CHECK(clean("{\"url\":\"https://a.example/KEY\",\"b\":1}") == "{\"url\":\"https://a.example/...\",\"b\":1}");
+    CHECK(clean("https://a.example/one,https://user@b.example/KEY 'x'") == "https://a.example/... 'x'");
+    CHECK(clean("https://a.example?u=me@KEY") == "https://a.example/...");
+    CHECK(clean("play: 'Film' from https://a.example, 2 files") == "play: 'Film' from https://a.example, 2 files");
+    CHECK(clean("://") == "://" && clean("").empty() && clean("nothing / here") == "nothing / here");
+    // The one place that writes the log uses it.
+    std::string source;
+    CHECK(platform::read_file(SOURCE_DIR "/src/app/log_ps4.cpp", source));
+    CHECK(source.find("without_addresses(written)") != std::string::npos && source.find("fprintf(g_file, \"%8lu ms  %s\\n\", ms, line)") != std::string::npos);
 }
 
 // Several threads draw one picture in parts: together they must give the same.
@@ -1478,6 +1496,37 @@ void test_screens(const char* preview_dir) {
     if (preview_dir) write_ppm(std::string(preview_dir) + "/player.ppm", c);
     app::draw_player_bar(c, font, 5, 0, false, "");  // unknown duration
 
+    // The numbers of the player: what is not known is not made up.
+    {
+        app::PlayerFacts facts;
+        const auto value = [&](const char* name) {
+            for (const auto& [n, v] : app::facts_lines(facts)) if (n == name) return v;
+            return std::string("missing");
+        };
+        CHECK(value("Picture") == "0x0" && value("Drawing") == "not measured yet" && value("Sync") == "nothing to compare with");
+        facts.paused = true;
+        CHECK(value("Sync") == "paused");
+        facts.width = 1920, facts.height = 1080, facts.pictures_a_second = 24000.0 / 1001, facts.kbit_a_second = 5250;
+        facts.has_sync = true, facts.sync_ms = -12, facts.draw_ms = 7.16, facts.colors = "HDR colours";
+        facts.ahead_video_ms = 8100, facts.ahead_sound_ms = 400, facts.ahead_bytes = 3 << 20;
+        facts.shown = 100, facts.dropped = 2, facts.free_video = 900u << 20;
+        CHECK(value("Picture") == "1920x1080, 23.98 a second, 5.2 Mbit/s" || value("Picture") == "1920x1080, 23.98 a second, 5.3 Mbit/s");
+        CHECK(value("Sync") == "picture -12 ms" && value("Drawing") == "7.2 ms a picture, HDR colours");
+        CHECK(value("Read ahead") == "8.1 s of pictures, 0.4 s of sound, 3.0 MB");
+        CHECK(value("Shown") == "100, 2 dropped, 0 stalls, 0 new decoders" && value("Free memory") == "0 MB, for video 900 MB");
+        // All of it fits, whatever a file calls itself.
+        facts.container = std::string(400, 'W');
+        std::vector<uint32_t> own(static_cast<size_t>(app::kFactsWidth) * (app::kFactsHeight + 1), 7);
+        ui::Canvas panel(own.data(), app::kFactsWidth, app::kFactsHeight, app::kFactsWidth);
+        app::draw_player_facts(panel, font, facts);
+        const auto background = own[static_cast<size_t>(app::kFactsWidth) * (app::kFactsHeight - 1)];
+        CHECK(std::all_of(own.end() - 5 * app::kFactsWidth, own.end() - app::kFactsWidth, [&](uint32_t p) { return p == background; }));
+        CHECK(std::all_of(own.end() - app::kFactsWidth, own.end(), [](uint32_t p) { return p == 7; }));
+        const auto from = platform::now_us();
+        for (int i = 0; i < 100; ++i) app::draw_player_facts(panel, font, facts);
+        std::printf("the numbers of the player take %.2f ms to draw\n", static_cast<double>(platform::now_us() - from) / 100000);
+    }
+
     // Subtitles stay inside the picture, however long they are.
     for (const std::string& text : {std::string("First line\nDeuxi\u00e8me ligne : \u00e9 \u00e0"), std::string(3000, 'w'),
                                     std::string("many words ") + std::string(900, 'i'), std::string("\n\n"), std::string()}) {
@@ -1507,6 +1556,7 @@ int main(int argc, char** argv) {
     test_hdr_colours();
     test_hevc_transfer();
     test_packed();
+    test_log_text();
     test_subtitle_pictures();
     test_drawing_in_parts();
     test_decoder_limits();

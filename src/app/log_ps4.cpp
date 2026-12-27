@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "app/log.h"
+#include "app/log_text.h"
 
 #ifndef LOG_NAME
 #define LOG_NAME "stremio-ps4-m0.log"
@@ -37,11 +38,13 @@ void log_open() {
 const std::string& log_path() { return *g_path; }
 
 void logf(const char* format, ...) {
-    char line[1024];
+    char written[1024];
     va_list args;
     va_start(args, format);
-    std::vsnprintf(line, sizeof line, format, args);
+    std::vsnprintf(written, sizeof written, format, args);
     va_end(args);
+    const std::string clean = without_addresses(written);
+    const char* line = clean.c_str();
     const unsigned long ms = sceKernelGetProcessTime() / 1000;
     sceKernelDebugOutText(0, "[stremio-ps4] %s\n", line);
     if (g_file) {

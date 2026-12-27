@@ -335,7 +335,7 @@ bool Demuxer::Impl::open_video() {
     info.hlg = transfer == AVCOL_TRC_ARIB_STD_B67;
     info.hdr = info.hlg || transfer == AVCOL_TRC_SMPTE2084;
     const AVRational rate = stream->avg_frame_rate.num > 0 ? stream->avg_frame_rate : stream->r_frame_rate;
-    if (rate.num > 0 && rate.den > 0) frame_us = av_rescale(1000000, rate.den, rate.num);
+    if (rate.num > 0 && rate.den > 0) info.picture_us = frame_us = av_rescale(1000000, rate.den, rate.num);
 
     int rc = av_bsf_alloc(av_bsf_get_by_name(name), &filter);
     if (rc >= 0) rc = avcodec_parameters_copy(filter->par_in, p);

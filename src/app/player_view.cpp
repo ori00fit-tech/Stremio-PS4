@@ -35,6 +35,44 @@ std::string clock(uint64_t ms, bool hours) {
 }
 }  // namespace
 
+std::vector<std::pair<std::string, std::string>> facts_lines(const PlayerFacts& f) {
+    const auto text = [](const char* format, auto... values) {
+        char line[160];
+        std::snprintf(line, sizeof line, format, values...);
+        return std::string(line);
+    };
+    const auto number = [](uint64_t n) { return static_cast<unsigned long>(n); };
+    const auto mb = [](uint64_t bytes) { return static_cast<double>(bytes) / (1 << 20); };
+    const auto seconds = [](uint64_t ms) { return static_cast<double>(ms) / 1000; };
+    std::string picture = text("%ux%u", f.width, f.height);
+    if (f.pictures_a_second > 0) picture += text(", %.2f a second", f.pictures_a_second);
+    if (f.kbit_a_second > 0) picture += text(", %.1f Mbit/s", static_cast<double>(f.kbit_a_second) / 1000);
+    std::string drawing = f.draw_ms > 0 ? text("%.1f ms a picture", f.draw_ms) : "not measured yet";
+    if (!f.colors.empty()) drawing += ", " + f.colors;
+    return {{"File", f.container},
+            {"Video", f.video},
+            {"Picture", picture},
+            {"Sound", f.sound},
+            {"Subtitles", f.subtitles},
+            {"Read ahead", text("%.1f s of pictures, %.1f s of sound, %.1f MB", seconds(f.ahead_video_ms), seconds(f.ahead_sound_ms), mb(f.ahead_bytes))},
+            {"Shown", text("%u, %u dropped, %u stalls, %u new decoders", f.shown, f.dropped, f.stalls, f.recoveries)},
+            {"Sync", f.has_sync ? text("picture %+d ms", f.sync_ms) : f.paused ? "paused" : "nothing to compare with"},
+            {"Drawing", drawing},
+            {"Network", text("%u requests, %u failed, %.1f MB", f.requests, f.failures, mb(f.bytes))},
+            {"Free memory", text("%lu MB, for video %lu MB", number(f.free_application >> 20), number(f.free_video >> 20))}};
+}
+
+void draw_player_facts(Canvas& c, const Font& font, const PlayerFacts& facts) {
+    c.rect(0, 0, c.width(), c.height(), kBackground);
+    int y = 48;
+    c.text(font, 32, y, 30, kText, "Playback");
+    for (const auto& [name, value] : facts_lines(facts)) {
+        y += 39;
+        c.text(font, 32, y, 24, kMuted, name);
+        c.text(font, 210, y, 24, kText, value.empty() ? "-" : value, c.width() - 24);
+    }
+}
+
 void draw_player_bar(Canvas& c, const Font& font, const PlayerBar& bar) {
     const int width = c.width(), right = width - kMargin, top = c.height() - kPlayerBar;
     c.rect(0, top, width, kPlayerBar, kBackground);
@@ -61,8 +99,9 @@ void draw_player_bar(Canvas& c, const Font& font, const PlayerBar& bar) {
     hint("Cross", bar.paused ? "Resume" : "Pause", 200);
     hint("Left/Right", "10 s", 100);
     hint("L1/R1", "1 min", 100);
-    hint("Square", "Sound: " + bar.sound, 380);
-    hint("Triangle", "Subtitles: " + bar.subtitles, 380);
+    hint("Square", "Sound: " + bar.sound, 330);
+    hint("Triangle", "Subtitles: " + bar.subtitles, 330);
+    hint("Options", "Details", 100);
     hint("Circle", "Stop", 100);
     if (!bar.note.empty()) c.text(font, kMargin, top + 164, 24, kBusy, bar.note, right);
 }

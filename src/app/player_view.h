@@ -19,6 +19,28 @@ struct PlayerBar {
 };
 constexpr int kPlayerBar = 190;
 
+// How the film is doing, for people who want to know why it stutters.
+struct PlayerFacts {
+    std::string container, video, sound, subtitles;
+    uint32_t width = 0, height = 0;
+    double pictures_a_second = 0;  // 0: unknown, as in the others below
+    uint64_t kbit_a_second = 0;    // of the pictures that are waiting
+    uint64_t ahead_video_ms = 0, ahead_sound_ms = 0, ahead_bytes = 0;
+    uint32_t shown = 0, dropped = 0, stalls = 0, recoveries = 0;
+    double draw_ms = 0;
+    std::string colors;
+    bool has_sync = false, paused = false;
+    int sync_ms = 0;  // above 0: the picture is late
+    uint32_t requests = 0, failures = 0;
+    uint64_t bytes = 0;
+    uint64_t free_application = 0, free_video = 0;  // bytes
+};
+constexpr int kFactsX = 72, kFactsY = 48, kFactsWidth = 860, kFactsHeight = 500;
+// Two columns, a name and what is to be said, in the order of the panel.
+std::vector<std::pair<std::string, std::string>> facts_lines(const PlayerFacts& facts);
+// Fills a canvas of the size above.
+void draw_player_facts(ui::Canvas& c, const ui::Font& font, const PlayerFacts& facts);
+
 // Covers the lowest kPlayerBar rows completely.
 void draw_player_bar(ui::Canvas& c, const ui::Font& font, const PlayerBar& bar);
 // A page without a picture: while opening, and after an error.

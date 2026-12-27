@@ -27,10 +27,10 @@ use stremio_core::types::addon::{Descriptor, ExtraValue, ResourcePath};
 use stremio_core::types::api::{AuthRequest, LinkAuthKey};
 use stremio_core::types::content_settings::ContentSettingsBucket;
 use stremio_core::types::events::DismissedEventsBucket;
-use stremio_core::types::library::{LibraryBucket, LibraryBucketRef};
+use stremio_core::types::library::{LibraryBucket, LibraryBucketRef, LibraryItem};
 use stremio_core::types::notifications::NotificationsBucket;
 use stremio_core::types::player::VideoParams;
-use stremio_core::types::profile::Profile;
+use stremio_core::types::profile::{Profile, UID};
 use stremio_core::types::search_history::SearchHistoryBucket;
 use stremio_core::types::server_urls::ServerUrlsBucket;
 use stremio_core::types::stream_presets::StreamPresetsBucket;
@@ -188,6 +188,40 @@ struct Guest {
     streams: StreamsBucket,
 }
 
+/// stremio-core writes the place in a film every three minutes and tells Stremio of it.
+/// This copy is only for the console, for when its power goes.
+const PLACE_STORAGE_KEY: &str = "place";
+// The test plays an hour in a moment.
+const KEEP_PLACE_EVERY_SECONDS: i64 = if cfg!(test) { 0 } else { 30 };
+#[derive(Serialize, Deserialize)]
+struct Place {
+    uid: UID,
+    item: LibraryItem,
+}
+
+fn keep_place(core: &Core, watching: &mut Watching) {
+    let now = Console::now();
+    if watching.kept.is_some_and(|at| (now - at).num_seconds().abs() < KEEP_PLACE_EVERY_SECONDS) {
+        return;
+    }
+    let place = {
+        let model = core.model().expect("model");
+        let Some(item) = &model.player.library_item else { return };
+        Place { uid: model.ctx.profile.uid(), item: LibraryItem { mtime: now, ..item.clone() } }
+    };
+    watching.kept = Some(now);
+    Console::exec_sequential(async move {
+        store(PLACE_STORAGE_KEY, Some(&place)).await;
+    });
+}
+
+/// The newer one counts: what the library knows already stays.
+fn add_place(library: &mut LibraryBucket, place: Place) {
+    if library.uid == place.uid {
+        library.merge_items(vec![place.item]);
+    }
+}
+
 async fn store<T: Serialize>(key: &str, value: Option<&T>) -> bool {
     let done = Console::set_storage(key, value).await;
     if let Err(error) = &done {
@@ -248,6 +282,14 @@ async fn load_context(signed_out: bool) -> Ctx {
         if let Some(bucket) = stored::<LibraryBucket>(key).await {
             library.merge_bucket(bucket);
         }
+    }
+    if signed_out {
+        store::<Place>(PLACE_STORAGE_KEY, None).await;
+    } else if let Some(place) = stored::<Place>(PLACE_STORAGE_KEY).await {
+        add_place(&mut library, place);
+        // Before the next film takes its place.
+        let (recent, _) = library.split_items_by_recent();
+        store(LIBRARY_RECENT_STORAGE_KEY, Some(&LibraryBucketRef::new(&uid, &recent))).await;
     }
     macro_rules! bucket {
         ($key:expr, $new:expr) => {
@@ -314,6 +356,8 @@ struct Watching {
     waiting: Option<(u64, u64)>,
     /// `failed`, when it ended before that.
     ended: Option<bool>,
+    /// When its place was last written down.
+    kept: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// What stremio-core does not keep for us.
@@ -509,6 +553,9 @@ fn execute(core: &Core, command: Command, session: &mut Session) {
             } else {
                 watching.waiting = Some((time, duration));
                 catch_up(core, watching);
+            }
+            if watching.placed {
+                keep_place(core, watching);
             }
         }
         Command::PlayEnded { failed } => {
@@ -787,7 +834,6 @@ pub unsafe extern "C" fn core_fetch_done(id: u64, status: u32, body: *const u8, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stremio_core::types::library::LibraryItem;
     use std::collections::HashMap;
     use std::ffi::c_void;
 
@@ -800,6 +846,8 @@ mod tests {
         /// `stored`, before there was an account.
         before: HashMap<String, Vec<u8>>,
         guest: Vec<u8>,
+        /// `stored`, had the power gone after twenty minutes of the film: the library is as it was when it began.
+        cut: HashMap<String, Vec<u8>>,
         /// How far the sign-in is that finds no room for `guest`.
         full_disk: u8,
         /// Address and body.
@@ -898,6 +946,10 @@ mod tests {
                 }
                 unsafe { console(user) }.guest = data.clone();
             }
+            let twenty = key == "place" && String::from_utf8_lossy(&data).contains("\"timeOffset\":1200000");
+            if twenty {
+                unsafe { console(user) }.cut.insert(key.clone(), data.clone());
+            }
             stored.insert(key, data);
         }
         true
@@ -905,6 +957,9 @@ mod tests {
     extern "C" fn log(user: *mut c_void, line: *const u8, n: usize) {
         let (console, line) = unsafe { (console(user), text(line, n)) };
         console.logs.push(line.to_owned());
+        if line.starts_with("core: following") && console.step == 3 {
+            console.cut = console.stored.clone();
+        }
         // The film goes on once the library follows it.
         let on: &[(u64, bool)] = match (line.starts_with("core: following"), console.step) {
             (true, 3) => &[(1_200_000, false), (3_000_000, true), (3_060_000, false)],
@@ -1036,6 +1091,19 @@ mod tests {
             "removed": false, "temp": false, "_ctime": null, "_mtime": "2024-01-01T00:00:00Z",
             "state": {"lastWatched": null, "timeWatched": 0, "timeOffset": 5, "overallTimeWatched": 0, "timesWatched": 0,
                       "flaggedWatched": 0, "duration": 9, "video_id": null, "watched": null, "noNotif": false}})).unwrap();
+        let mut library = LibraryBucket::new(None, vec![item.clone()]);
+        let later = |seconds: i64, uid: UID| {
+            let mut item = item.clone();
+            item.mtime += chrono::Duration::seconds(seconds);
+            item.state.time_offset = 77;
+            Place { uid, item }
+        };
+        // The place that was written down last, unless the library knows a newer one or it is another account's.
+        for (place, want) in [(later(-1, None), 5), (later(1, serde_json::from_str("\"u\"").unwrap()), 5), (later(1, None), 77)] {
+            let place = serde_json::from_slice(&serde_json::to_vec(&place).unwrap()).unwrap();
+            add_place(&mut library, place);
+            assert_eq!(library.items["tt9"].state.time_offset, want);
+        }
         let guest = Guest { addons: vec![open_films()], library: LibraryBucket::new(None, vec![item]), streams: StreamsBucket::new(None) };
         let again: Guest = serde_json::from_slice(&serde_json::to_vec(&guest).unwrap()).unwrap();
         assert!(again.library == guest.library && again.addons == guest.addons && again.streams == guest.streams);
@@ -1119,6 +1187,7 @@ mod tests {
         assert!(!stored.contains("SECRET") && !stored.contains("someone") && !stored.contains("tt1\""));
         assert_eq!(console.full_disk, 4);
         // What the console had before is back.
+        assert!(console.before.contains_key("place") && !console.stored.contains_key("place"));
         assert!(!console.stored.contains_key("guest") && logs.contains("before the account is back"));
         let json = |stored: &HashMap<String, Vec<u8>>, key: &str| serde_json::from_slice::<serde_json::Value>(&stored[key]).unwrap();
         assert_eq!(json(&console.stored, "library_recent"), json(&console.before, "library_recent"));
@@ -1137,5 +1206,15 @@ mod tests {
         assert_eq!(full["files"][1]["label"], "Eight");
         assert_eq!(*subtitles.last().unwrap(), &serde_json::json!({"url":null,"loading":false,"files":[]}));
         assert!(console.logs[0].contains("Open Films"));
+
+        // The power went in the middle of the film: it goes on from there, also if another one is started first.
+        let offset = |stored: &HashMap<String, Vec<u8>>| {
+            stored.get("library_recent").and_then(|_| json(stored, "library_recent")["items"]["tt2285752"]["state"]["timeOffset"].as_u64())
+        };
+        assert!(offset(&console.cut).unwrap_or(0) < 1_200_000 && console.cut.contains_key("place"));
+        console.stored = console.cut.clone();
+        let ctx = LocalPool::new().run_until(load_context(false));
+        assert_eq!(ctx.library.items["tt2285752"].state.time_offset, 1_200_000);
+        assert_eq!(offset(&console.stored), Some(1_200_000));
     }
 }
