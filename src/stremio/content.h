@@ -63,6 +63,7 @@ struct Stream {
     std::string format = {};  // "HEVC", "H.264", "" when nothing says it
     bool filmed = false; // in a cinema, with a camera
     bool server = false; // it comes from the streaming server of the user
+    bool local = false;    // a file: `url` and those of the subtitles are paths
     bool torrent = false;  // this console gets it from others: `url` is for torrent/link.h
 };
 

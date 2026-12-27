@@ -12,7 +12,10 @@
 #include "network/network_io_ps4.h"
 #include "network/patience.h"
 #include "network/tracker_web_ps4.h"
+#include "platform/files.h"
 #include "platform/memory_ps4.h"
+#include "player/local_io_ps4.h"
+#include "server/direct_io.h"
 #include "torrent/link.h"
 #include "ui/theme.h"
 
@@ -38,6 +41,7 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
                         Listener& listener, bool others) {
     stop_ = offered_ = another_ = false;
     others_ = others;
+    local_ = stream.local;
     download_at_us_ = 0;
     target_ms_ = -1;
     note_.clear();
@@ -51,7 +55,7 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
     player_.set_subtitles({});
     player_.set_subtitle_delay(0);
     app::logf("play: '%s' from %s, %lu subtitle files, from %lu ms on", title.c_str(),
-              stream.torrent ? "others who share it" : network::server_of(stream.url).c_str(), static_cast<unsigned long>(stream.subtitles.size()), start_ms);
+              stream.local ? "a file" : stream.torrent ? "others who share it" : network::server_of(stream.url).c_str(), static_cast<unsigned long>(stream.subtitles.size()), start_ms);
     const bool finished = loop(stream, title, start_ms, listener);
     drop_download();
     return finished;
@@ -84,6 +88,17 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         show_failure(title, "The address of this torrent is not understood", "");
         return false;
     }
+    std::unique_ptr<server::DirectIo> file_io;
+    if (stream.local) {
+        // Only this one file: what it says about others does not count.
+        std::shared_ptr<player::ByteSource> file = player::LocalIo().open(stream.url);
+        if (!file) {
+            app::logf("play: the file cannot be opened");
+            show_failure(title, "This file cannot be read. Is the disk still there?", "");
+            return false;
+        }
+        file_io = std::make_unique<server::DirectIo>(std::move(file));
+    }
     std::unique_ptr<torrent::TorrentIo> torrent_io;
     if (torrent) torrent_io = std::make_unique<torrent::TorrentIo>(*torrent);
     network::NetworkIo io(http_, stream.server ? network::server_of(stream.url) : "");
@@ -109,8 +124,8 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     double fastest = 0;  // bytes a second
     std::string opening_text, latest;
     player::Source source;
-    source.path = torrent ? "film" : stream.url;
-    source.io = torrent ? static_cast<player::MediaIo*>(torrent_io.get()) : &io;
+    source.path = torrent || file_io ? "film" : stream.url;
+    source.io = file_io ? static_cast<player::MediaIo*>(file_io.get()) : torrent ? static_cast<player::MediaIo*>(torrent_io.get()) : &io;
     source.open_timeout_ms = stream.server || torrent ? 300000 : 120000;  // the network code gives up earlier
     source.start_ms = start_ms;
     source.choose_sound = [wanted = settings_.sound](const std::vector<player::Track>& tracks, int usual) {
@@ -243,7 +258,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             b.sound = sound_name();
             b.subtitles = subtitles_name();
             b.speed = player_.speed();
-            b.note = !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : !latest.empty() ? latest : "Waiting for the network...";
+            b.note = !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : !latest.empty() ? latest : local_ ? "Waiting for the disk..." : "Waiting for the network...";
             draw_player_bar(canvas, font_, b);
             bar_drawn_at = now;
         }
@@ -306,6 +321,11 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         return false;
     }
     if (!failed || stop_) return started && finished;
+    if (local_) {
+        app::logf("play: %s", error.c_str());
+        show_failure(title, position ? "The file cannot be read any further. Is the disk still there?" : error, position ? "(" + error + ")" : "");
+        return false;
+    }
     const auto& e = io.last_error();
     char detail[256] = "";
     if (*e.step || e.status)
@@ -517,10 +537,12 @@ PlayerFacts PlayerScreen::facts(const network::NetworkIo& io, const torrent::Tor
     return f;
 }
 
-void PlayerScreen::Download::run(const std::string& url, const std::string& language) {
+void PlayerScreen::Download::run(const std::string& url, const std::string& language, bool local) {
     network::Reply reply;
     network::Patience patience;
-    while (!cancelled) {
+    if (local && platform::read_file(url, reply.body)) reply.status = 200;
+    else if (local) reply.error = "the file cannot be read";
+    while (!cancelled && !local) {
         reply = web.get(url, 8 * 1024 * 1024);
         const auto now_ms = [] { return platform::now_us() / 1000; };
         const uint32_t pause_ms = patience.failed(now_ms());
@@ -586,7 +608,7 @@ void PlayerScreen::manage_download() {
         const SubtitleChoice file = subtitles_;
         download_ = std::make_unique<Download>(http_);
         const bool ok = download_->thread.start("subtitles", 256 * 1024,
-                                                [d = download_.get(), file] { d->run(file.url, file.language); });
+                                                [d = download_.get(), file, local = local_] { d->run(file.url, file.language, local); });
         if (!ok) {
             download_.reset();
             note_ = "No thread for the subtitles";

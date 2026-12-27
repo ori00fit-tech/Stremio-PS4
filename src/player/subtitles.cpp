@@ -259,6 +259,25 @@ void read_ass(const std::string& event, const AssStyles& styles, Cue& cue) {
     if (text.find("\\p1") == std::string::npos) cue.text = plain_text(text);
 }
 
+bool looks_arabic(const std::string& file) {
+    size_t arabic = 0, other = 0;
+    if (is_utf8(file)) {
+        for (size_t i = 0; i < file.size();) {
+            const uint32_t c = ui::next_codepoint(file, i);
+            if (c >= 0x0620 && c <= 0x06D3) ++arabic;
+            else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0xC0) ++other;
+        }
+    } else {
+        // Western languages have a few letters above 0xC0, Arabic hardly any others.
+        for (const char ch : file) {
+            const auto c = static_cast<uint8_t>(ch);
+            if (c >= 0xC0) ++arabic;
+            else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) ++other;
+        }
+    }
+    return arabic > 20 && arabic > other;
+}
+
 std::vector<Cue> parse_subtitles(const std::string& file, bool arabic) {
     std::string s = file.compare(0, 3, "\xEF\xBB\xBF") == 0 ? file.substr(3) : file;
     if (!is_utf8(s)) s = arabic ? from_windows_1256(s) : from_windows_1252(s);

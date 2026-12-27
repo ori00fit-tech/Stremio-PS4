@@ -131,6 +131,21 @@ void App::act(const app::Shell::Action& action) {
             break;
         }
         case Kind::Play: {
+            if (action.stream.local) {
+                struct Keeper : app::PlayerScreen::Listener {
+                    app::Shell& shell;
+                    const std::string& path;
+                    uint64_t ms = 0, length = 0;
+                    Keeper(app::Shell& s, const std::string& p) : shell(s), path(p) {}
+                    void started() override {}
+                    void at(uint64_t now, uint64_t length_ms, bool) override { shell.film_at(path, ms = now, length = length_ms, false); }
+                    void ended(bool) override { shell.film_at(path, ms, length, true); }
+                    const std::shared_ptr<const stremio::AddonSubtitles> none = std::make_shared<stremio::AddonSubtitles>();
+                    std::shared_ptr<const stremio::AddonSubtitles> subtitles() override { return none; }
+                } keeper(*shell_, action.stream.url);
+                if (player_->play(action.stream, action.title, action.start_ms, keeper)) shell_->finished();
+                break;
+            }
             struct Keeper : app::PlayerScreen::Listener {
                 stremio::Library& library;
                 const std::string& url;
@@ -180,6 +195,12 @@ int App::run() {
     images_ = std::make_unique<ui::ImageLoader>(web, in("/images"), log);
     service_ = std::make_unique<stremio::Service>(stremio::Service::Options{web, in("/core"), in("/web"), log});
     shell_ = std::make_unique<app::Shell>(*service_, *images_, font_, *settings_, APP_VERSION);
+    {
+        std::vector<app::Films::Root> roots;
+        for (int i = 0; i < 8; ++i) roots.push_back({"/mnt/usb" + std::to_string(i), "USB disk " + std::to_string(i + 1)});
+        if (!folder.empty() && platform::make_folder(folder + "/films")) roots.push_back({folder + "/films", "This console"});
+        shell_->set_films(std::make_unique<app::Films>(std::move(roots), in("/films.json"), log));
+    }
     if (!crash_report_.empty()) shell_->show_message("The last run ended with an error. The report is in the log.");
     if (folder.empty()) shell_->show_message("No folder can be written to: nothing is kept.");
     if (folder.compare(0, 6, "/data/") != 0 && !folder.empty())

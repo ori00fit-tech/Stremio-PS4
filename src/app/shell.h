@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "app/button.h"
+#include "app/films.h"
 #include "app/settings.h"
 #include "stremio/library.h"
 #include "ui/canvas.h"
@@ -40,6 +41,10 @@ public:
     void finished();
     // The last Play did not start, and the user wants the next best source.
     void play_another();
+    // Where films that are files may be. Without it there is no such screen content.
+    void set_films(std::unique_ptr<Films> films) { films_ = std::move(films); }
+    // Of the file that is being played.
+    void film_at(const std::string& path, uint64_t ms, uint64_t length_ms, bool now);
     // Shown in the settings: where the data is, when that is worth a warning.
     void set_data_note(const std::string& text) { data_note_ = text; }
     // The text the user typed for AskSearch.
@@ -56,7 +61,7 @@ public:
     void draw(ui::Canvas& canvas);
 
 private:
-    enum class Screen { Home, Search, History, Library, Title, Addons, Addon, Account, Settings };
+    enum class Screen { Home, Search, History, Library, Title, Addons, Addon, Account, Settings, Films };
     // A list of rows with posters: where the focus is and what is in view.
     struct Rows {
         std::shared_ptr<const stremio::Catalogs> content;
@@ -92,6 +97,7 @@ private:
     void press_addons(Button button);
     void press_settings(Button button);
     void press_account(Button button);
+    void press_films(Button button);
     void follow_sign_in(uint64_t now_us);
     void follow_episode(uint64_t now_us);
     int like_the_last() const;  // stream of this episode, -1: none
@@ -113,6 +119,7 @@ private:
     void draw_addon(ui::Canvas& c);
     void draw_account(ui::Canvas& c);
     void draw_settings(ui::Canvas& c);
+    void draw_films(ui::Canvas& c);
     void draw_heading(ui::Canvas& c, const std::string& title, const std::string& more);
     // A line of a list, `n`-th from the top. Returns the y of its first baseline.
     int draw_line(ui::Canvas& c, int n, bool here);
@@ -155,6 +162,8 @@ private:
     std::vector<std::string> tried_;  // addresses of this title that did not start
     bool from_start_ = false;    // the last Play
     std::string data_note_;
+    std::unique_ptr<Films> films_;
+    int film_at_ = 0;
     stremio::Stream played_;     // last
     bool going_on_ = false;      // the next episode plays by itself, at
     uint64_t next_at_us_ = 0;    // 0: its streams are not there yet

@@ -18,10 +18,10 @@ constexpr int kPosterW = 200, kPosterH = 300, kGap = 26;
 constexpr int kRowTitle = 58, kRowHeight = kRowTitle + kPosterH + 80;
 constexpr int kRowsTop = 128, kFooter = 72;
 constexpr int kListRow = 84, kListGap = 8, kListRows = 5;
-const char* const kMenu[] = {"Library", "Watch history", "Add-ons", "Account", "Settings", "Load everything again", "Test screens", "Close the application"};
-constexpr int kMenuCount = 8;
+const char* const kMenu[] = {"Library", "Watch history", "Add-ons", "Account", "Settings", "Films from USB", "Load everything again", "Test screens", "Close the application"};
+constexpr int kMenuCount = 9;
 constexpr int kSettingCount = 7, kServerSetting = 6;
-constexpr int kAddonRows = 7;  // on the screen
+constexpr int kFilmRows = 7, kAddonRows = 7;  // on the screen
 constexpr uint64_t kSecondUs = 1000 * 1000, kNextEpisodeUs = 10 * kSecondUs;
 constexpr int kMostInARow = 4;  // then somebody has to be there
 constexpr uint64_t kCheckCodeUs = 4000 * 1000, kCodeLivesUs = 600ull * 1000 * 1000;
@@ -188,6 +188,7 @@ void Shell::press(Button button) {
         case Screen::Addons: return press_addons(button);
         case Screen::Account: return press_account(button);
         case Screen::Settings: return press_settings(button);
+        case Screen::Films: return press_films(button);
         case Screen::Addon:
             if (button == Button::Circle) {
                 screen_ = Screen::Addons;
@@ -208,20 +209,25 @@ void Shell::press_menu(Button button) {
     if (button == Button::Down) menu_at_ = (menu_at_ + 1) % kMenuCount;
     if (button != Button::Cross) return;
     menu_ = false;
-    if (menu_at_ < 6) leave_screen();
+    if (menu_at_ < 7) leave_screen();
     if (menu_at_ == 0) screen_ = Screen::Library;
     if (menu_at_ == 1) screen_ = Screen::History;
     if (menu_at_ == 2) screen_ = Screen::Addons;
     if (menu_at_ == 3) screen_ = Screen::Account;
     if (menu_at_ == 4) screen_ = Screen::Settings;
     if (menu_at_ == 5) {
+        screen_ = Screen::Films;
+        if (films_) films_->refresh();
+        film_at_ = 0;
+    }
+    if (menu_at_ == 6) {
         screen_ = Screen::Home;
         home_ = {};
         asked_from_ = asked_to_ = -1;
         library_.retry();
     }
-    if (menu_at_ == 6) action_.kind = Action::Kind::Tests;
-    if (menu_at_ == 7) action_.kind = Action::Kind::Exit;
+    if (menu_at_ == 7) action_.kind = Action::Kind::Tests;
+    if (menu_at_ == 8) action_.kind = Action::Kind::Exit;
 }
 
 bool Shell::shows_rows() const {
@@ -307,6 +313,42 @@ void Shell::follow_sign_in(uint64_t now) {
     if (now - checked_at_us_ < kCheckCodeUs) return;
     checked_at_us_ = now;
     library_.check_sign_in();
+}
+
+void Shell::press_films(Button button) {
+    if (!films_) {
+        if (button == Button::Circle) screen_ = Screen::Home;
+        return;
+    }
+    const auto& lines = films_->lines();
+    const int count = static_cast<int>(lines.size());
+    if (button == Button::Circle) {
+        if (!films_->leave()) screen_ = Screen::Home;
+        film_at_ = films_->focus();
+        return;
+    }
+    if (button == Button::Triangle) {
+        films_->refresh();
+        film_at_ = std::clamp(film_at_, 0, std::max(0, static_cast<int>(films_->lines().size()) - 1));
+        return;
+    }
+    if (button == Button::Up) film_at_ = std::max(0, film_at_ - 1);
+    if (button == Button::Down) film_at_ = std::min(std::max(0, count - 1), film_at_ + 1);
+    if (button == Button::L1) film_at_ = std::max(0, film_at_ - kFilmRows);
+    if (button == Button::R1) film_at_ = std::min(std::max(0, count - 1), film_at_ + kFilmRows);
+    if (film_at_ >= count || (button != Button::Cross && button != Button::Square)) return;
+    const Films::Line line = lines[static_cast<size_t>(film_at_)];
+    if (line.folder) {
+        if (button == Button::Square) return;
+        films_->enter(line);
+        film_at_ = 0;
+        if (!films_->trouble().empty()) show_message(films_->trouble());
+        return;
+    }
+    action_.kind = Action::Kind::Play;
+    action_.stream = films_->stream(line);
+    action_.title = line.name;
+    action_.start_ms = button == Button::Square ? 0 : line.left_ms;
 }
 
 void Shell::press_settings(Button button) {
@@ -444,7 +486,18 @@ void Shell::play_another() {
     dirty_ = true;
 }
 
+void Shell::film_at(const std::string& path, uint64_t ms, uint64_t length_ms, bool now) {
+    if (films_) films_->at(path, ms, length_ms, now);
+    dirty_ = true;
+}
+
 void Shell::finished() {
+    if (screen_ == Screen::Films) {
+        const int next = film_at_ + 1;
+        if (!films_ || next >= static_cast<int>(films_->lines().size())) return;
+        film_at_ = next;
+        return show_message("The next film of this folder. Cross plays it.");
+    }
     if (screen_ != Screen::Title || !title_ready() || episode_.empty()) return;
     const auto& all = details_->videos;
     auto at = std::find_if(all.begin(), all.end(), [this](const auto& v) { return v.id == episode_; });
@@ -722,6 +775,8 @@ void Shell::draw(Canvas& c) {
         draw_account(c);
     } else if (screen_ == Screen::Settings) {
         draw_settings(c);
+    } else if (screen_ == Screen::Films) {
+        draw_films(c);
     } else {
         c.rect(0, 0, c.width(), c.height(), kBackground);
         const bool home = screen_ == Screen::Home, history = screen_ == Screen::History, saved = screen_ == Screen::Library;
@@ -1116,6 +1171,40 @@ void Shell::draw_settings(Canvas& c) {
     if (setting_at_ == kServerSetting && !s.server.empty()) draw_hints(c, {{"Cross", "Address"}, {"Square", "Remove"}, {"Circle", "Back"}});
     else if (setting_at_ == kServerSetting) draw_hints(c, {{"Cross", "Address"}, {"Circle", "Back"}});
     else draw_hints(c, {{"Left/Right", "Change"}, {"Circle", "Back"}});
+}
+
+void Shell::draw_films(Canvas& c) {
+    draw_heading(c, "Films from USB", films_ ? films_->where() : "");
+    const int right = c.width() - kMargin - 28;
+    const std::vector<Films::Line> none;
+    const auto& lines = films_ ? films_->lines() : none;
+    if (lines.empty()) {
+        const bool roots = !films_ || films_->where().empty();
+        c.text(font_, kMargin, kRowsTop + 60, 34, kMuted, roots ? "No USB disk was found." : "There is no film in this folder.");
+        const char* const help = roots ? "Use exFAT or FAT32: the console does not read NTFS. Films can also be copied into /data/stremio-ps4/films, for example with FTP."
+                                       : "MKV, MP4, MOV and TS files are listed. The console cannot play AVI and WebM.";
+        c.text(font_, kMargin, kRowsTop + 110, 26, kFaint, help, right);
+        return draw_hints(c, {{"Triangle", "Look again"}, {"Circle", "Back"}});
+    }
+    const int count = static_cast<int>(lines.size()), first = first_shown(film_at_, count, kFilmRows);
+    for (int i = first; i < std::min(count, first + kFilmRows); ++i) {
+        const Films::Line& l = lines[static_cast<size_t>(i)];
+        const int y = draw_line(c, i - first, i == film_at_);
+        c.text(font_, kMargin + 32, y, 30, kText, one_line(font_, l.name), right);
+        std::string more = "Folder";
+        if (!l.folder) {
+            char size[32];
+            if (l.size >= 1000000000) std::snprintf(size, sizeof size, "%.1f GB", static_cast<double>(l.size) / 1e9);
+            else std::snprintf(size, sizeof size, "%.0f MB", static_cast<double>(l.size) / 1e6);
+            more = l.size == 0 ? "Cannot be read" : size;
+            if (l.left_ms > 0) more += "   \u00b7   left at " + clock_text(l.left_ms) + " of " + clock_text(l.length_ms);
+        }
+        c.text(font_, kMargin + 32, y + 38, 22, kMuted, more, right);
+    }
+    const Films::Line& here = lines[static_cast<size_t>(std::min(film_at_, count - 1))];
+    if (here.folder) draw_hints(c, {{"Cross", "Open"}, {"Triangle", "Look again"}, {"Circle", "Back"}});
+    else if (here.left_ms > 0) draw_hints(c, {{"Cross", "Continue from " + clock_text(here.left_ms)}, {"Square", "From the beginning"}, {"Circle", "Back"}});
+    else draw_hints(c, {{"Cross", "Play"}, {"Triangle", "Look again"}, {"Circle", "Back"}});
 }
 
 void Shell::draw_menu(Canvas& c) {

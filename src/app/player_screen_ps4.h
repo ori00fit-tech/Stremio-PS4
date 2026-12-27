@@ -53,7 +53,8 @@ private:
     // A subtitle file of the add-on, fetched on a thread of its own.
     struct Download {
         explicit Download(network::HttpClient& http) : web(http) {}
-        void run(const std::string& url, const std::string& language);
+        // `local`: a path. Only for files the user chose: an add-on must not get there.
+        void run(const std::string& url, const std::string& language, bool local);
         void cancel();
 
         network::ConsoleWeb web;
@@ -113,6 +114,7 @@ private:
     std::vector<std::unique_ptr<torrent::Torrent>> left_;  // still ending
 
     bool stop_ = false;
+    bool local_ = false;  // the film is a file
     bool others_ = false, offered_ = false, another_ = false;  // sources
     uint64_t bar_until_us_ = 0;
     int64_t target_ms_ = -1;       // where Left and Right lead to, -1: nowhere

@@ -8,10 +8,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <random>
 
+#include "app/films.h"
 #include "app/m0_screen.h"
 #include "app/log_text.h"
 #include "app/sound_menu.h"
@@ -873,6 +875,64 @@ void test_server() {
     streams[2].size = 200;
     order_streams(streams, StreamOrder::Best);
     CHECK(streams[0].size == 200 && streams[1].size == 100 && streams[2].size == 900);
+}
+
+void test_films() {
+    using app::comes_before;
+    CHECK(comes_before("Show 2.mkv", "Show 10.mkv") && !comes_before("Show 10.mkv", "Show 2.mkv") && comes_before("a", "B") && comes_before("Show 02", "show 3"));
+    CHECK(!comes_before("x", "x") && comes_before("1x09", "1x10") && comes_before("a", "ab") && (comes_before("a01", "a1") != comes_before("a1", "a01")));
+    CHECK(player::looks_arabic("\u0645\u0631\u062D\u0628\u0627 \u0628\u0643 \u0641\u064A \u0647\u0630\u0627 \u0627\u0644\u0641\u064A\u0644\u0645 \u0627\u0644\u062C\u062F\u064A\u062F"));
+    CHECK(player::looks_arabic("1\n00:01 --> 00:02\n" + std::string(30, '\xC7') + " <i>x</i>") && !player::looks_arabic("d\xE9j\xE0 vu, une phrase assez longue pour le dire") && !player::looks_arabic(""));
+
+    const std::string root = "test-films";
+    const auto put = [&](const std::string& name, const std::string& data) { CHECK(platform::write_file(root + "/" + name, data)); };
+    CHECK(platform::make_folder(root) && platform::make_folder(root + "/Series") && platform::make_folder(root + "/Series/.hidden"));
+    put("Film.mkv", std::string(100, 'x'));
+    put("Film.srt", std::string(30, '\xC7'));
+    put("Film.en.srt", "hello");
+    put("Film 2.srt", "other film");
+    put("notes.txt", "x");
+    put("._Film.mkv", "x");
+    put("Series/E10.MP4", "x");
+    put("Series/E2.mp4", "x");
+    std::vector<std::string> told;
+    const std::vector<app::Films::Root> roots{{"no-such-folder", "USB disk 1"}, {root, "USB disk 2"}};
+    const auto log = [&](const std::string& line) { told.push_back(line); };
+    {
+        app::Films films(roots, "test-films.json", log);
+        films.refresh();
+        films.refresh();
+        CHECK(told.size() == 1 && films.lines().size() == 1 && films.lines()[0].name == "USB disk 2" && films.where().empty() && !films.leave());
+        films.enter(films.lines()[0]);
+        CHECK(films.lines().size() == 2 && films.lines()[0].folder && films.lines()[1].name == "Film.mkv" && films.lines()[1].size == 100);
+        const auto s = films.stream(films.lines()[1]);
+        CHECK(s.local && s.url == root + "/Film.mkv" && s.subtitles.size() == 2);
+        CHECK(s.subtitles[0].language == "en" && s.subtitles[1].language == "ar" && s.subtitles[1].url == root + "/Film.srt");
+        films.enter(films.lines()[0]);
+        CHECK(films.where() == "USB disk 2 / Series" && films.lines().size() == 2 && films.lines()[0].name == "E2.mp4");
+        CHECK(films.leave() && films.focus() == 0);
+        films.at(root + "/Film.mkv", 600000, 1000000, true);
+        films.at("elsewhere", 600000, 1000000, true);
+        films.at(root + "/Film.mkv", 660000, 1000000, false);  // written beside the pictures
+        films.at(root + "/Film.mkv", 600000, 1000000, false);
+        CHECK(films.lines()[1].left_ms == 600000);
+    }
+    {
+        app::Films films(roots, "test-films.json");
+        films.refresh();
+        films.enter(films.lines()[0]);
+        CHECK(films.lines()[1].left_ms == 600000 && films.lines()[1].length_ms == 1000000);
+        films.at(root + "/Film.mkv", 990000, 1000000, true);  // seen
+        CHECK(films.lines()[1].left_ms == 0);
+        platform::write_file("test-films.json", "[1,{\"film\":3},{\"film\":\"a\",\"ms\":-1,\"length_ms\":2}]");
+        app::Films odd(roots, "test-films.json");
+        odd.refresh();
+        CHECK(odd.lines().size() == 1);
+        std::filesystem::remove_all(root);
+        films.refresh();
+        CHECK(!films.trouble().empty() && films.lines().empty() && films.where().empty());
+    }
+    platform::remove_file("test-films.json");
 }
 
 void test_streams() {
@@ -2000,6 +2060,45 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(shell.take_action().stream.url == "https://a/w");
     }
     {
+        // Films from USB.
+        FakeLibrary library;
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        const std::string root = "shell-films";
+        platform::make_folder(root);
+        platform::make_folder(root + "/Series");
+        for (const char* name : {"/Film 1.mkv", "/Film 2.mkv", "/\u0641\u064A\u0644\u0645 3.mp4"}) platform::write_file(root + name, std::string(3000000, 'x'));
+        const auto open = [&] { for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b); };
+        open();
+        shell.draw(c);
+        shell.press(Button::Cross);
+        shell.press(Button::Circle);
+        shell.set_films(std::make_unique<app::Films>(std::vector<app::Films::Root>{{root, "USB disk 1"}}, ""));
+        open();
+        for (const Button b : {Button::Cross, Button::Down, Button::Cross}) shell.press(b);
+        auto play = shell.take_action();
+        CHECK(play.kind == app::Shell::Action::Kind::Play && play.stream.local && play.title == "Film 1.mkv" && play.start_ms == 0 && !play.others);
+        shell.film_at(root + "/Film 1.mkv", 700000, 5400000, true);
+        shell.draw(c);
+        if (preview_dir) write_ppm(std::string(preview_dir) + "/films.ppm", c);
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().start_ms == 700000);
+        shell.press(Button::Square);
+        CHECK(shell.take_action().start_ms == 0);
+        shell.finished();
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().title == "Film 2.mkv");
+        for (const Button b : {Button::Circle, Button::Circle}) shell.press(b);
+        std::filesystem::remove_all(root);
+        open();
+        shell.draw(c);
+        if (preview_dir) write_ppm(std::string(preview_dir) + "/no-films.ppm", c);
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().kind == app::Shell::Action::Kind::None);
+    }
+    {
         // The streaming server.
         FakeLibrary library;
         app::KeptSettings settings("server-settings.json");
@@ -2381,6 +2480,7 @@ int main(int argc, char** argv) {
     test_torrent_parts();
     test_torrent();
     test_server();
+    test_films();
     test_streams();
     test_subtitle_pictures();
     test_drawing_in_parts();

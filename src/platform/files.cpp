@@ -2,15 +2,18 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 
 #ifdef PS4
 #include <orbis/libkernel.h>
 #else
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdio>
 #endif
 
@@ -86,6 +89,78 @@ bool make_folder(const std::string& path) {
 #else
     struct stat s;
     return ::mkdir(path.c_str(), 0777) == 0 || (::stat(path.c_str(), &s) == 0 && S_ISDIR(s.st_mode));
+#endif
+}
+
+uint64_t file_size(const std::string& path) {
+    const int file = open_old(path.c_str());
+    if (file < 0) return 0;
+#ifdef PS4
+    const int64_t size = sceKernelLseek(file, 0, 2 /* from the end */);
+#else
+    const int64_t size = ::lseek(file, 0, SEEK_END);
+#endif
+    shut(file);
+    return size > 0 ? static_cast<uint64_t>(size) : 0;
+}
+
+namespace {
+constexpr size_t kMostEntries = 5000;
+bool is_name(const char* name) { return *name && std::strcmp(name, ".") != 0 && std::strcmp(name, "..") != 0; }
+}  // namespace
+
+bool list_folder(const std::string& path, std::vector<Entry>& out, int* error) {
+    out.clear();
+#ifdef PS4
+    const int folder = sceKernelOpen(path.c_str(), 0, 0);
+    if (folder < 0) {
+        if (error) *error = folder;
+        return false;
+    }
+    constexpr size_t kRoom = 64 * 1024;
+    const std::unique_ptr<char[]> room(new char[kRoom]);
+    int32_t n;
+    while ((n = sceKernelGetdents(folder, room.get(), kRoom)) > 0 && out.size() < kMostEntries) {
+        // FreeBSD 9: number (4), length of the entry (2), kind (1), length of the name (1), name.
+        constexpr size_t kHead = 8;
+        const auto end = static_cast<size_t>(n);
+        for (size_t at = 0; at + kHead < end;) {
+            uint16_t length;
+            std::memcpy(&length, room.get() + at + 4, sizeof length);
+            const auto kind = static_cast<uint8_t>(room[at + 6]), name_length = static_cast<uint8_t>(room[at + 7]);
+            if (length < kHead || at + length > end || kHead + name_length > length) break;
+            const std::string name(room.get() + at + kHead, name_length);
+            uint32_t number;
+            std::memcpy(&number, room.get() + at, sizeof number);
+            at += length;
+            if (number == 0 && kind == 0) continue;  // removed
+            if (!is_name(name.c_str())) continue;
+            bool is_folder = kind == 4;
+            if (kind == 0) {  // the disk does not say: only folders can be listed
+                const int file = sceKernelOpen((path + "/" + name).c_str(), 0, 0);
+                char some[4096];
+                is_folder = file >= 0 && sceKernelGetdents(file, some, sizeof some) >= 0;
+                if (file >= 0) sceKernelClose(file);
+            }
+            if (is_folder || kind == 8 || kind == 0) out.push_back({name, is_folder});
+        }
+    }
+    sceKernelClose(folder);
+    if (n < 0 && error) *error = n;
+    return n >= 0;
+#else
+    DIR* const folder = ::opendir(path.c_str());
+    if (!folder) {
+        if (error) *error = errno;
+        return false;
+    }
+    while (const dirent* e = ::readdir(folder)) {
+        struct stat s;
+        if (!is_name(e->d_name) || out.size() >= kMostEntries || ::stat((path + "/" + e->d_name).c_str(), &s) != 0) continue;
+        out.push_back({e->d_name, S_ISDIR(s.st_mode)});
+    }
+    ::closedir(folder);
+    return true;
 #endif
 }
 
