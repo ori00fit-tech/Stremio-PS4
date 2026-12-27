@@ -51,7 +51,8 @@ public:
     // How much later than in the file they are shown.
     void set_subtitle_delay(int ms) { subtitle_delay_us_ = int64_t{ms} * 1000; }
     // What belongs under the picture on screen now, "" for nothing.
-    std::string subtitle() const;
+    std::string subtitle(bool top = false) const;  // those at the top of the screen, or the others
+    std::shared_ptr<const SubtitlePicture> subtitle_picture() const;
 
 private:
     struct Lock;

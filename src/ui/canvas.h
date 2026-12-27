@@ -59,6 +59,8 @@ public:
     void shade(int x, int y, int w, int h, Color color, int alpha, int end, bool sideways = false);
     void shade(int x, int y, int w, int h, Color color, int alpha) { shade(x, y, w, h, color, alpha, alpha); }
     void image(int x, int y, const Image& image);
+    // Draws w x h numbers of colours (0xAARRGGBB) over what is there, as large as to_w x to_h.
+    void indexed(int x, int y, int to_w, int to_h, const uint8_t* pixels, int w, int h, const uint32_t* colors);
     // `y` is the baseline. Returns the x position after the text. Text that
     // would pass `max_x` is cut off with "...".
     int text(const Font& font, int x, int y, int size, Color color,

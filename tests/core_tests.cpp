@@ -27,6 +27,7 @@
 #include "player/decoder_config.h"
 #include "player/frame_order.h"
 #include "player/hevc_sps.h"
+#include "player/inflate.h"
 #include "player/run_check.h"
 #include "player/subtitles.h"
 #include "player/yuv.h"
@@ -268,6 +269,99 @@ void test_hevc_transfer() {
         }
 }
 
+void test_packed() {
+    // Written by zlib: codes of its own, fixed codes, stored, empty.
+    const std::pair<std::vector<uint8_t>, std::vector<uint8_t>> kStreams[] = {
+        {{102,105,108,109,32,108,111,110,103,44,32,116,104,101,32,105,115,32,116,104,101,32,0,128,0,128,0,128,0,128,102,105,108,109,32,116,104,101,32,0,128,116,104,101,32,0,128,0,128,108,111,110,103,44,32,116,104,101,32,0,128,105,115,32,102,105,108,109,32,108,111,110,103,44,32,116,104,101,32,105,115,32,116,104,101,32,116,104,101,32,116,104,101,32,108,111,110,103,44,32,116,104,101,32,0,128,102,105,108,109,32,0,128,116,104,101,32,108,111,110,103,44,32,102,105,108,109,32,0,128,0,128,108,111,110,103,44,32,102,105,108,109,32,105,115,32,102,105,108,109,32,102,105,108,109,32,0,128,105,115,32,116,104,101,32,0,128,108,111,110,103,44,32,116,104,101,32,102,105,108,109,32,105,115,32,116,104,101,32,105,115,32,108,111,110,103,44,32,0,128,108,111,110,103,44,32,102,105,108,109,32,105,115,32,105,115,32,108,111,110,103,44,32,0,128,108,111,110,103,44,32,0,128,108,111,110,103,44,32,116,104,101,32,0,128,102,105,108,109,32,0,128,0,128,102,105,108,109,32,105,115,32,108,111,110,103,44,32,105,115,32,116,104,101,32,0,128,108,111,110,103,44,32,116,104,101,32,102,105,108,109,32,108,111,110,103,44,32,0,128,105,115,32,0,128,116,104,101,32,0,128,116,104,101,32,105,115,32,108,111,110,103,44,32,108,111,110,103,44,32,108,111,110,103,44,32,0,128,102,105,108,109,32,102,105,108,109,32,108,111,110,103,44,32,102,105,108,109,32,116,104,101,32,102,105,108,109,32,108,111,110,103,44,32,108,111,110,103,44,32,102,105,108,109,32,0,128,108,111,110,103,44,32,105,115,32,108,111,110,103,44,32,105,115,32,0,128,105,115,32,108,111,110,103,44,32,108,111,110,103,44,32,116,104,101,32,0,128,108,111,110,103,44,32,102,105,108,109,32,108,111,110,103,44,32,108,111,110,103,44,32,102,105,108,109,32,0,128,116,104,101,32,0,128,105,115,32,108,111,110,103,44,32,108,111,110,103,44,32,102,105,108,109,32}, {120,218,117,81,219,17,128,32,12,99,20,6,112,45,81,238,80,63,116,0,70,7,219,166,20,145,227,120,37,33,233,149,16,211,225,211,117,110,139,127,246,213,199,155,54,151,121,132,151,101,0,112,211,186,92,213,225,247,61,166,21,147,146,125,24,22,0,150,116,133,163,112,90,78,51,130,76,210,152,248,122,12,68,95,183,38,67,207,228,44,13,22,149,71,31,186,116,187,138,167,121,167,61,52,88,215,0,13,215,3,69,89,165,45,107,102,163,95,50,112,5,120,222,159,3}},
+        {{97,98,99,97,98,99,97,98,99,97,98,99}, {120,1,75,76,74,78,132,33,0,29,224,4,153}},
+        {{115,116,111,114,101,100}, {120,1,1,6,0,249,255,115,116,111,114,101,100,9,60,2,146}},
+        {{}, {120,156,3,0,0,0,0,1}},
+    };
+    std::mt19937 rng(10);
+    std::vector<uint8_t> out;
+    for (const auto& [plain, packed] : kStreams) {
+        CHECK(player::zlib_unpack(packed.data(), packed.size(), out) && out == plain);
+        CHECK(plain.empty() || !player::zlib_unpack(packed.data(), packed.size(), out, plain.size() - 1));
+        for (size_t n = 0; n < packed.size(); ++n) CHECK(!player::zlib_unpack(packed.data(), n, out));
+        for (int round = 0; round < 5000; ++round) {
+            auto bad = packed;
+            bad[2 + rng() % (bad.size() - 2)] = static_cast<uint8_t>(rng());
+            if (player::zlib_unpack(bad.data(), bad.size(), out, 1 << 16)) CHECK(out == plain);
+        }
+    }
+    CHECK(!player::zlib_unpack(nullptr, 0, out));
+}
+
+void test_subtitle_pictures() {
+    // A field of 4 x 2 pixels at 10, 20 on a screen of 100 x 50, cut to its last three columns.
+    std::vector<uint8_t> set = {0x16, 0, 27, 0, 100, 0, 50, 0x10, 0, 1, 0x80, 0, 7, 1, 0, 5, 0, 0x80, 0, 10, 0, 20, 0, 1, 0, 0, 0, 3, 0, 9,
+                                0x14, 0, 12, 7, 0, 1, 235, 128, 128, 255, 2, 16, 128, 128, 128,
+                                0x15, 0, 23, 0, 5, 0, 0xC0, 0, 0, 16, 0, 4, 0, 2, 1, 1, 0, 0x82, 2, 0, 0, 0, 0x01, 0, 0x83, 1,
+                                0x80, 0, 0};
+    player::PgsDecoder decoder;
+    std::shared_ptr<const player::SubtitlePicture> picture;
+    CHECK(decoder.decode(set.data(), set.size(), picture) && picture && picture->parts.size() == 1);
+    const auto& part = picture->parts[0];
+    CHECK(part.x == 10 && part.y == 20 && part.w == 3 && part.h == 2);
+    CHECK((part.pixels == std::vector<uint8_t>{1, 2, 2, 1, 1, 1}));
+    CHECK(picture->colors[1] == 0xFFFFFFFF && picture->colors[2] == 0x80000000 && picture->colors[3] >> 24 == 0);
+
+    // Over what is there: whole, half, twice as large, and past every edge.
+    std::vector<uint32_t> pixels(20 * 20, 0xFF6432C8);
+    ui::Canvas canvas(pixels.data(), 20, 20, 20);
+    canvas.indexed(2, 2, 3, 2, part.pixels.data(), 3, 2, picture->colors.data());
+    CHECK(pixels[2 * 20 + 2] == 0xFFFFFFFF && pixels[2 * 20 + 3] == 0xFF321964 && pixels[2 * 20 + 5] == 0xFF6432C8);
+    canvas.indexed(-3, -1, 6, 4, part.pixels.data(), 3, 2, picture->colors.data());
+    canvas.indexed(18, 19, 30, 20, part.pixels.data(), 3, 2, picture->colors.data());
+    CHECK(pixels[19 * 20 + 19] == 0xFFFFFFFF);
+    // At half its size every pixel is the middle of four.
+    const uint8_t four[4] = {1, 0, 0, 1};
+    canvas.indexed(10, 10, 1, 1, four, 2, 2, picture->colors.data());
+    CHECK(pixels[10 * 20 + 10] == 0xFFB299E4);
+
+    // Nothing with a picture stays when the next set comes.
+    std::vector<player::Cue> cues;
+    player::Cue cue;
+    cue.start_us = 10, cue.end_us = 1000, cue.picture = picture, cue.ends_pictures = true;
+    player::add_cue(cues, cue);
+    cue.start_us = 50, cue.picture = nullptr;
+    player::add_cue(cues, cue);
+    CHECK(cues.size() == 1 && player::picture_at(cues, 49) && !player::picture_at(cues, 50) && !player::picture_at(cues, 9));
+    CHECK(player::text_at(cues, 20).empty());
+    auto large = std::make_shared<player::SubtitlePicture>();
+    large->parts.push_back({0, 0, 1 << 10, 10 << 10, std::vector<uint8_t>(10 << 20)});
+    for (int i = 0; i < 6; ++i) {
+        cue.start_us = 100 + i, cue.picture = large;
+        player::add_cue(cues, cue);
+    }
+    CHECK(cues.size() == 3 && player::picture_at(cues, 105));
+
+    std::mt19937 rng(11);
+    for (int round = 0; round < 20000; ++round) {
+        auto bad = set;
+        for (int i = 0; i < 3; ++i) bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
+        if (round % 2) bad.resize(rng() % bad.size());
+        if (round % 50 == 0) decoder.reset();
+        if (!decoder.decode(bad.data(), bad.size(), picture) || !picture || round % 20) continue;
+        std::vector<uint32_t> screen(192 * 108);
+        ui::Canvas small(screen.data(), 192, 108, 192);
+        app::draw_subtitle_picture(small, *picture, 100);
+    }
+
+    // Up or down.
+    const auto styles = player::parse_ass_header("PlayResY: 1000\r\n[V4 Styles]\r\nFormat: Name, Alignment\r\nStyle: A, 6\r\nStyle: B,2\r\n");
+    const auto top = [&](const char* style, const char* text) {
+        player::Cue c;
+        player::read_ass(std::string("1,0,") + style + ",,0,0,0,," + text, styles, c);
+        return c.top;
+    };
+    CHECK(styles.height == 1000 && top("A", "x") && !top("B", "x") && top("B", "{\\an8}x") && !top("A", "{\\an2}x") && !top("C", "x"));
+    CHECK(top("B", "{\\pos(5,300)}x") && !top("A", "{\\pos(5,900)}x"));
+    const auto vtt = player::parse_subtitles("WEBVTT\n\n00:01.000 --> 00:02.000 line:10%\na\n\n00:01.000 --> 00:02.000 line:90%\nb\n\n"
+                                             "00:01.000 --> 00:02.000 line:-1\nc\n");
+    CHECK(player::text_at(vtt, 1500000, true) == "a" && player::text_at(vtt, 1500000) == "b\nc");
+}
+
 // Several threads draw one picture in parts: together they must give the same.
 void test_drawing_in_parts() {
     std::mt19937 rng(6);
@@ -317,15 +411,20 @@ void test_subtitles() {
     CHECK(parse_subtitles("1\n00:00:01,000 --> 00:00:02,000\n\xE9t\xE9 \x9C\n")[0].text == "\u00e9t\u00e9 \u0153");
     CHECK(parse_subtitles("1\n00:00:03,000 --> 00:00:02,000\nx\n\n2\n --> \ny\n\n--> 00:00\n").empty());
     CHECK(parse_subtitles("").empty() && parse_subtitles("\n\n\r").empty());
-    CHECK(player::ass_text("5,0,Default,,0,0,0,,{\\i1\\nx}Hello, you\\Nthere{\\i0}") == "Hello, you\nthere");
-    CHECK(player::ass_text("5,0,Default").empty() && player::ass_text("5,0,D,,0,0,0,,{\\p1}m 0 0 l 1 1").empty());
+    const auto ass_text = [](const std::string& event) {
+        player::Cue cue;
+        player::read_ass(event, {}, cue);
+        return cue.text;
+    };
+    CHECK(ass_text("5,0,Default,,0,0,0,,{\\i1\\nx}Hello, you\\Nthere{\\i0}") == "Hello, you\nthere");
+    CHECK(ass_text("5,0,Default").empty() && ass_text("5,0,D,,0,0,0,,{\\p1}m 0 0 l 1 1").empty());
     std::mt19937 rng(7);
     const std::string pieces = "0123:,.->\n\r <{\\}&;a\xC3\xA9";
     for (int round = 0; round < 3000; ++round) {
         std::string junk = "00:00:01,000 --> 00:00:02,000\n";
         for (unsigned n = rng() % 60; n > 0; --n) junk += pieces[rng() % pieces.size()];
         parse_subtitles(junk);
-        player::ass_text(junk);
+        ass_text(junk);
     }
 }
 
@@ -1407,6 +1506,8 @@ int main(int argc, char** argv) {
     test_deep_colours();
     test_hdr_colours();
     test_hevc_transfer();
+    test_packed();
+    test_subtitle_pictures();
     test_drawing_in_parts();
     test_decoder_limits();
     test_subtitles();

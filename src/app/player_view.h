@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "player/pgs.h"
 #include "ui/canvas.h"
 
 namespace app {
@@ -25,9 +26,11 @@ void draw_player_page(ui::Canvas& c, const ui::Font& font, const std::string& ti
                       const std::string& detail, bool error);
 
 // `percent`: of the usual size.
-// Draws lines of text at the bottom of `area`, wrapped to its width.
+// Draws lines of text at the bottom or `top` of the area, wrapped to its width.
 void draw_subtitle(ui::Canvas& canvas, const ui::Font& font, const std::string& text, int x, int y, int width,
-                   int height, int percent = 100);
+                   int height, int percent = 100, bool top = false);
+// `bottom`: nothing goes below it.
+void draw_subtitle_picture(ui::Canvas& canvas, const player::SubtitlePicture& picture, int bottom);
 
 // "ara" and "ar" are Arabic. Codes without a name here stay as they are.
 std::string language_name(const std::string& code);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "player/yuv.h"
 #include "ui/theme.h"
 
 namespace app {
@@ -80,12 +81,12 @@ void draw_player_page(Canvas& c, const Font& font, const std::string& title, con
 }
 
 void draw_subtitle(ui::Canvas& c, const ui::Font& font, const std::string& text, int x, int y, int width,
-                   int height, int percent) {
+                   int height, int percent, bool top) {
     constexpr int kOutline = 2;
     const int kSize = 50 * percent / 100, kLine = 58 * percent / 100;
     const int room = width - 2 * kSize;
     const auto lines = ui::Canvas::wrap(font, kSize, text, room);
-    int base = y + height - kSize - static_cast<int>(lines.size() - 1) * kLine;
+    int base = top ? y + kLine : y + height - kSize - static_cast<int>(lines.size() - 1) * kLine;
     for (const std::string& line : lines) {
         const int left = std::max(x, x + (width - ui::Canvas::measure(font, kSize, line)) / 2);
         const int right = x + width;
@@ -96,6 +97,18 @@ void draw_subtitle(ui::Canvas& c, const ui::Font& font, const std::string& text,
         }
         base += kLine;
     }
+}
+
+void draw_subtitle_picture(ui::Canvas& c, const player::SubtitlePicture& picture, int bottom) {
+    // It belongs to the whole screen: films lose their black bars, subtitles do not move.
+    const player::Rect screen = player::fit(picture.width, picture.height, c.width(), c.height());
+    const auto along = [&](int v) { return static_cast<int>(int64_t{v} * screen.w / picture.width); };
+    int lowest = 0;
+    for (const auto& p : picture.parts) lowest = std::max(lowest, screen.y + along(p.y + p.h));
+    const int up = std::max(0, lowest - bottom);
+    for (const auto& p : picture.parts)
+        c.indexed(screen.x + along(p.x), screen.y + along(p.y) - up, along(p.x + p.w) - along(p.x), along(p.y + p.h) - along(p.y),
+                  p.pixels.data(), p.w, p.h, picture.colors.data());
 }
 
 std::string language_name(const std::string& code) {

@@ -232,6 +232,43 @@ void test_tracks(FileIo& io) {
     const int again = run(0, 0, 0, cues);
     check(again == high && info.has_audio && cues.size() == 10, "tracks: back to the first");
 }
+
+// PGS and SRT kept with zlib, and ASS: scripts/make-subtitles-clip.py.
+void test_subtitle_kinds(FileIo& io) {
+    using Read = player::Demuxer::Read;
+    player::Demuxer demuxer;
+    check(demuxer.open(io, "https://test/subtitles.mkv"), "subtitles: " + demuxer.error());
+    const auto& tracks = demuxer.info().subtitles;
+    check(tracks.size() == 3 && tracks[0].supported && tracks[1].supported && tracks[2].supported, "subtitles: tracks");
+    if (tracks.size() != 3) return;
+    const auto cues_of = [&](int track, int64_t from) {
+        std::vector<player::Cue> cues;
+        check(demuxer.select(-1, track) && demuxer.seek(from), "subtitles: choose");
+        player::VideoPacket picture;
+        player::AudioChunk sound;
+        player::Cue cue;
+        for (Read r; (r = demuxer.read(picture, sound, cue)) != Read::End && r != Read::Error;)
+            if (r == Read::Subtitle) add_cue(cues, std::move(cue));
+        return cues;
+    };
+    for (const int64_t from : {0, 3500000}) {
+        const auto cues = cues_of(0, from);
+        const auto at = [&](double s) { return player::picture_at(cues, static_cast<int64_t>(s * 1e6)); };
+        const auto first = at(1.5), second = at(4.5);
+        check(!at(0.9) && !at(3.1) && !at(5.1) && second && second->parts.size() == 1, "subtitles: times of pictures");
+        if (from) continue;
+        check(first && first->width == 1920 && first->parts.size() == 2, "subtitles: picture");
+        if (!first || first->parts.size() != 2) continue;
+        const auto& p = first->parts[1];
+        check(p.x == 100 && p.y == 60 && p.w == 301 && p.h == 80 && p.pixels.size() == 301 * 80, "subtitles: place");
+        check(p.pixels[0] == 1 && p.pixels[40 * 301 + 200] == 3 && p.pixels[40 * 301 + 20] == 4, "subtitles: pixels");
+    }
+    const auto srt = cues_of(1, 0);
+    check(text_at(srt, 1600000, true) == "Above" && text_at(srt, 1600000).compare(0, 10, "Below, and") == 0, "subtitles: zlib text");
+    const auto ass = cues_of(2, 0);
+    check(text_at(ass, 1500000) == "Speech" && text_at(ass, 1500000, true) == "A sign", "subtitles: styles");
+    check(text_at(ass, 2500000, true) == "A sign\nPlaced", "subtitles: placed");
+}
 }  // namespace
 
 int main(int, char** argv) {
@@ -241,6 +278,7 @@ int main(int, char** argv) {
     test_clip(io, "hevc.mkv", true);
     test_damaged_pictures(io);
     test_reading_fails(io);
+    test_subtitle_kinds(io);
     io.folder = argv[2];
     test_tracks(io);
     player::Demuxer missing;

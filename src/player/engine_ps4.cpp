@@ -24,7 +24,6 @@ constexpr int64_t kTimeSlackUs = 20 * 1000;          // rounding in container ti
 constexpr int64_t kTimeJumpUs = 10 * 1000 * 1000;    // the file's clock was reset
 // The decoder takes unsigned times, and sound may begin before the pictures.
 constexpr int64_t kPtsOffset = 1000 * 1000;
-constexpr size_t kMaxCues = 200;
 constexpr int64_t kShortestRestUs = 10 * 1000 * 1000;  // worth starting for
 constexpr int kMaxBadPictures = 30;                  // in a row
 constexpr int kMaxRecoveries = 3;                     // of the decoder, at one place
@@ -209,8 +208,7 @@ void Engine::reader_loop() {
             case Demuxer::Read::Subtitle: {
                 Lock lock(*this);
                 if (serial != serial_) break;
-                if (cues_.size() >= kMaxCues) cues_.erase(cues_.begin());
-                cues_.push_back(std::move(cue));
+                add_cue(cues_, std::move(cue));
                 break;
             }
             case Demuxer::Read::Nothing: break;
@@ -629,10 +627,16 @@ void Engine::select_tracks(int audio, int subtitles) {
     seek(position_ms());
 }
 
-std::string Engine::subtitle() const {
-    if (subtitle_choice_ < 0) return text_at(file_cues_, position_us_ - subtitle_delay_us_);
+std::string Engine::subtitle(bool top) const {
+    if (subtitle_choice_ < 0) return text_at(file_cues_, position_us_ - subtitle_delay_us_, top);
     Lock lock(*this);
-    return text_at(cues_, position_us_ - subtitle_delay_us_);
+    return text_at(cues_, position_us_ - subtitle_delay_us_, top);
+}
+
+std::shared_ptr<const SubtitlePicture> Engine::subtitle_picture() const {
+    if (subtitle_choice_ < 0) return nullptr;
+    Lock lock(*this);
+    return picture_at(cues_, position_us_ - subtitle_delay_us_);
 }
 
 VideoPlayer::Stats Engine::stats() const {

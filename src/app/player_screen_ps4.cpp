@@ -156,6 +156,10 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         if (fresh) {
             // In black bars below the picture if there are any, but above ours.
             const int bottom = std::min(canvas.height() - 48, bar ? canvas.height() - kPlayerBar - 8 : canvas.height());
+            if (const auto drawn = player_.subtitle_picture()) draw_subtitle_picture(canvas, *drawn, bar ? bottom : canvas.height());
+            if (const std::string above = player_.subtitle(true); !above.empty())
+                draw_subtitle(canvas, font_, above, ui::kMargin, 48, canvas.width() - 2 * ui::kMargin, canvas.height() / 2,
+                              settings_.subtitle_size, true);
             const std::string text = player_.subtitle();
             if (!text.empty()) draw_subtitle(canvas, font_, text, ui::kMargin, 0, canvas.width() - 2 * ui::kMargin, bottom,
                                               settings_.subtitle_size);

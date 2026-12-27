@@ -1,6 +1,7 @@
 #include "player/demuxer.h"
 
 #include "player/hevc_sps.h"
+#include "player/inflate.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -22,6 +23,7 @@ constexpr int kIoBuffer = 64 * 1024;
 constexpr int kOutRate = 48000;
 constexpr size_t kMaxKept = 500;  // packets
 constexpr int64_t kCueUs = 4 * 1000 * 1000;  // for subtitles without a duration
+constexpr int64_t kPictureUs = 60 * 1000 * 1000;  // the next one ends them
 constexpr AVRational kMicroseconds{1, 1000000};
 
 // One address opened for FFmpeg.
@@ -156,7 +158,11 @@ struct Demuxer::Impl {
     void list_tracks();
     void discard_others();
     bool open_audio();
-    void read_subtitle(Cue& cue);
+    bool read_subtitle(Cue& cue);
+    PgsDecoder pgs;
+    int64_t pgs_start_us = 0;
+    AssStyles ass;
+    std::vector<uint8_t> unpacked;
     Read read(VideoPacket& out, AudioChunk& pcm, Cue& cue);
     Read read_video(VideoPacket& out);
     Read bad_picture(int code);
@@ -192,6 +198,10 @@ bool Demuxer::Impl::open(MediaIo& media_io, const std::string& address) {
         close_stream(pb);
         return fail("container", rc);
     }
+    // Otherwise it reads on until the first of these subtitles, for its size.
+    for (unsigned i = 0; i < format->nb_streams; ++i)
+        if (AVCodecParameters* p = format->streams[i]->codecpar; p->codec_id == AV_CODEC_ID_HDMV_PGS_SUBTITLE && p->width == 0)
+            p->width = 1920, p->height = 1080;
     rc = avformat_find_stream_info(format, nullptr);
     if (rc < 0) return fail("stream info", rc);
 
@@ -270,7 +280,8 @@ void Demuxer::Impl::list_tracks() {
             info.audio.push_back(std::move(track));
         } else {
             track.supported = codec == AV_CODEC_ID_SUBRIP || codec == AV_CODEC_ID_TEXT || codec == AV_CODEC_ID_ASS ||
-                              codec == AV_CODEC_ID_SSA || codec == AV_CODEC_ID_MOV_TEXT || codec == AV_CODEC_ID_WEBVTT;
+                              codec == AV_CODEC_ID_SSA || codec == AV_CODEC_ID_MOV_TEXT || codec == AV_CODEC_ID_WEBVTT ||
+                              codec == AV_CODEC_ID_HDMV_PGS_SUBTITLE;
             info.subtitles.push_back(std::move(track));
         }
     }
@@ -432,25 +443,39 @@ bool Demuxer::Impl::decode_audio(AudioChunk& pcm) {
     return !pcm.samples.empty();
 }
 
-// Turns packet into a cue; the text is empty when there is nothing to show.
-void Demuxer::Impl::read_subtitle(Cue& cue) {
+// Turns packet into a cue. False when nothing changes on the screen.
+bool Demuxer::Impl::read_subtitle(Cue& cue) {
     const AVStream* stream = format->streams[subtitle];
     const auto* data = reinterpret_cast<const char*>(packet->data);
     auto size = static_cast<size_t>(std::max(packet->size, 0));
     cue = {};
+    // MKV files may keep subtitles compressed.
+    if (size > 0 && zlib_unpack(packet->data, size, unpacked)) {
+        data = reinterpret_cast<const char*>(unpacked.data());
+        size = unpacked.size();
+    }
     cue.start_us = packet->pts != AV_NOPTS_VALUE ? to_us(packet->pts, stream) : 0;
     const int64_t length = av_rescale_q(packet->duration, stream->time_base, kMicroseconds);
     cue.end_us = cue.start_us + (length > 0 ? length : kCueUs);
     switch (stream->codecpar->codec_id) {
         case AV_CODEC_ID_MOV_TEXT:  // the length, the text, then styles
             if (size < 2) break;
-            size = std::min(size - 2, static_cast<size_t>(packet->data[0] << 8 | packet->data[1]));
+            size = std::min(size - 2, static_cast<size_t>(static_cast<uint8_t>(data[0]) << 8 | static_cast<uint8_t>(data[1])));
             cue.text = plain_text(std::string(data + 2, size));
             break;
         case AV_CODEC_ID_ASS:
-        case AV_CODEC_ID_SSA: cue.text = ass_text(std::string(data, size)); break;
-        default: cue.text = size > 0 ? plain_text(std::string(data, size)) : ""; break;
+        case AV_CODEC_ID_SSA: read_ass(std::string(data, size), ass, cue); break;
+        case AV_CODEC_ID_HDMV_PGS_SUBTITLE:
+            // The parts of one picture may come in several packets; the first has its time.
+            if (size > 0 && data[0] == 0x16) pgs_start_us = cue.start_us;
+            if (!pgs.decode(reinterpret_cast<const uint8_t*>(data), size, cue.picture)) return false;
+            cue.start_us = pgs_start_us;
+            cue.end_us = pgs_start_us + kPictureUs;
+            cue.ends_pictures = true;
+            return true;
+        default: read_text(std::string(data, size), cue); break;
     }
+    return !cue.text.empty();
 }
 
 Demuxer::Read Demuxer::Impl::read(VideoPacket& out, AudioChunk& pcm, Cue& cue) {
@@ -495,9 +520,9 @@ Demuxer::Read Demuxer::Impl::read(VideoPacket& out, AudioChunk& pcm, Cue& cue) {
         return decode_audio(pcm) ? Read::Audio : Read::Nothing;
     }
     if (packet->stream_index == subtitle) {
-        read_subtitle(cue);
+        const bool changed = read_subtitle(cue);
         av_packet_unref(packet);
-        return cue.text.empty() ? Read::Nothing : Read::Subtitle;
+        return changed ? Read::Subtitle : Read::Nothing;
     }
     av_packet_unref(packet);
     return Read::Nothing;
@@ -528,6 +553,11 @@ bool Demuxer::select(int audio, int subtitles) {
     const int old = d.audio;
     d.audio = stream(d.info.audio, audio);
     d.subtitle = stream(d.info.subtitles, subtitles);
+    if (d.subtitle >= 0) {
+        const AVCodecParameters* p = d.format->streams[d.subtitle]->codecpar;
+        const bool styled = p->codec_id == AV_CODEC_ID_ASS || p->codec_id == AV_CODEC_ID_SSA;
+        d.ass = parse_ass_header(styled && p->extradata ? std::string(reinterpret_cast<const char*>(p->extradata), static_cast<size_t>(p->extradata_size)) : "");
+    }
     d.discard_others();
     if (d.audio == old || d.open_audio()) return true;
     d.audio = -1;
@@ -543,6 +573,7 @@ bool Demuxer::start_with(int audio) {
 
 bool Demuxer::seek(int64_t time_us) {
     Impl& d = *impl_;
+    d.pgs.reset();
     const AVStream* stream = d.format->streams[d.video];
     const int64_t target = av_rescale_q(time_us + d.start_us, kMicroseconds, stream->time_base);
     const int rc = av_seek_frame(d.format, d.video, target, AVSEEK_FLAG_BACKWARD);

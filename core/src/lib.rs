@@ -800,6 +800,8 @@ mod tests {
         /// `stored`, before there was an account.
         before: HashMap<String, Vec<u8>>,
         guest: Vec<u8>,
+        /// How far the sign-in is that finds no room for `guest`.
+        full_disk: u8,
         /// Address and body.
         requests: Vec<(String, String)>,
         step: usize,
@@ -878,6 +880,12 @@ mod tests {
             take(sink, data.as_ptr(), data.len());
         }
     }
+    /// Only the first time.
+    fn console_full(user: *mut c_void) -> bool {
+        let step = unsafe { &mut console(user).full_disk };
+        *step += u8::from(*step < 4);
+        *step == 1
+    }
     extern "C" fn store(user: *mut c_void, key: *const u8, n: usize, data: *const u8, size: usize) -> bool {
         let (stored, key) = unsafe { (&mut console(user).stored, text(key, n).to_owned()) };
         if data.is_null() {
@@ -885,6 +893,9 @@ mod tests {
         } else {
             let data = unsafe { std::slice::from_raw_parts(data, size) }.to_vec();
             if key == "guest" {
+                if console_full(user) {
+                    return false;
+                }
                 unsafe { console(user) }.guest = data.clone();
             }
             stored.insert(key, data);
@@ -937,6 +948,17 @@ mod tests {
             19 => part == "addons" && json["installed"].as_array().unwrap().iter().any(|a| a["name"] == "Open Films"),
             _ => false,
         };
+        if console.step == 14 && part == "account" {
+            // Nobody is signed in without their history put aside; then once more.
+            if console.full_disk == 1 && json["error"].as_str().is_some_and(|e| e.starts_with("Not signed in")) {
+                assert!(json["user"].is_null() && !console.requests.iter().any(|r| r.0.ends_with("/loginWithToken")));
+                console.full_disk = 2;
+                command(r#"{"command":"sign_in"}"#);
+            } else if console.full_disk == 2 && json["code"] == "ABCD" {
+                console.full_disk = 3;
+                command(r#"{"command":"check_sign_in"}"#);
+            }
+        }
         console.states.push((part.to_owned(), json));
         if done {
             match console.step {
@@ -1095,6 +1117,7 @@ mod tests {
         assert!(console.states.iter().all(|s| !s.1.to_string().contains("SECRET") && !s.1.to_string().contains("someone")));
         let stored: String = console.stored.values().map(|v| String::from_utf8_lossy(v)).collect();
         assert!(!stored.contains("SECRET") && !stored.contains("someone") && !stored.contains("tt1\""));
+        assert_eq!(console.full_disk, 4);
         // What the console had before is back.
         assert!(!console.stored.contains_key("guest") && logs.contains("before the account is back"));
         let json = |stored: &HashMap<String, Vec<u8>>, key: &str| serde_json::from_slice::<serde_json::Value>(&stored[key]).unwrap();

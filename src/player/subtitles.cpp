@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 
 #include "ui/utf8.h"
@@ -128,13 +129,87 @@ std::string plain_text(const std::string& s) {
     return out;
 }
 
-std::string ass_text(const std::string& event) {
+namespace {
+
+// "{\an8}" and "{\pos(960,80)}" in a text, as far as they are about up or down.
+bool at_top(const std::string& marked, bool usual, int height) {
+    const auto number = [&](size_t at) { return std::atoi(marked.c_str() + at); };
+    bool top = usual;
+    if (const size_t an = marked.find("\\an"); an != std::string::npos && marked.find('{') < an) top = number(an + 3) >= 7;
+    if (const size_t pos = marked.find("\\pos("); pos != std::string::npos) {
+        const size_t comma = marked.find(',', pos);
+        if (comma != std::string::npos) top = number(comma + 1) * 5.0 < height * 2.0;
+    }
+    return top;
+}
+
+// The setting "line:10%" or "line:0" of WebVTT.
+bool vtt_at_top(const std::string& times) {
+    const size_t at = times.find(" line:");
+    if (at == std::string::npos) return false;
+    char* end = nullptr;
+    const double line = std::strtod(times.c_str() + at + 6, &end);
+    return line >= 0 && end != times.c_str() + at + 6 && line < (*end == '%' ? 40 : 5);
+}
+
+std::vector<std::string> fields(const std::string& line, size_t from) {
+    std::vector<std::string> all;
+    while (from <= line.size()) {
+        const size_t end = std::min(line.find(',', from), line.size());
+        const size_t first = line.find_first_not_of(' ', from), last = line.find_last_not_of(' ', end ? end - 1 : 0);
+        all.push_back(first < end && last != std::string::npos ? line.substr(first, last + 1 - first) : "");
+        from = end + 1;
+    }
+    return all;
+}
+
+}  // namespace
+
+void read_text(const std::string& marked, Cue& cue) {
+    cue.top = at_top(marked, cue.top, AssStyles{}.height);
+    cue.text = plain_text(marked);
+}
+
+AssStyles parse_ass_header(const std::string& header) {
+    AssStyles styles;
+    size_t name = 0, alignment = 0;
+    bool old = false;  // SSA counts differently
+    for (size_t at = 0; at < header.size();) {
+        const size_t end = std::min(header.find_first_of("\r\n", at), header.size());
+        const std::string line = header.substr(at, end - at);
+        at = end + 1;
+        const auto is = [&](const char* start) { return line.compare(0, std::strlen(start), start) == 0; };
+        if (is("[")) old = line == "[V4 Styles]";
+        else if (is("PlayResY:")) styles.height = std::max(1, std::atoi(line.c_str() + 9));
+        else if (is("Format:") && styles.top.empty()) {
+            const auto names = fields(line, 7);
+            const auto place = [&](const char* what) {
+                return static_cast<size_t>(std::find(names.begin(), names.end(), what) - names.begin());
+            };
+            name = place("Name"), alignment = place("Alignment");
+        } else if (is("Style:")) {
+            const auto values = fields(line, 6);
+            if (name >= values.size() || alignment >= values.size()) continue;
+            const int n = std::atoi(values[alignment].c_str());
+            styles.top[values[name]] = old ? n >= 5 && n <= 7 : n >= 7;
+        }
+    }
+    return styles;
+}
+
+void read_ass(const std::string& event, const AssStyles& styles, Cue& cue) {
+    cue.text.clear();
     size_t at = 0;
+    std::string style;
     for (int field = 0; field < 8; ++field) {
+        const size_t from = at;
         at = event.find(',', at);
-        if (at == std::string::npos) return "";
+        if (at == std::string::npos) return;
+        if (field == 2) style = event.substr(from, at - from);
         ++at;
     }
+    const auto known = styles.top.find(style);
+    cue.top = at_top(event.substr(at), known != styles.top.end() && known->second, styles.height);
     std::string text;
     for (size_t i = at; i < event.size(); ++i) {
         if (event[i] == '\\' && i + 1 < event.size() && std::strchr("Nnh", event[i + 1])) {
@@ -148,8 +223,7 @@ std::string ass_text(const std::string& event) {
         text += event[i];
     }
     // Drawings are not text.
-    if (text.find("\\p1") != std::string::npos) return "";
-    return plain_text(text);
+    if (text.find("\\p1") == std::string::npos) cue.text = plain_text(text);
 }
 
 std::vector<Cue> parse_subtitles(const std::string& file, bool arabic) {
@@ -160,7 +234,7 @@ std::vector<Cue> parse_subtitles(const std::string& file, bool arabic) {
     bool inside = false;
     const auto add = [&] {
         if (inside) {
-            cue.text = plain_text(cue.text);
+            read_text(std::string(cue.text), cue);
             if (!cue.text.empty()) cues.push_back(cue);
         }
         inside = false;
@@ -176,6 +250,7 @@ std::vector<Cue> parse_subtitles(const std::string& file, bool arabic) {
             // Without a blank line before it, the number of this entry is in the last text.
             add();
             cue = next;
+            cue.top = vtt_at_top(line);
             inside = true;
         } else if (line.find_first_not_of(" \t") == std::string::npos) {
             add();
@@ -189,13 +264,42 @@ std::vector<Cue> parse_subtitles(const std::string& file, bool arabic) {
     return cues;
 }
 
-std::string text_at(const std::vector<Cue>& cues, int64_t time_us) {
+void add_cue(std::vector<Cue>& cues, Cue cue) {
+    constexpr size_t kMost = 200, kMostBytes = 32 << 20;
+    if (cue.ends_pictures) {
+        for (Cue& c : cues)
+            if (c.picture) c.end_us = std::min(c.end_us, cue.start_us);
+        if (!cue.picture) return;
+    }
+    cues.push_back(std::move(cue));
+    size_t bytes = 0, first = cues.size();
+    while (first > 0 && cues.size() - first < kMost) {
+        const auto& picture = cues[first - 1].picture;
+        bytes += picture ? picture->bytes() : 0;
+        if (bytes > kMostBytes && first < cues.size()) break;
+        --first;
+    }
+    cues.erase(cues.begin(), cues.begin() + static_cast<std::ptrdiff_t>(first));
+}
+
+std::string text_at(const std::vector<Cue>& cues, int64_t time_us, bool top) {
+    std::vector<const std::string*> shown;
     std::string text;
     for (const Cue& cue : cues) {
         if (cue.start_us > time_us) break;
-        if (cue.end_us > time_us) text += (text.empty() ? "" : "\n") + cue.text;
+        if (cue.end_us <= time_us || cue.top != top || cue.text.empty()) continue;
+        // ASS files write a text several times for its shadow and edges.
+        if (std::any_of(shown.begin(), shown.end(), [&](const std::string* s) { return *s == cue.text; })) continue;
+        shown.push_back(&cue.text);
+        text += (text.empty() ? "" : "\n") + cue.text;
     }
     return text;
+}
+
+std::shared_ptr<const SubtitlePicture> picture_at(const std::vector<Cue>& cues, int64_t time_us) {
+    for (size_t i = cues.size(); i-- > 0;)
+        if (cues[i].picture && cues[i].start_us <= time_us && cues[i].end_us > time_us) return cues[i].picture;
+    return nullptr;
 }
 
 }  // namespace player

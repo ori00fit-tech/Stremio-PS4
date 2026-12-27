@@ -135,6 +135,42 @@ void Canvas::shade(int x, int y, int w, int h, Color color, int alpha, int end, 
     }
 }
 
+void Canvas::indexed(int x, int y, int to_w, int to_h, const uint8_t* pixels, int w, int h, const uint32_t* colors) {
+    if (to_w <= 0 || to_h <= 0 || w <= 0 || h <= 0) return;
+    // Between four of the source, in 1/16; colours count as much as they cover.
+    const auto place = [](int at, int to, int from, int& first, int& part) {
+        const int64_t v = std::clamp<int64_t>(((2 * int64_t{at} + 1) * from * 8 / to) - 8, 0, int64_t{from - 1} * 16);
+        first = static_cast<int>(v / 16);
+        part = static_cast<int>(v % 16);
+    };
+    for (int dy = std::max(0, top_ - y); dy < to_h && y + dy < bottom_; ++dy) {
+        uint32_t* out = row(y + dy);
+        int sy, fy;
+        place(dy, to_h, h, sy, fy);
+        const uint8_t* line = pixels + static_cast<ptrdiff_t>(sy) * w;
+        const uint8_t* next = fy ? line + w : line;
+        for (int dx = std::max(0, left_ - x); dx < to_w && x + dx < right_; ++dx) {
+            int sx, fx;
+            place(dx, to_w, w, sx, fx);
+            const int right = fx ? sx + 1 : sx;
+            const uint32_t from[4] = {colors[line[sx]], colors[line[right]], colors[next[sx]], colors[next[right]]};
+            const uint32_t weight[4] = {static_cast<uint32_t>((16 - fx) * (16 - fy)), static_cast<uint32_t>(fx * (16 - fy)),
+                                        static_cast<uint32_t>((16 - fx) * fy), static_cast<uint32_t>(fx * fy)};
+            uint32_t alpha = 0, r = 0, g = 0, b = 0;
+            for (int i = 0; i < 4; ++i) {
+                const uint32_t a = (from[i] >> 24) * weight[i];
+                alpha += a;
+                r += (from[i] >> 16 & 0xFF) * a, g += (from[i] >> 8 & 0xFF) * a, b += (from[i] & 0xFF) * a;
+            }
+            if (alpha == 0) continue;
+            constexpr uint32_t kFull = 255 * 256;
+            const uint32_t old = out[x + dx], left = kFull - alpha;
+            const auto mix = [&](uint32_t sum, uint32_t was) { return (sum + was * left + kFull / 2) / kFull; };
+            out[x + dx] = 0xFF000000u | mix(r, old >> 16 & 0xFF) << 16 | mix(g, old >> 8 & 0xFF) << 8 | mix(b, old & 0xFF);
+        }
+    }
+}
+
 void Canvas::image(int x, int y, const Image& image) {
     const int x0 = std::max(x, left_), x1 = std::min(x + image.width, right_);
     const int y0 = std::max(y, top_), y1 = std::min(y + image.height, bottom_);
