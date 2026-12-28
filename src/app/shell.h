@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "app/browse.h"
 #include "app/button.h"
 #include "app/experience.h"
 #include "app/player_view.h"
@@ -78,7 +79,7 @@ public:
     void draw(ui::Canvas& canvas);
 
 private:
-    enum class Screen { Home, Search, History, Library, Title, Addons, Addon, Account, Settings, Films };
+    enum class Screen { Home, Discover, Search, History, Library, Title, Addons, Addon, Account, Settings, Films };
     // A list of rows with posters: where the focus is and what is in view.
     struct Rows {
         std::shared_ptr<const stremio::Catalogs> content;
@@ -94,6 +95,30 @@ private:
         int& focused_column() { return column[visible[static_cast<size_t>(row)]]; }
     };
 
+    // Many titles below each other, and what narrows them.
+    struct Grid {
+        Browse titles;
+        int at = 0;  // title
+        double scroll = 0;
+        bool on_filters = false, choosing = false;
+        int filter = 0, option = 0;
+        size_t asked = 0;  // titles there were when the next page was asked for
+        int by_itself = 0;  // pages nobody moved for
+    };
+    bool shows_grid() const { return screen_ == Screen::Discover || screen_ == Screen::Search; }
+    Grid& grid() { return screen_ == Screen::Search ? found_ : discover_; }
+    void open_discover();
+    void press_grid(Button button);
+    void narrow(int option);  // of the filter with the focus
+    void ask_for_page();
+    void new_titles(Grid& grid);  // the focus to the first
+    std::string filter_name(const Filter& filter) const;
+    std::string filter_value(const Filter& filter, int option) const;
+    void draw_grid(ui::Canvas& c);
+    void draw_filters(ui::Canvas& c);
+    void draw_choice(ui::Canvas& c);
+    void draw_poster(ui::Canvas& c, const stremio::Item& item, int x, int top, bool here);
+
     void take_content();
     static void take_rows(Rows& rows, std::shared_ptr<const stremio::Catalogs> content);
     void ask_for_rows();
@@ -103,7 +128,7 @@ private:
     int suggestion(const stremio::Details& of, const std::vector<std::string>& tried) const;  // stream, -1: none
     void name_episode();
     Rows& rows() {
-        return screen_ == Screen::Search ? search_ : screen_ == Screen::History ? history_ : screen_ == Screen::Library ? saved_ : home_;
+        return screen_ == Screen::History ? history_ : screen_ == Screen::Library ? saved_ : home_;
     }
     bool shows_rows() const;
     // For what cannot be undone: true when the last button asked the same. Else says so.
@@ -178,7 +203,9 @@ private:
     const std::string version_;
 
     Screen screen_ = Screen::Home, came_from_ = Screen::Home;
-    Rows home_, search_, history_, saved_;
+    Rows home_, history_, saved_;
+    Grid discover_, found_;  // `found_`: by a search
+    bool discover_wanted_ = false;  // it was opened once
     Stage stage_;
     std::string query_;
     bool searching_ = false;

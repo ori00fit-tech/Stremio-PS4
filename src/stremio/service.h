@@ -35,6 +35,8 @@ public:
     void load_board() override;
     void load_board_rows(int from, int to) override;
     void search(const std::string& query) override;
+    void discover(const Wish& wish) override;
+    void discover_more() override;
     void open_details(const std::string& type, const std::string& id, const std::string& video) override;
     void close_details() override;
     void retry(bool all) override;
@@ -60,6 +62,7 @@ public:
     void sync() override;
     std::shared_ptr<const Catalogs> board() const override;
     std::shared_ptr<const Catalogs> search_results() const override;
+    std::shared_ptr<const Discover> discovered() const override;
     std::shared_ptr<const Catalogs> history() const override;
     std::shared_ptr<const Details> details() const override;
     std::shared_ptr<const AddonSubtitles> subtitles() const override;
@@ -101,6 +104,7 @@ private:
     int64_t reload_at_ = 0;  // what was kept before is not good enough
     bool stop_ = false;
     std::shared_ptr<const Catalogs> board_, search_, history_, library_;
+    std::shared_ptr<const Discover> discover_;
     std::shared_ptr<const Details> details_;
     std::shared_ptr<const AddonSubtitles> subtitles_;
     std::shared_ptr<const Addons> addons_;

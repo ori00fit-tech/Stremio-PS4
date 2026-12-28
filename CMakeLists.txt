@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stremio-ps4 VERSION 1.11.0 LANGUAGES C CXX)
+project(stremio-ps4 VERSION 1.12.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,7 +19,7 @@ endif()
 # Everything that does not touch the console; also built and tested on the host.
 set(CORE_SOURCES
   src/app/m0_screen.cpp
-  src/app/player_view.cpp src/app/stage.cpp
+  src/app/player_view.cpp src/app/stage.cpp src/app/browse.cpp
   src/app/settings.cpp
   src/app/films.cpp
   src/app/experience.cpp

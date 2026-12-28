@@ -90,6 +90,7 @@ struct Service::Callbacks {
         const std::string name(part, part_size), text(json, json_size);
         if (name == "board") replace(s, s.board_, text);
         if (name == "search") replace(s, s.search_, text);
+        if (name == "discover") replace(s, s.discover_, text);
         if (name == "history") replace(s, s.history_, text);
         if (name == "subtitles") replace(s, s.subtitles_, text);
         if (name == "addons") replace(s, s.addons_, text);
@@ -110,6 +111,7 @@ Service::Service(Options options)
       search_(std::make_shared<Catalogs>()),
       history_(std::make_shared<Catalogs>()),
       library_(std::make_shared<Catalogs>()),
+      discover_(std::make_shared<Discover>()),
       details_(std::make_shared<Details>()),
       subtitles_(std::make_shared<AddonSubtitles>()),
       addons_(std::make_shared<Addons>()),
@@ -257,6 +259,10 @@ void Service::answer(network::Web& web, const Request& request) {
 void Service::load_board() { send({{"command", "board"}}); }
 void Service::load_board_rows(int from, int to) { send({{"command", "board_rows"}, {"from", from}, {"to", to}}); }
 void Service::search(const std::string& query) { send({{"command", "search"}, {"query", query}}); }
+void Service::discover(const Wish& w) {
+    send({{"command", "discover"}, {"wish", {{"type", w.type}, {"list", w.list}, {"genre", w.genre}, {"year", w.year}, {"others", w.others}}}});
+}
+void Service::discover_more() { send({{"command", "discover_more"}}); }
 void Service::open_details(const std::string& type, const std::string& id, const std::string& video) {
     Json command = {{"command", "details"}, {"type", type}, {"id", id}};
     if (!video.empty()) command["video"] = video;
@@ -305,6 +311,10 @@ std::shared_ptr<const Catalogs> Service::board() const {
 std::shared_ptr<const Catalogs> Service::search_results() const {
     const platform::Lock lock(mutex_);
     return search_;
+}
+std::shared_ptr<const Discover> Service::discovered() const {
+    const platform::Lock lock(mutex_);
+    return discover_;
 }
 std::shared_ptr<const Catalogs> Service::history() const {
     const platform::Lock lock(mutex_);

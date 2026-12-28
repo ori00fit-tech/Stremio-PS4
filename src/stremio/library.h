@@ -17,6 +17,9 @@ public:
     // Rows of the board only get content when they are asked for, by Row::index.
     virtual void load_board_rows(int from, int to) = 0;
     virtual void search(const std::string& query) = 0;
+    // Looks through the lists of the add-ons, from the beginning; then page by page.
+    virtual void discover(const Wish& wish) = 0;
+    virtual void discover_more() = 0;
     // `video` for an episode; a film needs none.
     virtual void open_details(const std::string& type, const std::string& id, const std::string& video) = 0;
     virtual void close_details() = 0;
@@ -61,6 +64,7 @@ public:
     // The newest content, never null. `version` grows with every change.
     virtual std::shared_ptr<const Catalogs> board() const = 0;
     virtual std::shared_ptr<const Catalogs> search_results() const = 0;
+    virtual std::shared_ptr<const Discover> discovered() const = 0;
     virtual std::shared_ptr<const Catalogs> history() const = 0;  // the last played first
     virtual std::shared_ptr<const Details> details() const = 0;
     virtual std::shared_ptr<const AddonSubtitles> subtitles() const = 0;

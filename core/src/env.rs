@@ -86,6 +86,49 @@ extern "C" fn take(sink: *mut c_void, data: *const u8, size: usize) {
     *out = Some(bytes.to_vec());
 }
 
+/// Where titles were made, by id: add-ons say it in their lists, stremio-core leaves it out.
+static COUNTRIES: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+const MOST_COUNTRIES: usize = 5000;
+
+fn note_countries(body: &[u8]) {
+    #[derive(Deserialize)]
+    struct Title {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        country: serde_json::Value,
+    }
+    #[derive(Deserialize)]
+    struct Titles {
+        metas: Vec<Title>,
+    }
+    let Ok(Titles { metas }) = serde_json::from_slice(body) else {
+        return;
+    };
+    let mut known = COUNTRIES.lock().unwrap();
+    let known = known.get_or_insert_with(Default::default);
+    if known.len() > MOST_COUNTRIES {
+        known.clear();
+    }
+    for title in metas {
+        let names: Vec<&str> = match &title.country {
+            serde_json::Value::String(text) => text.split(',').collect(),
+            serde_json::Value::Array(all) => all.iter().filter_map(|c| c.as_str()).collect(),
+            _ => continue,
+        };
+        let names = names.into_iter().map(|name| match name.trim() {
+            "USA" | "US" => "United States",
+            "UK" => "United Kingdom",
+            other => other,
+        });
+        known.insert(title.id, names.filter(|n| !n.is_empty()).take(4).map(str::to_owned).collect());
+    }
+}
+
+pub fn countries(id: &str) -> Vec<String> {
+    COUNTRIES.lock().unwrap().as_ref().and_then(|known| known.get(id)).cloned().unwrap_or_default()
+}
+
 pub enum Console {}
 
 impl Env for Console {
@@ -123,6 +166,9 @@ impl Env for Console {
             let (status, body) = receiver.await.map_err(|_| EnvError::Fetch("dropped".to_owned()))?;
             match status {
                 200 => {
+                    if url.contains("/catalog/") {
+                        note_countries(&body);
+                    }
                     let mut json = serde_json::Deserializer::from_slice(&body);
                     serde_path_to_error::deserialize(&mut json).map_err(|e| {
                         EnvError::Serde(if private { format!("unexpected answer at {}", e.path()) } else { e.to_string() })

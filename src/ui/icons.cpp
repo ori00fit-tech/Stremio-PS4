@@ -28,6 +28,7 @@ Line circle(float x, float y, float r) { return arc(x, y, r, 0, 360); }
 std::vector<Line> lines(Icon icon) {
     switch (icon) {
         case Icon::Home: return {{{3, 11}, {12, 3.5f}, {21, 11}}, {{5.5f, 9.5f}, {5.5f, 20}, {18.5f, 20}, {18.5f, 9.5f}}, {{10, 20}, {10, 14}, {14, 14}, {14, 20}}};
+        case Icon::Discover: return {circle(12, 12, 9), {{15.8f, 8.2f}, {13.4f, 13.4f}, {8.2f, 15.8f}, {10.6f, 10.6f}, {15.8f, 8.2f}}};
         case Icon::Search: return {circle(10.5f, 10.5f, 6.5f), {{15.5f, 15.5f}, {21, 21}}};
         case Icon::Library: return {{{6, 3}, {18, 3}, {18, 21}, {12, 16}, {6, 21}, {6, 3}}};
         case Icon::History: return {circle(12, 12, 9), {{12, 7}, {12, 12}, {16, 14}}};

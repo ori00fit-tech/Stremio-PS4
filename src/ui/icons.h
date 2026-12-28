@@ -5,7 +5,7 @@
 
 namespace ui {
 
-enum class Icon { Home, Search, Library, History, Addons, Account, Settings, Films, Reload, Test, Close, kCount };
+enum class Icon { Home, Discover, Search, Library, History, Addons, Account, Settings, Films, Reload, Test, Close, kCount };
 
 constexpr int kIconSize = 40;
 void draw_icon(Canvas& canvas, Icon icon, int x, int y, Color color);

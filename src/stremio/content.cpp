@@ -275,6 +275,34 @@ std::vector<Item> similar_titles(const Details& to, const Catalogs& lists, size_
     return out;
 }
 
+static Item item_of(const Json& i) {
+    return {text(i, "id"), text(i, "type"), text(i, "name"), text(i, "year"), text(i, "poster"),
+            text(i, "note"), text(i, "video"), number(i, "progress"), flag(i, "saved"),
+            text(i, "background"), text(i, "runtime"), text(i, "rating"), text(i, "description"), texts(i, "genres"), texts(i, "countries")};
+}
+
+bool parse(const std::string& source, Discover& out) {
+    const Json json = Json::parse(source, nullptr, false);
+    if (!json.is_object()) return false;
+    out = {};
+    out.types = texts(json, "types");
+    out.genres = texts(json, "genres");
+    out.years = texts(json, "years");
+    for (const Json& l : list(json, "lists")) out.lists.push_back({text(l, "key"), text(l, "title"), text(l, "addon")});
+    for (const Json& o : list(json, "others")) out.others.push_back({text(o, "name"), text(o, "value"), texts(o, "options"), flag(o, "required")});
+    out.type = text(json, "type");
+    out.list = text(json, "list");
+    out.genre = text(json, "genre");
+    out.year = text(json, "year");
+    out.genre_asked = flag(json, "genre_asked");
+    out.year_asked = flag(json, "year_asked");
+    out.progress = progress(text(json, "progress"));
+    out.error = text(json, "error");
+    out.more = flag(json, "more");
+    for (const Json& i : list(json, "items")) out.items.push_back(item_of(i));
+    return true;
+}
+
 bool parse(const std::string& source, Catalogs& out) {
     const Json json = Json::parse(source, nullptr, false);
     if (!json.is_object()) return false;
@@ -288,10 +316,7 @@ bool parse(const std::string& source, Catalogs& out) {
         row.addon = text(r, "addon");
         row.error = text(r, "error");
         row.progress = progress(text(r, "progress"));
-        for (const Json& i : list(r, "items"))
-            row.items.push_back({text(i, "id"), text(i, "type"), text(i, "name"), text(i, "year"), text(i, "poster"),
-                                 text(i, "note"), text(i, "video"), number(i, "progress"), flag(i, "saved"),
-                                 text(i, "background"), text(i, "runtime"), text(i, "rating"), text(i, "description"), texts(i, "genres")});
+        for (const Json& i : list(r, "items")) row.items.push_back(item_of(i));
         out.rows.push_back(std::move(row));
     }
     return true;

@@ -2,6 +2,7 @@
 //!
 //! Everything of stremio-core lives on the thread that calls `core_run`. Commands and
 //! answers to requests come in from other threads; the screens go out as JSON.
+mod discover;
 mod env;
 mod server;
 mod view;
@@ -15,6 +16,7 @@ use futures::{select, StreamExt};
 use serde::{Deserialize, Serialize};
 use stremio_core::constants::*;
 use stremio_core::models::addon_details::{AddonDetails, Selected as AddonSelected};
+use stremio_core::models::catalog_with_filters::{CatalogWithFilters, Selected as FiltersSelected};
 use stremio_core::models::catalogs_with_extra::{CatalogsWithExtra, Selected as CatalogsSelected};
 use stremio_core::models::continue_watching_preview::ContinueWatchingPreview;
 use stremio_core::models::common::Loadable;
@@ -22,7 +24,7 @@ use stremio_core::models::ctx::{Ctx, CtxError};
 use stremio_core::models::link::Link;
 use stremio_core::models::meta_details::{MetaDetails, Selected as MetaSelected};
 use stremio_core::models::player::{Player, Selected as PlayerSelected};
-use stremio_core::runtime::msg::{Action, ActionCatalogsWithExtra, ActionCtx, ActionLink, ActionLoad, ActionMetaDetails, ActionPlayer, Event};
+use stremio_core::runtime::msg::{Action, ActionCatalogWithFilters, ActionCatalogsWithExtra, ActionCtx, ActionLink, ActionLoad, ActionMetaDetails, ActionPlayer, Event};
 use stremio_core::runtime::{Env, Runtime, RuntimeAction, RuntimeEvent};
 use stremio_core::types::addon::{Descriptor, ExtraValue, ResourcePath};
 use stremio_core::types::api::{AuthRequest, LinkAuthKey};
@@ -32,6 +34,7 @@ use stremio_core::types::library::{LibraryBucket, LibraryBucketRef, LibraryItem}
 use stremio_core::types::notifications::NotificationsBucket;
 use stremio_core::types::player::VideoParams;
 use stremio_core::types::profile::{Profile, UID};
+use stremio_core::types::resource::MetaItemPreview;
 use stremio_core::types::search_history::SearchHistoryBucket;
 use stremio_core::types::server_urls::ServerUrlsBucket;
 use stremio_core::types::stream_presets::StreamPresetsBucket;
@@ -48,6 +51,7 @@ struct App {
     ctx: Ctx,
     board: CatalogsWithExtra,
     search: CatalogsWithExtra,
+    discover: CatalogWithFilters<MetaItemPreview>,
     meta_details: MetaDetails,
     /// An add-on that is looked at before it is installed.
     addon_details: AddonDetails,
@@ -66,6 +70,10 @@ enum Command {
     /// Loads rows `from..=to`.
     BoardRows { from: usize, to: usize },
     Search { query: String },
+    /// One list of an add-on, from its beginning.
+    Discover { wish: discover::Wish },
+    /// Its next page.
+    DiscoverMore,
     /// Without `video`, a film's own streams are asked for.
     Details { r#type: String, id: String, video: Option<String> },
     CloseDetails,
@@ -390,6 +398,8 @@ struct Session {
     /// Why the address of an add-on was not even asked.
     refused: Option<&'static str>,
     account: AccountState,
+    /// None: that page was never opened.
+    wish: Option<discover::Wish>,
 }
 
 #[derive(Default)]
@@ -529,6 +539,21 @@ fn execute(core: &Core, command: Command, session: &mut Session, server: &mut Se
                 vec![ExtraValue { name: SEARCH_EXTRA_NAME.to_owned(), value: query }],
             );
             load_rows(core, AppField::Search, 0, SEARCH_ROWS);
+        }
+        Command::Discover { wish } => {
+            let selected = discover::request(&core.model().expect("model").ctx, &wish).map(|request| FiltersSelected { request });
+            session.wish = Some(wish);
+            match selected {
+                Some(_) => dispatch(core, AppField::Discover, Action::Load(ActionLoad::CatalogWithFilters(selected))),
+                None => dispatch(core, AppField::Discover, Action::Unload),
+            }
+            publish(core, &AppField::Discover, session, server);
+        }
+        Command::DiscoverMore => {
+            let loading = core.model().expect("model").discover.catalog.iter().any(|p| matches!(p.content, None | Some(Loadable::Loading)));
+            if !loading {
+                dispatch(core, AppField::Discover, Action::CatalogWithFilters(ActionCatalogWithFilters::LoadNextPage));
+            }
         }
         Command::Details { r#type, id, video } => {
             // The computer may have been switched on meanwhile.
@@ -713,6 +738,9 @@ fn publish(core: &Core, field: &AppField, session: &mut Session, server: &Server
             }
         }
     }
+    if *field == AppField::Discover && session.wish.is_none() {
+        return;
+    }
     let (part, json) = match field {
         AppField::Board | AppField::ContinueWatching => {
             let mut board = view::catalogs(&model.board, &model.ctx);
@@ -721,6 +749,10 @@ fn publish(core: &Core, field: &AppField, session: &mut Session, server: &Server
             ("board", serde_json::to_string(&board))
         }
         AppField::Search => ("search", serde_json::to_string(&view::catalogs(&model.search, &model.ctx))),
+        AppField::Discover => {
+            let wish = session.wish.as_ref().expect("a wish");
+            ("discover", serde_json::to_string(&discover::page(&model.discover, &model.ctx, wish)))
+        }
         AppField::MetaDetails => ("details", serde_json::to_string(&view::details(&model.meta_details, &model.ctx, server))),
         AppField::AddonDetails => ("addon", serde_json::to_string(&view::addon_page(&model.addon_details, session.refused))),
         AppField::Link => ("account", serde_json::to_string(&view::account(&model.ctx, &model.link, &session.account))),
@@ -768,6 +800,7 @@ async fn run_until_signed_out(commands: &mut UnboundedReceiver<Command>, signed_
         player: Default::default(),
         board: Default::default(),
         search: Default::default(),
+        discover: Default::default(),
         meta_details: Default::default(),
         addon_details: Default::default(),
         link: Default::default(),
@@ -925,6 +958,15 @@ mod tests {
         if url.ends_with("/catalog/movie/top.json") {
             return (200, r#"{"metas":[{"id":"tt2285752","type":"movie","name":"A film","poster":"https://pictures/1","releaseInfo":"1999","background":"https://pictures/2","description":"Text","imdbRating":"8"}]}"#);
         }
+        if url.ends_with("/catalog/movie/year/genre=1999.json") {
+            return (200, r#"{"metas":[{"id":"tt1","type":"movie","name":"One","country":"USA, France"},{"id":"tt2","type":"movie","name":"Two","country":null}]}"#);
+        }
+        if url.ends_with("/catalog/movie/year/skip=2&genre=1999.json") {
+            return (200, r#"{"metas":[{"id":"tt2","type":"movie","name":"Two"},{"id":"tt3","type":"movie","name":"Three","country":["Egypt"]}]}"#);
+        }
+        if url.ends_with("/catalog/movie/year/skip=4&genre=1999.json") {
+            return (200, r#"{"metas":[{"id":"tt3","type":"movie","name":"Three"}]}"#);
+        }
         if url.ends_with("/meta/movie/tt2285752.json") {
             return (200, r#"{"meta":{"id":"tt2285752","type":"movie","name":"A film","description":"Text","runtime":"90 min",
                 "links":[{"name":"7.5","category":"imdb","url":"https://imdb.com/"},{"name":"Drama","category":"Genres","url":"stremio:///x"},{"name":"An actor","category":"Cast","url":"stremio:///y"}]}}"#);
@@ -1040,6 +1082,9 @@ mod tests {
     extern "C" fn state(user: *mut c_void, part: *const u8, n: usize, json: *const u8, size: usize) {
         let (console, part) = unsafe { (console(user), text(part, n)) };
         let json: serde_json::Value = serde_json::from_str(unsafe { text(json, size) }).unwrap();
+        if part == "discover" && json["more"] == true {
+            command(r#"{"command":"discover_more"}"#);
+        }
         let done = match console.step {
             0 => part == "board" && json["rows"].as_array().is_some_and(|r| r.len() > 4),
             1 => part == "board" && json["rows"][2]["progress"] == "ready",
@@ -1096,7 +1141,10 @@ mod tests {
                     command(r#"{"command":"torrents","on":true}"#);
                     command(r#"{"command":"server","address":"192.168.1.5"}"#);
                 }
-                5 => command(r#"{"command":"forget","id":"tt2285752"}"#),
+                5 => {
+                    command(r#"{"command":"discover","wish":{"type":"movie","genre":"Crime","year":"1999"}}"#);
+                    command(r#"{"command":"forget","id":"tt2285752"}"#)
+                }
                 6 => {
                     command(r#"{"command":"close_addon"}"#);
                     command(r#"{"command":"check_addon","address":"http://mine.example"}"#);
@@ -1215,6 +1263,14 @@ mod tests {
         assert_eq!(library["items"]["tt2285752"]["removed"], true);
         assert!(console.before["streams"].len() > 100);
 
+        // A year leads to the list that knows it; every page until one brings nothing new.
+        let discover = &console.states.iter().filter(|s| s.0 == "discover").last().unwrap().1;
+        assert_eq!((&discover["list"], &discover["year_asked"], &discover["genre_asked"]), (&"com.linvo.cinemeta/year".into(), &true.into(), &false.into()));
+        assert_eq!((&discover["genre"], &discover["types"][1], &discover["more"]), (&"Crime".into(), &"series".into(), &false.into()));
+        assert!(discover["genres"].as_array().unwrap().iter().any(|g| g == "Drama"));
+        let found: Vec<_> = discover["items"].as_array().unwrap().iter().map(|i| (&i["id"], &i["countries"])).collect();
+        let made = serde_json::json!([["United States", "France"], [], ["Egypt"]]);
+        assert_eq!(found, [(&"tt1".into(), &made[0]), (&"tt2".into(), &made[1]), (&"tt3".into(), &made[2])]);
         let details = earlier("details");
         assert_eq!(details["resume_ms"], 0);
         assert_eq!((&details["rating"], &details["genres"][0]), (&"7.5".into(), &"Drama".into()));

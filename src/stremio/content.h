@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,7 @@ struct Item {
     // Only of titles that an add-on lists:
     std::string background = {}, runtime = {}, rating = {}, description = {};
     std::vector<std::string> genres = {};
+    std::vector<std::string> countries = {};  // only in Discover
 };
 
 // The wide picture of a title, "" when it has none.
@@ -41,6 +43,31 @@ struct Row {
 struct Catalogs {
     std::string query;  // of a search
     std::vector<Row> rows;
+};
+
+// A look through the lists of the add-ons, see core/src/discover.rs. "" is no wish.
+struct Wish {
+    std::string type, list, genre, year;
+    std::map<std::string, std::string> others;  // what else the add-on lets one choose
+};
+struct Discover {
+    struct List {
+        std::string key, title, addon;
+    };
+    struct Other {
+        std::string name, value;
+        std::vector<std::string> options;
+        bool required = false;
+    };
+    std::vector<std::string> types, genres, years;  // to choose from
+    std::vector<List> lists;
+    std::vector<Other> others;
+    std::string type, list, genre, year;  // chosen
+    bool genre_asked = false, year_asked = false;  // the add-on has done it, not only heard of it
+    Progress progress = Progress::Loading;
+    std::string error;
+    bool more = false;  // pages
+    std::vector<Item> items;
 };
 
 struct Video {
@@ -179,6 +206,7 @@ std::string stats_text(const ServerStats& stats);
 
 // False when `json` is not what core/src/view.rs writes.
 bool parse(const std::string& json, Catalogs& out);
+bool parse(const std::string& json, Discover& out);
 bool parse(const std::string& json, Details& out);
 bool parse(const std::string& json, AddonSubtitles& out);
 bool parse(const std::string& json, Addons& out);

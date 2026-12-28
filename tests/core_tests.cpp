@@ -2233,6 +2233,38 @@ public:
         details_ = d;
         ++version_;
     }
+    // Three pages of forty.
+    void discover(const stremio::Wish& wish) override {
+        wishes.push_back(wish);
+        auto d = std::make_shared<stremio::Discover>();
+        d->types = {"movie", "series"}, d->type = wish.type.empty() ? "movie" : wish.type;
+        d->genres = {"Crime", "Drama"}, d->genre = wish.genre, d->genre_asked = !wish.genre.empty() && wish.year.empty();
+        d->years = {"2026", "1999"}, d->year = wish.year, d->year_asked = !wish.year.empty();
+        d->lists = {{"a/top", "Popular", "Cinemeta"}, {"a/year", "New", "Cinemeta"}}, d->list = d->year_asked ? "a/year" : "a/top";
+        d->others = {{"language", wish.others.count("language") ? wish.others.at("language") : "", {"Arabic", "French"}, false}};
+        discover_ = d;
+        discover_more();
+    }
+    void discover_more() override {
+        auto d = std::make_shared<stremio::Discover>(*discover_);
+        for (int n = 0; n < 40; ++n) {
+            stremio::Item item;
+            const int at = static_cast<int>(d->items.size());
+            item.id = "d" + std::to_string(at), item.type = d->type, item.name = "Title " + std::to_string(at), item.year = at % 2 ? "2020-2024" : "1999", item.poster = "https://i/" + item.id;
+            item.rating = at % 10 == 0 ? "" : std::to_string(at % 10) + ".4";
+            item.genres = {at % 3 ? "Drama" : "Crime"};
+            item.countries = {at % 4 ? "France" : "Egypt"};
+            d->items.push_back(item);
+        }
+        d->progress = stremio::Progress::Ready;
+        d->more = d->items.size() < 120;
+        discover_ = d;
+        ++version_, ++pages;
+    }
+    std::shared_ptr<const stremio::Discover> discovered() const override { return discover_; }
+    std::vector<stremio::Wish> wishes;
+    int pages = 0;
+    std::shared_ptr<const stremio::Discover> discover_ = std::make_shared<stremio::Discover>();
     std::vector<std::string> genres_;
     std::string poster_, background_;
     uint64_t resume = 0;
@@ -2582,8 +2614,8 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.press(Button::Triangle);
         CHECK(shell.take_action().kind == Kind::AskSearch);  // no menu
         wait_a_second();
-        for (const Button b : {Button::Left, Button::Down, Button::Cross}) shell.press(b);
-        CHECK(shell.take_action().kind == Kind::AskSearch);  // its second line
+        for (const Button b : {Button::Left, Button::Down, Button::Down, Button::Cross}) shell.press(b);
+        CHECK(shell.take_action().kind == Kind::AskSearch);  // its third line
         shell.draw(c);
         wait_a_second();
         for (const Button b : {Button::Left, Button::Right, Button::Triangle}) shell.press(b);
@@ -2655,7 +2687,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         library.lose("no answer");
         wait(30);
         CHECK(library.retried == 2);
-        for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
+        for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
         wait(600);
         CHECK(library.retried == 2);  // another screen
         shell.press(Button::Circle);
@@ -2754,7 +2786,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.press(Button::Square);  // an ordinary row
         CHECK(shell.take_action().kind == Kind::None);
         // The history, from the menu.
-        for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
+        for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
         settle(shell);
         shell.draw(c);
         for (const Button b : {Button::Square, Button::Square, Button::Square}) {
@@ -2779,7 +2811,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
             settle(shell);
             shell.draw(c);
         };
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Cross});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Cross});
         CHECK(shell.take_action().kind == Kind::AskAddress);
         press({Button::Down, Button::Cross});
         CHECK(shell.take_action().kind == Kind::ReadAddress);
@@ -2810,7 +2842,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(!library.asked.empty());
         CHECK(library.board()->rows[0].progress != stremio::Progress::Waiting);
 
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Right});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Right});
         CHECK(settings.now.language == "ar" && ui::arabic());
         press({Button::Left});  // the next one is on the left now
         CHECK(settings.now.language == "en" && !ui::arabic());
@@ -2982,6 +3014,93 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(library.closed == closed);
     }
     {
+        // Looking through the lists.
+        FakeLibrary library;
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        const auto press = [&](std::initializer_list<Button> buttons) {
+            for (const Button b : buttons) {
+                for (int i = 0; i < 40; ++i) shell.update(now += 16000);  // nobody holds it
+                shell.press(b);
+                settle(shell);
+                shell.draw(c);
+            }
+        };
+        press({Button::Options, Button::Down, Button::Cross});
+        CHECK(library.wishes.size() == 1 && library.pages == 1);
+        // More when the end comes near, up to the last page.
+        press({Button::Down, Button::Down, Button::Down, Button::Down});
+        CHECK(library.pages == 2);
+        for (int i = 0; i < 20; ++i) press({Button::Down});
+        CHECK(library.pages == 3);
+        press({Button::Cross});
+        CHECK(library.details()->id == "d119");
+        press({Button::Circle, Button::Circle});  // back to the same place, then to the filters
+        CHECK(library.wishes.size() == 1);
+        // The add-on knows genres and years, but not both at once: Crime is sorted out here.
+        press({Button::Right, Button::Right, Button::Cross, Button::Down, Button::Cross});
+        CHECK(library.wishes.size() == 2 && library.wishes.back().genre == "Crime" && library.wishes.back().year.empty());
+        press({Button::Up, Button::Right, Button::Cross, Button::Down, Button::Down, Button::Cross});
+        CHECK(library.wishes.size() == 3 && library.wishes.back().genre == "Crime" && library.wishes.back().year == "1999");
+        // Without the year it is not the list of years any more; and all of it at once.
+        press({Button::Cross, Button::L1, Button::Cross});
+        CHECK(library.wishes.size() == 4 && library.wishes.back().list.empty() && library.wishes.back().year.empty());
+        press({Button::Square});
+        CHECK(library.wishes.size() == 5 && library.wishes.back().genre.empty());
+        press({Button::Triangle});
+        CHECK(shell.take_action().kind == Kind::AskSearch);
+        press({Button::Circle, Button::Circle});
+
+        // The same without a screen: what the titles say, and what the add-on has done.
+        app::Browse browse;
+        browse.take(library.discovered());
+        const auto filter = [&](app::By by) {
+            for (const auto& f : browse.filters())
+                if (f.by == by) return f;
+            return app::Filter{};
+        };
+        CHECK(filter(app::By::List).shown[1] == "New\nCinemeta" && filter(app::By::Other).name == "language");
+        const auto pick = [&](app::By by, const std::string& value) {
+            const auto f = filter(by);
+            const auto at = std::find(f.values.begin(), f.values.end(), value);
+            CHECK(at != f.values.end());
+            return browse.choose(f, static_cast<int>(at - f.values.begin()));
+        };
+        const size_t all = browse.items().size();
+        CHECK(all == 40 && !browse.narrowed());
+        CHECK(!pick(app::By::Rating, "7") && browse.items().size() == 12);  // .7, .8 and .9 of ten
+        CHECK(!pick(app::By::Country, "Egypt") && browse.items().size() < 12 && browse.looked() == 40 && browse.narrowed());
+        for (const auto* item : browse.items()) CHECK(item->countries[0] == "Egypt" && item->rating[0] >= '7');
+        CHECK(!browse.clear() && browse.items().size() == all && !browse.narrowed());
+        CHECK(pick(app::By::Other, "Arabic") && browse.wish().others.at("language") == "Arabic" && browse.items().empty());
+        CHECK(browse.progress() == stremio::Progress::Loading);
+
+        // What was found: every title once, filters only for what the titles say.
+        auto found = std::make_shared<stremio::Catalogs>();
+        found->rows.resize(3);
+        const auto add = [&](size_t row, const char* id, const char* type, const char* year) {
+            stremio::Item item;
+            item.id = id, item.type = type, item.year = year;
+            found->rows[row].progress = stremio::Progress::Ready;
+            found->rows[row].items.push_back(item);
+        };
+        add(0, "a", "movie", "1999"), add(0, "b", "movie", "2020"), add(1, "a", "movie", "1999"), add(1, "s", "series", "2020\u20132027");
+        found->rows[2].progress = stremio::Progress::Failed;
+        app::Browse search;
+        search.take(found);
+        CHECK(search.items().size() == 3 && search.filters().size() == 2 && search.progress() == stremio::Progress::Ready);
+        CHECK(search.filters()[1].by == app::By::Year && search.filters()[1].values == std::vector<std::string>({"", "2020", "1999"}));
+        CHECK(!search.choose(search.filters()[1], 1) && search.items().size() == 2);
+        CHECK(!search.choose(search.filters()[0], 2) && search.items().size() == 1 && search.items()[0]->id == "s");
+        search.take(found);  // more has come: the choice stays
+        CHECK(search.items().size() == 1);
+        stremio::Discover read;
+        CHECK(stremio::parse(R"({"types":["movie"],"type":"movie","lists":[{"key":"a/b","title":"T","addon":"A"}],"genre_asked":true,"progress":"failed","error":"X","more":true,"others":[{"name":"n","options":["1"],"value":"1","required":true}],"items":[{"id":"i","countries":["Egypt"]}]})", read));
+        CHECK(read.genre_asked && !read.year_asked && read.more && read.progress == stremio::Progress::Failed && read.others[0].required && read.items[0].countries[0] == "Egypt");
+    }
+    {
         // Films from USB.
         FakeLibrary library;
         app::KeptSettings settings("");
@@ -2992,7 +3111,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         platform::make_folder(root);
         platform::make_folder(root + "/Series");
         for (const char* name : {"/Film 1.mkv", "/Film 2.mkv", "/\u0641\u064A\u0644\u0645 3.mp4"}) platform::write_file(root + name, std::string(3000000, 'x'));
-        const auto open = [&] { for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b); };
+        const auto open = [&] { for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b); };
         open();
         shell.draw(c);
         shell.press(Button::Cross);
@@ -3027,7 +3146,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         app::Shell shell(library, images, font, settings, "test");
         shell.start();
         settle(shell);
-        for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
+        for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
         for (int i = 0; i < 8; ++i) shell.press(Button::Down);
         CHECK(!settings.now.torrents);
         shell.press(Button::Cross);
@@ -3135,14 +3254,14 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         seen.id = "k2";
         seen.saved = false;
         library.watch({kept, seen});
-        press({Button::Options, Button::Down, Button::Down, Button::Cross, Button::Square});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Square});
         CHECK(library.library()->rows[0].items.size() == 2);
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Square, Button::Right, Button::Square});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Square, Button::Right, Button::Square});
         CHECK(library.library()->rows[0].items.size() == 1 && library.library()->rows[0].items[0].id == "k1");
         press({Button::Square, Button::Square});
         CHECK(library.library()->rows[0].items.empty());
 
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross});
         CHECK(library.codes == 0);
         press({Button::Cross});
         CHECK(library.codes == 1);
@@ -3156,7 +3275,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(library.checks == checks);
         press({Button::Cross, Button::Circle});
         CHECK(library.account()->code.empty() && library.cancelled == 2);  // left before it was confirmed
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Cross});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Cross});
         library.confirmed_after = library.checks + 2;
         pass(12);
         CHECK(!library.account()->user.empty());
@@ -3168,13 +3287,13 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         // Without the list of the account nothing may be changed.
         library.lock_addons();
         settle(shell);
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Down, Button::Down, Button::Down, Button::Square, Button::Square});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Down, Button::Down, Button::Down, Button::Square, Button::Square});
         CHECK(library.addons()->installed.size() == 2);
         shell.check_addon("good");
         settle(shell);
         press({Button::Cross});
         CHECK(library.addons()->installed.size() == 2);
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Square, Button::Square});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Square, Button::Square});
         CHECK(library.account()->user.empty());
     }
     // Any buttons in any order, with content changing in between.

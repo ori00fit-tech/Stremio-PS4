@@ -255,6 +255,20 @@ constexpr Entry kWords[] = {
     {"Documentary", "وثائقي"}, {"Drama", "دراما"}, {"Family", "عائلي"}, {"Fantasy", "خيال"}, {"History", "تاريخي"}, {"Horror", "رعب"},
     {"Music", "موسيقى"}, {"Musical", "موسيقي"}, {"Mystery", "غموض"}, {"Romance", "رومانسي"}, {"Sci-Fi", "خيال علمي"}, {"Short", "قصير"},
     {"Sport", "رياضة"}, {"Thriller", "إثارة"}, {"War", "حرب"}, {"Western", "غرب أمريكي"},
+    // Looking through the lists
+    {"Discover", "اكتشف"}, {"Type", "النوع"}, {"List", "القائمة"}, {"Genre", "التصنيف"}, {"Year", "السنة"}, {"Rating", "التقييم"}, {"Country", "البلد"}, {"Language", "اللغة"}, {"All", "الكل"},
+    {"{0} so far", "حتى الآن: {0}"}, {"{0} title", "العناوين: {0}"}, {"{0} titles", "العناوين: {0}"}, {"Without filters", "دون تصفية"}, {"To the filters", "إلى التصفية"},
+    {"Down looks further. Titles so far: {0}", "السهم الأسفل يواصل البحث. العناوين حتى الآن: {0}"},
+    {"Reality-TV", "تلفزيون الواقع"}, {"Talk-Show", "برنامج حواري"}, {"Game-Show", "مسابقات"}, {"News", "أخبار"}, {"Film-Noir", "فيلم نوار"}, {"Adult", "للكبار"},
+    // Where films are made
+    {"United States", "الولايات المتحدة"}, {"United Kingdom", "بريطانيا"}, {"Canada", "كندا"}, {"France", "فرنسا"}, {"Germany", "ألمانيا"}, {"Italy", "إيطاليا"}, {"Spain", "إسبانيا"},
+    {"Japan", "اليابان"}, {"South Korea", "كوريا الجنوبية"}, {"China", "الصين"}, {"Hong Kong", "هونغ كونغ"}, {"Taiwan", "تايوان"}, {"India", "الهند"}, {"Turkey", "تركيا"}, {"Iran", "إيران"},
+    {"Egypt", "مصر"}, {"Morocco", "المغرب"}, {"Algeria", "الجزائر"}, {"Tunisia", "تونس"}, {"Lebanon", "لبنان"}, {"Syria", "سوريا"}, {"Jordan", "الأردن"}, {"Saudi Arabia", "السعودية"}, {"United Arab Emirates", "الإمارات"},
+    {"Qatar", "قطر"}, {"Kuwait", "الكويت"}, {"Iraq", "العراق"}, {"Palestine", "فلسطين"}, {"Israel", "إسرائيل"}, {"Australia", "أستراليا"}, {"New Zealand", "نيوزيلندا"}, {"Ireland", "أيرلندا"}, {"Belgium", "بلجيكا"},
+    {"Netherlands", "هولندا"}, {"Switzerland", "سويسرا"}, {"Austria", "النمسا"}, {"Sweden", "السويد"}, {"Norway", "النرويج"}, {"Denmark", "الدنمارك"}, {"Finland", "فنلندا"}, {"Iceland", "آيسلندا"}, {"Poland", "بولندا"},
+    {"Czech Republic", "التشيك"}, {"Hungary", "المجر"}, {"Romania", "رومانيا"}, {"Bulgaria", "بلغاريا"}, {"Greece", "اليونان"}, {"Portugal", "البرتغال"}, {"Russia", "روسيا"}, {"Ukraine", "أوكرانيا"},
+    {"Mexico", "المكسيك"}, {"Brazil", "البرازيل"}, {"Argentina", "الأرجنتين"}, {"Colombia", "كولومبيا"}, {"Chile", "تشيلي"}, {"Thailand", "تايلاند"}, {"Indonesia", "إندونيسيا"}, {"Philippines", "الفلبين"},
+    {"Malaysia", "ماليزيا"}, {"Singapore", "سنغافورة"}, {"Vietnam", "فيتنام"}, {"South Africa", "جنوب أفريقيا"}, {"Nigeria", "نيجيريا"}, {"Pakistan", "باكستان"}, {"Malta", "مالطا"}, {"Luxembourg", "لوكسمبورغ"}, {"Serbia", "صربيا"}, {"Croatia", "كرواتيا"},
     // Last, for they fit much else
     {"{0} seen", "شوهد منها {0}"}, {"{0} of {1}", "{0} من {1}"},
 };

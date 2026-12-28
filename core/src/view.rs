@@ -23,7 +23,7 @@ use crate::server::{Server, State};
 use crate::AccountState;
 
 /// Without the names stremio-core puts before it.
-fn reason(error: &impl ToString) -> String {
+pub fn reason(error: &impl ToString) -> String {
     let text = error.to_string();
     ["Env: ", "Failed to fetch: "].iter().fold(text.as_str(), |t, name| t.strip_prefix(name).unwrap_or(t)).to_owned()
 }
@@ -38,7 +38,7 @@ const LOCAL_SERVER: &str = "127.0.0.1";
 
 #[derive(Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
-enum Progress {
+pub enum Progress {
     Waiting, // not asked for yet
     Loading,
     Ready,
@@ -64,7 +64,7 @@ pub struct Row<'a> {
 }
 
 #[derive(Serialize, Default)]
-struct Item<'a> {
+pub struct Item<'a> {
     id: &'a str,
     r#type: &'a str,
     name: &'a str,
@@ -84,6 +84,8 @@ struct Item<'a> {
     /// Its beginning: there are thousands of these.
     description: Option<Cow<'a, str>>,
     genres: Vec<&'a str>,
+    /// Only in lists that are looked through.
+    countries: Vec<String>,
 }
 
 #[derive(Serialize, Default)]
@@ -310,6 +312,11 @@ impl<'a> Item<'a> {
             genres: links(meta, GENRES_LINK_CATEGORY).take(3).collect(),
             ..Default::default()
         }
+    }
+
+    /// With where it was made.
+    pub fn made(meta: &'a MetaItemPreview) -> Self {
+        Item { countries: crate::env::countries(&meta.id), ..Item::new(meta) }
     }
 
     fn kept(item: &'a LibraryItem, note: String) -> Self {

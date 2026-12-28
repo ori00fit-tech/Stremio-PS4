@@ -27,9 +27,13 @@ constexpr uint64_t kHeldUs = 400 * 1000;     // buttons that come faster are one
 constexpr int kListRow = 84, kListGap = 8, kListRows = 5;
 constexpr int kEpisodeRow = 122, kEpisodeRows = 4, kThumbW = 216, kThumbH = 122;
 constexpr size_t kMostSimilar = 14;
+constexpr int kGridTop = 196, kGridRow = kPosterH + 92;
+constexpr int kGridColumns = (kScreenW - kRowsLeft - kMargin + kGap) / (kPosterW + kGap);
+constexpr int kFilterTop = 82, kFilterHigh = 54, kOptionRow = 54, kOptionRows = 14;
+constexpr int kPagesByItself = 5;
 // In the order of ui::Icon.
-enum MenuLine { kToHome, kToSearch, kToLibrary, kToHistory, kToAddons, kToAccount, kToSettings, kToFilms, kLoadAgain, kTestScreens, kClose, kMenuCount };
-const char* const kMenu[] = {"Home", "Search", "Library", "Watch history", "Add-ons", "Account", "Settings", "Films from USB", "Load everything again", "Test screens", "Close the application"};
+enum MenuLine { kToHome, kToDiscover, kToSearch, kToLibrary, kToHistory, kToAddons, kToAccount, kToSettings, kToFilms, kLoadAgain, kTestScreens, kClose, kMenuCount };
+const char* const kMenu[] = {"Home", "Discover", "Search", "Library", "Watch history", "Add-ons", "Account", "Settings", "Films from USB", "Load everything again", "Test screens", "Close the application"};
 constexpr int kScreens = kToFilms + 1;  // of the menu; the rest does something
 enum Setting { kLanguage, kSubtitles, kSubtitleSize, kSound, kNextEpisode, kStreamOrder, kChangeSource, kTranslate, kTorrents, kServerSetting, kSettingCount };
 constexpr int kFilmRows = 7, kAddonRows = 7;  // on the screen
@@ -161,7 +165,7 @@ void Shell::search(const std::string& query) {
     if (query.empty()) return;
     query_ = query;
     searching_ = true;
-    search_ = {};
+    found_ = {};
     leave_screen();
     screen_ = Screen::Search;
     dirty_ = true;
@@ -190,18 +194,22 @@ void Shell::press(Button button) {
     sure_.clear();
     if (menu_) return press_menu(button);
     // The menu is next to the first title.
-    if (button == Button::Options || (button == Button::Left && shows_rows() && !held && (rows().visible.empty() || rows().focused_column() == 0))) {
+    const bool choosing = shows_grid() && grid().choosing;
+    const bool at_the_side = shows_grid() ? !choosing && (grid().on_filters ? grid().filter == 0 : grid().at % kGridColumns == 0)
+                                          : shows_rows() && (rows().visible.empty() || rows().focused_column() == 0);
+    if (button == Button::Options || (button == Button::Left && !held && at_the_side)) {
         menu_ = true;
         menu_at_ = 0;
         return;
     }
-    if (button == Button::Triangle && shows_rows()) {
+    if (button == Button::Triangle && (shows_rows() || (shows_grid() && !choosing))) {
         action_.kind = Action::Kind::AskSearch;
         return;
     }
     switch (screen_) {
         case Screen::Home: return press_rows(home_, button);
-        case Screen::Search:
+        case Screen::Discover:
+        case Screen::Search: return press_grid(button);
         case Screen::History:
         case Screen::Library:
             if (button == Button::Circle) screen_ = Screen::Home;
@@ -243,6 +251,7 @@ void Shell::press_menu(Button button) {
     if (menu_at_ <= kLoadAgain) leave_screen();
     switch (menu_at_) {
         case kToHome: screen_ = Screen::Home; break;
+        case kToDiscover: open_discover(); break;
         case kToLibrary: screen_ = Screen::Library; break;
         case kToHistory: screen_ = Screen::History; break;
         case kToAddons: screen_ = Screen::Addons; break;
@@ -269,6 +278,7 @@ void Shell::press_menu(Button button) {
 int Shell::menu_here() const {
     switch (screen_) {
         case Screen::Home: return kToHome;
+        case Screen::Discover: return kToDiscover;
         case Screen::Search: return kToSearch;
         case Screen::Library: return kToLibrary;
         case Screen::History: return kToHistory;
@@ -283,7 +293,7 @@ int Shell::menu_here() const {
 }
 
 bool Shell::shows_rows() const {
-    return screen_ == Screen::Home || screen_ == Screen::Search || screen_ == Screen::History || screen_ == Screen::Library;
+    return screen_ == Screen::Home || screen_ == Screen::History || screen_ == Screen::Library;
 }
 
 bool Shell::sure(const std::string& what, const std::string& message) {
@@ -892,6 +902,11 @@ void Shell::notice_new_rows() {
     if (known == rows_known_) return;
     rows_known_ = known;
     asked_from_ = asked_to_ = -1;
+    // Discover has other lists to choose from.
+    if (discover_.titles.there()) {
+        discover_ = {};
+        if (screen_ == Screen::Discover) open_discover();
+    }
 }
 
 void Shell::take_content() {
@@ -918,7 +933,9 @@ void Shell::take_content() {
     if (screen_ == Screen::Account && !was_in && !account_->user.empty() && version_known_) show_message("Signed in.");
     version_known_ = true;
     const auto found = library_.search_results();
-    if (searching_ && found->query == query_) take_rows(search_, found);
+    if (searching_ && found->query == query_) found_.titles.take(found);
+    if (discover_wanted_) discover_.titles.take(library_.discovered());
+    for (Grid* g : {&discover_, &found_}) g->at = std::clamp(g->at, 0, std::max(0, static_cast<int>(g->titles.items().size()) - 1));
     if (screen_ != Screen::Title) return;
     const auto fresh = library_.details();
     if (fresh->id != title_.id || fresh->type != title_.type) return;
@@ -959,6 +976,106 @@ void Shell::take_content() {
         library_.open_details(title_.type, title_.id, title_.id);
 }
 
+void Shell::open_discover() {
+    screen_ = Screen::Discover;
+    if (discover_.titles.there() && discover_.titles.progress() != Progress::Failed) return;
+    discover_wanted_ = true;
+    library_.discover(discover_.titles.wish());
+}
+
+void Shell::new_titles(Grid& g) {
+    g.at = 0;
+    g.scroll = 0;
+    g.asked = 0;
+    g.by_itself = 0;
+}
+
+void Shell::narrow(int option) {
+    Grid& g = grid();
+    const Filter filter = g.titles.filters()[static_cast<size_t>(g.filter)];
+    g.choosing = false;
+    if (option == filter.at) return;
+    new_titles(g);
+    if (g.titles.choose(filter, option)) library_.discover(g.titles.wish());
+}
+
+void Shell::press_grid(Button button) {
+    Grid& g = grid();
+    const auto& filters = g.titles.filters();
+    const int count = static_cast<int>(g.titles.items().size()), kinds = static_cast<int>(filters.size());
+    g.filter = std::clamp(g.filter, 0, std::max(0, kinds - 1));
+    if (g.choosing && kinds > 0) {
+        const int options = static_cast<int>(filters[static_cast<size_t>(g.filter)].values.size());
+        const int step = button == Button::Up ? -1 : button == Button::Down ? 1 : button == Button::L1 ? -10 : button == Button::R1 ? 10 : 0;
+        g.option = std::clamp(g.option + step, 0, std::max(0, options - 1));
+        if (button == Button::Circle) g.choosing = false;
+        if (button == Button::Cross) narrow(g.option);
+        return;
+    }
+    g.choosing = false;
+    if (button == Button::Circle) {
+        // From far below first to the filters.
+        if (g.on_filters || g.at < kGridColumns || kinds == 0) screen_ = Screen::Home;
+        else g.on_filters = true, g.at = 0;
+        return;
+    }
+    if (button == Button::Square && g.titles.narrowed()) {
+        new_titles(g);
+        if (g.titles.clear()) library_.discover(g.titles.wish());
+        return;
+    }
+    if (g.on_filters || count == 0) {
+        g.on_filters = true;
+        if (button == Button::Left) g.filter = std::max(0, g.filter - 1);
+        if (button == Button::Right) g.filter = std::min(std::max(0, kinds - 1), g.filter + 1);
+        if (button == Button::Down) {
+            g.by_itself = 0;
+            if (count > 0) g.on_filters = false;
+        }
+        if (button != Button::Cross) return;
+        if (g.titles.progress() == Progress::Failed && count == 0) {
+            if (screen_ == Screen::Search) return library_.search(query_);
+            new_titles(g);
+            return library_.discover(g.titles.wish());
+        }
+        if (kinds == 0) return;
+        g.choosing = true;
+        g.option = filters[static_cast<size_t>(g.filter)].at;
+        return;
+    }
+    const int row = g.at / kGridColumns, last_row = (count - 1) / kGridColumns;
+    if (button != Button::Cross) g.by_itself = 0;
+    switch (button) {
+        case Button::Left: g.at -= g.at % kGridColumns > 0; break;
+        case Button::Right: g.at += g.at % kGridColumns < kGridColumns - 1 && g.at + 1 < count; break;
+        case Button::Up:
+            if (row == 0) g.on_filters = kinds > 0;
+            else g.at -= kGridColumns;
+            break;
+        case Button::Down:
+            if (row < last_row) g.at = std::min(count - 1, g.at + kGridColumns);
+            else if (g.titles.progress() == Progress::Failed && screen_ == Screen::Discover) library_.discover(g.titles.wish());  // a page that did not come
+            break;
+        case Button::L1: g.at = std::max(g.at % kGridColumns, g.at - 2 * kGridColumns); break;
+        case Button::R1: g.at = std::min(count - 1, g.at + 2 * kGridColumns); break;
+        case Button::Cross: open_title(*g.titles.items()[static_cast<size_t>(g.at)]); break;
+        default: break;
+    }
+}
+
+// The next page when the end comes near, and a few by themselves when few titles fit.
+void Shell::ask_for_page() {
+    if (screen_ != Screen::Discover) return;
+    Grid& g = discover_;
+    const auto& titles = g.titles;
+    if (!titles.there() || !titles.more() || titles.progress() != Progress::Ready || titles.looked() == g.asked) return;
+    const int rows_left = (static_cast<int>(titles.items().size()) - 1) / kGridColumns - g.at / kGridColumns;
+    if (rows_left >= 2 || g.by_itself >= kPagesByItself) return;
+    g.asked = titles.looked();
+    ++g.by_itself;
+    library_.discover_more();
+}
+
 // The rows in view and the one below, so that it is there when the user moves on.
 void Shell::ask_for_rows() {
     if (screen_ != Screen::Home || home_.visible.empty()) return;
@@ -996,6 +1113,7 @@ bool Shell::update(uint64_t now) {
         dirty_ = true;
     }
     ask_for_rows();
+    ask_for_page();
     follow_failures(now);
     follow_sign_in(now);
     follow_episode(now);
@@ -1017,6 +1135,11 @@ bool Shell::update(uint64_t now) {
     if (shows_rows()) {
         const auto* item = rows().focused();
         dirty_ |= stage_.update(item ? stremio::wide_picture(*item) : "", arabic(), now);
+    } else if (shows_grid()) {
+        // Two rows are in view.
+        Grid& g = grid();
+        const int rows = (static_cast<int>(g.titles.items().size()) + kGridColumns - 1) / kGridColumns;
+        dirty_ |= move(g.scroll, std::clamp(g.at / kGridColumns - 1, 0, std::max(0, rows - 2)) * kGridRow, step);
     } else if (screen_ == Screen::Title) {
         dirty_ |= stage_.update(backdrop_url(), arabic(), now);
         const int room = (kScreenW - 2 * kMargin + kGap) / (kPosterW + kGap);
@@ -1044,17 +1167,19 @@ void Shell::draw(Canvas& c) {
         draw_settings(c);
     } else if (screen_ == Screen::Films) {
         draw_films(c);
+    } else if (shows_grid()) {
+        draw_grid(c);
     } else {
         const bool home = screen_ == Screen::Home, history = screen_ == Screen::History, saved = screen_ == Screen::Library;
         stage_.draw(c, images_);
-        const int end = c.text(font_, kRowsLeft, 74, 34, kText, tr(home ? "Stremio" : history ? "Watch history" : saved ? "Library" : "Search"));
-        c.text(font_, end + 20, 74, 26, kMuted, home ? "PS4  " + version_ : history || saved ? "" : query_, c.width() - kMargin);
+        const int end = c.text(font_, kRowsLeft, 74, 34, kText, tr(home ? "Stremio" : history ? "Watch history" : "Library"));
+        c.text(font_, end + 20, 74, 26, kMuted, home ? "PS4  " + version_ : "", c.width() - kMargin);
         draw_hero(c);
         draw_rows(c, rows(), kRowsTop);
         const bool failed = home && !rows().visible.empty() && rows().content->rows[rows().visible[static_cast<size_t>(rows().row)]].progress == Progress::Failed;
         std::vector<std::pair<std::string, std::string>> hints{{"Cross", failed ? "Try again" : "Open"}};
         if (focus_unfinished() || ((history || saved) && rows().focused())) hints.push_back({"Square", "Remove"});
-        hints.push_back({"Triangle", screen_ == Screen::Search ? "New search" : "Search"});
+        hints.push_back({"Triangle", "Search"});
         hints.push_back({"Options", "Menu"});
         if (!home) hints.push_back({"Circle", "Back"});
         draw_hints(c, hints, kRowsLeft);
@@ -1117,8 +1242,7 @@ void Shell::draw_rows(Canvas& c, Rows& rows, int top) {
             c.text(font_, kRowsLeft, top + 60, 34, kMuted, tr("Empty. Triangle on the page of a film or series puts it here."));
             return;
         }
-        const bool nothing = screen_ == Screen::Search && rows.content;
-        c.text(font_, kRowsLeft, top + 60, 34, kMuted, tr(nothing ? "Nothing found" : "Loading..."));
+        c.text(font_, kRowsLeft, top + 60, 34, kMuted, tr("Loading..."));
         return;
     }
     c.clip(0, top, c.width(), bottom - top);
@@ -1129,6 +1253,171 @@ void Shell::draw_rows(Canvas& c, Rows& rows, int top) {
         draw_row(c, rows.content->rows[at], y, rows.column[at], rows.shift[at], static_cast<int>(n) == rows.row);
     }
     c.no_clip();
+}
+
+void Shell::draw_poster(Canvas& c, const stremio::Item& item, int x, int top, bool here) {
+    if (const auto image = images_.get(item.poster, kPosterW, kPosterH)) {
+        c.image(x, top, *image);
+    } else {
+        c.rect(x, top, kPosterW, kPosterH, kCard);
+        int line = top + 60;
+        for (const auto& text : Canvas::wrap(font_, 26, item.name, kPosterW - 32, 6)) {
+            c.text(font_, x + 16, line, 26, kMuted, text, x + kPosterW - 8);
+            line += 34;
+        }
+    }
+    if (item.progress > 0) {
+        c.rect(x, top + kPosterH - 10, kPosterW, 10, kBackground);
+        c.rect(x, top + kPosterH - 10, std::max(4, kPosterW * std::min(item.progress, 100) / 100), 10, kAccent);
+    }
+    if (here) c.frame(x - 8, top - 8, kPosterW + 16, kPosterH + 16, 6, kAccent);
+    c.text(font_, x, top + kPosterH + 38, 24, here ? kText : kMuted, item.name, x + kPosterW);
+    c.text(font_, x, top + kPosterH + 64, 20, item.note.empty() ? kFaint : kMuted, item.note.empty() ? item.year : tr(item.note), x + kPosterW);
+}
+
+std::string Shell::filter_name(const Filter& filter) const {
+    switch (filter.by) {
+        case By::Type: return tr("Type");
+        case By::List: return tr("List");
+        case By::Genre: return tr("Genre");
+        case By::Year: return tr("Year");
+        case By::Rating: return tr("Rating");
+        case By::Country: return tr("Country");
+        case By::Other: break;
+    }
+    std::string name = filter.name;
+    if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
+    return tr(name);
+}
+
+std::string Shell::filter_value(const Filter& filter, int option) const {
+    const std::string& shown = filter.shown[static_cast<size_t>(option)];
+    if (shown.empty()) return tr("All");
+    if (filter.by == By::Type) return tr(type_name(shown));
+    if (filter.by == By::Rating) return isolated("IMDb " + shown + "+");
+    if (filter.by == By::List) return line_start() + tr(shown.substr(0, shown.find('\n'))) + dot() + isolated(shown.substr(shown.find('\n') + 1));
+    return tr(shown);
+}
+
+void Shell::draw_filters(Canvas& c) {
+    Grid& g = grid();
+    const auto& filters = g.titles.filters();
+    const int right = c.width() - kMargin, count = static_cast<int>(filters.size());
+    struct Shown {
+        std::string name, value;
+        int name_wide, wide;
+    };
+    std::vector<Shown> all;
+    for (const Filter& f : filters) {
+        const std::string name = filter_name(f);
+        // The name of a list says enough.
+        const std::string value = f.by == By::List ? tr(f.shown[static_cast<size_t>(f.at)].substr(0, f.shown[static_cast<size_t>(f.at)].find('\n'))) : filter_value(f, f.at);
+        const int name_wide = Canvas::measure(font_, 22, name);
+        all.push_back({name, value, name_wide, 20 + name_wide + 14 + std::min(240, Canvas::measure(font_, 26, value) + 4) + 20});
+    }
+    // The first ones go when there is no room for the one with the focus.
+    int first = 0;
+    const auto end_of = [&](int from, int to) {
+        int x = kRowsLeft;
+        for (int i = from; i <= to && i < count; ++i) x += all[static_cast<size_t>(i)].wide + 14;
+        return x - 14;
+    };
+    while (first < g.filter && end_of(first, g.filter) > right) ++first;
+    int x = kRowsLeft;
+    for (int i = first; i < count; ++i) {
+        const Shown& f = all[static_cast<size_t>(i)];
+        if (x + f.wide > c.width()) break;
+        const bool here = g.on_filters && i == g.filter;
+        const bool narrows = filters[static_cast<size_t>(i)].by != By::Type && filters[static_cast<size_t>(i)].by != By::List && !filters[static_cast<size_t>(i)].values[static_cast<size_t>(filters[static_cast<size_t>(i)].at)].empty();
+        c.rect(x, kFilterTop, f.wide, kFilterHigh, here ? kAccent : kCard);
+        if (narrows && !here) c.rect(x, kFilterTop + kFilterHigh - 4, f.wide, 4, kAccent);
+        c.text(font_, x + 20, kFilterTop + 35, 22, here ? kText : kMuted, f.name);
+        c.text(font_, x + 20 + f.name_wide + 14, kFilterTop + 36, 26, kText, f.value, x + f.wide - 16);
+        x += f.wide + 14;
+    }
+}
+
+void Shell::draw_choice(Canvas& c) {
+    Grid& g = grid();
+    const Filter& f = g.titles.filters()[static_cast<size_t>(g.filter)];
+    constexpr int kWidth = 560, kTop = 60;
+    const int count = static_cast<int>(f.values.size()), first = first_shown(g.option, count, kOptionRows), x = (c.width() - kWidth) / 2;
+    const int rows = std::min(count, kOptionRows);
+    c.shade(0, 0, c.width(), c.height(), 0, 150);
+    c.rect(x, kTop, kWidth, 84 + rows * kOptionRow + 16, kCard);
+    c.text(font_, x + 32, kTop + 54, 32, kText, filter_name(f));
+    if (count > kOptionRows) {
+        const std::string place = tr(std::to_string(g.option + 1) + " of " + std::to_string(count));
+        c.text(font_, x + kWidth - 32 - Canvas::measure(font_, 22, place), kTop + 52, 22, kFaint, place);
+    }
+    for (int n = 0; n < rows; ++n) {
+        const int i = first + n, y = kTop + 84 + n * kOptionRow;
+        if (i == g.option) {
+            c.rect(x, y, kWidth, kOptionRow, kCardFocus);
+            c.rect(x, y, 8, kOptionRow, kAccent);
+        }
+        c.text(font_, x + 32, y + 36, 26, i == g.option ? kText : i == f.at ? kGood : kMuted, filter_value(f, i), x + kWidth - 24);
+    }
+}
+
+void Shell::draw_grid(Canvas& c) {
+    Grid& g = grid();
+    const auto& items = g.titles.items();
+    const bool search = screen_ == Screen::Search, waiting = !g.titles.there() || g.titles.progress() != Progress::Ready;
+    const bool failed = g.titles.progress() == Progress::Failed;
+    c.rect(0, 0, c.width(), c.height(), kBackground);
+    const int end = c.text(font_, kRowsLeft, 56, 34, kText, tr(search ? "Search" : "Discover"));
+    // How many there are; with more to come nobody knows.
+    std::string count;
+    if (!items.empty() && failed) count = tr("Could not be loaded");
+    else if (!items.empty()) count = tr(std::to_string(items.size()) + (g.titles.more() ? " so far" : items.size() == 1 ? " title" : " titles"));
+    const int count_x = c.width() - kMargin - Canvas::measure(font_, 24, count);
+    c.text(font_, count_x, 56, 24, failed ? kBad : kFaint, count);
+    if (search) c.text(font_, end + 20, 56, 28, kMuted, query_, count_x - 24);
+    draw_filters(c);
+
+    const int bottom = c.height() - kFooter, each = kPosterW + kGap;
+    if (!items.empty() && !g.on_filters) {
+        const stremio::Item& item = *items[static_cast<size_t>(g.at)];
+        std::vector<std::string> parts;
+        for (const auto& genre : item.genres) parts.push_back(tr(genre));
+        std::vector<std::string> made;
+        for (const auto& country : item.countries) made.push_back(tr(country));
+        const std::string facts = joined({one_line(font_, item.name), item.year, item.rating.empty() ? "" : "IMDb " + item.rating, joined(parts, comma()), joined(made, comma())}, dot());
+        c.text(font_, kRowsLeft, 172, 24, kBusy, line_start() + facts, c.width() - kMargin);
+    }
+    c.clip(0, kGridTop - 12, c.width(), bottom - kGridTop + 12);
+    for (size_t i = 0; i < items.size(); ++i) {
+        const int n = static_cast<int>(i), top = kGridTop + n / kGridColumns * kGridRow - static_cast<int>(std::lround(g.scroll));
+        if (top + kGridRow <= kGridTop - 12) continue;
+        if (top >= bottom) break;
+        draw_poster(c, *items[i], kRowsLeft + n % kGridColumns * each, top, !g.on_filters && n == g.at);
+    }
+    if (items.empty() && waiting && !failed && !g.titles.narrowed())
+        for (int n = 0; n < 2 * kGridColumns; ++n) c.rect(kRowsLeft + n % kGridColumns * each, kGridTop + n / kGridColumns * kGridRow, kPosterW, kPosterH, kCard);
+    c.no_clip();
+    if (items.empty()) {
+        const bool looking = waiting || (g.titles.more() && g.by_itself < kPagesByItself);
+        c.text(font_, kRowsLeft, 172, 26, failed ? kBad : kMuted, tr(failed ? "Could not be loaded" : looking ? "Loading..." : "Nothing found"));
+        if (!waiting && !looking && g.titles.more()) c.text(font_, kRowsLeft, kGridTop + 60, 28, kMuted, tr("Down looks further. Titles so far: " + std::to_string(g.titles.looked())));
+    }
+    const int rows = (static_cast<int>(items.size()) + kGridColumns - 1) / kGridColumns;
+    draw_position(c, kGridTop, 2 * kGridRow - 60, std::clamp(g.at / kGridColumns - 1, 0, std::max(0, rows - 2)), 2, rows);
+
+    std::vector<std::pair<std::string, std::string>> hints;
+    if (g.choosing) {
+        hints = {{"Cross", "Choose"}, {"Circle", "Back"}};
+    } else {
+        const bool on_filters = g.on_filters || items.empty();
+        hints.push_back({"Cross", failed && items.empty() ? "Try again" : on_filters ? "Choose" : "Open"});
+        if (g.titles.narrowed()) hints.push_back({"Square", "Without filters"});
+        hints.push_back({"Triangle", search ? "New search" : "Search"});
+        hints.push_back({"Options", "Menu"});
+        hints.push_back({"Circle", !on_filters && g.at >= kGridColumns ? "To the filters" : "Back"});
+    }
+    if (g.choosing) draw_choice(c);
+    draw_hints(c, hints, kRowsLeft);
+    if (!g.choosing) draw_side(c);
 }
 
 void Shell::draw_row(Canvas& c, const stremio::Row& row, int y, int column, double shift, bool focused) {
@@ -1159,24 +1448,7 @@ void Shell::draw_row(Canvas& c, const stremio::Row& row, int y, int column, doub
         if (x + kPosterW <= kSide) continue;
         if (x >= c.width()) break;
         const stremio::Item& item = row.items[i];
-        const bool here = focused && static_cast<int>(i) == column;
-        if (const auto image = images_.get(item.poster, kPosterW, kPosterH)) {
-            c.image(x, top, *image);
-        } else {
-            c.rect(x, top, kPosterW, kPosterH, kCard);
-            int line = top + 60;
-            for (const auto& text : Canvas::wrap(font_, 26, item.name, kPosterW - 32, 6)) {
-                c.text(font_, x + 16, line, 26, kMuted, text, x + kPosterW - 8);
-                line += 34;
-            }
-        }
-        if (item.progress > 0) {
-            c.rect(x, top + kPosterH - 10, kPosterW, 10, kBackground);
-            c.rect(x, top + kPosterH - 10, std::max(4, kPosterW * std::min(item.progress, 100) / 100), 10, kAccent);
-        }
-        if (here) c.frame(x - 8, top - 8, kPosterW + 16, kPosterH + 16, 6, kAccent);
-        c.text(font_, x, top + kPosterH + 38, 24, here ? kText : kMuted, item.name, x + kPosterW);
-        c.text(font_, x, top + kPosterH + 64, 20, item.note.empty() ? kFaint : kMuted, item.note.empty() ? item.year : tr(item.note), x + kPosterW);
+        draw_poster(c, item, x, top, focused && static_cast<int>(i) == column);
     }
 }
 
@@ -1680,7 +1952,7 @@ void Shell::draw_films(Canvas& c) {
 }
 
 namespace {
-constexpr int kSideTop = 116, kSideEach = 78;
+constexpr int kSideTop = 112, kSideEach = 74;
 }
 
 void Shell::draw_side(Canvas& c) {
@@ -1707,7 +1979,7 @@ void Shell::draw_menu(Canvas& c) {
         }
         const Color color = i == menu_at_ || i == here ? kText : kMuted;
         draw_icon(c, static_cast<Icon>(i), (kSide - kIconSize) / 2, y + (kSideEach - 8 - kIconSize) / 2, color);
-        c.text(font_, kSide + 8, y + 46, 28, color, tr(kMenu[i]), kWidth - 20);
+        c.text(font_, kSide + 8, y + 43, 28, color, tr(kMenu[i]), kWidth - 20);
     }
     draw_hints(c, {{"Cross", "Choose"}, {"Circle", "Back"}}, 32);
 }
