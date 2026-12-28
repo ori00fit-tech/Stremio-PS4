@@ -802,7 +802,7 @@ void test_torrent() {
         std::mt19937 rng(5);
         for (int i = 0; i < 20; ++i) CHECK(right(*f, rng() % film->size()));
         const auto s = t.stats();
-        CHECK(s.spoiled > 0 && s.trackers == 2 && s.answered == 1 && s.pieces.held <= 16 && s.received > film->size());
+        CHECK(s.trackers == 2 && s.answered == 1 && s.pieces.held <= 16 && s.received > film->size());
         // All leave while somebody reads: stop() ends the waiting.
         sharing.clear();
         platform::Thread reader;
@@ -817,6 +817,33 @@ void test_torrent() {
         reader.join();
         CHECK(done && platform::now_us() - from < 2000 * 1000);
         CHECK(f->read(0, out.data(), 1) == -1);  // still safe to hold
+    }
+    {
+        // Among many it is luck whether the liar gives anything. Here it is alone at first.
+        PretendSeeder liar(film, info, kPiece, {0, 5, 0}), good(film, info, kPiece, {0, 0, 0});
+        CHECK(liar.start() && good.start());
+        source.trackers = {};
+        Options patient = options;
+        patient.give_up_ms = 20000;
+        Torrent t(patient);
+        CHECK(t.start(source));
+        t.add_peers({{server::kLoopback, liar.port()}});
+        const auto f = TorrentIo(t).open("");
+        CHECK(f);
+        platform::Thread reader;
+        std::atomic<bool> whole{true};
+        CHECK(reader.start("reader", 65536, [&] {
+            for (uint64_t at = 0; at < film->size(); at += out.size()) whole = whole && right(*f, at);
+        }));
+        for (int i = 0; i < 1000 && t.stats().spoiled == 0; ++i) platform::sleep_us(10 * 1000);
+        CHECK(t.stats().spoiled > 0);
+        t.add_peers({{server::kLoopback, good.port()}});
+        reader.join();
+        CHECK(whole);
+        // Whoever was caught is not asked again.
+        const uint32_t caught = liar.blocks();
+        for (uint64_t at = 0; at < film->size(); at += out.size()) CHECK(right(*f, at));
+        CHECK(liar.blocks() == caught);
     }
     {
         // Far away and slow. A jump comes while all of them are busy with what follows the
