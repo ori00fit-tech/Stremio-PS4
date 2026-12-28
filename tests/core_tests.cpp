@@ -957,6 +957,7 @@ void test_films() {
         CHECK(told.size() == 1 && films.lines().size() == 1 && films.lines()[0].name == "USB disk 2" && films.where().empty() && !films.leave());
         films.enter(films.lines()[0]);
         CHECK(films.lines().size() == 2 && films.lines()[0].folder && films.lines()[1].name == "Film.mkv" && films.lines()[1].size == 100);
+        CHECK(told.size() == 2 && told[1] == "films: a folder with 7 entries: 1 folders, 1 films, 0 of them cannot be read, 3 subtitle files");
         const auto s = films.stream(films.lines()[1]);
         CHECK(s.local && s.url == root + "/Film.mkv" && s.subtitles.size() == 2);
         CHECK(s.subtitles[0].language == "en" && s.subtitles[1].language == "ar" && s.subtitles[1].url == root + "/Film.srt");
@@ -2656,6 +2657,10 @@ void test_screens(const char* preview_dir) {
             return std::string("missing");
         };
         CHECK(value("Picture") == "0x0" && value("Drawing") == "not measured yet" && value("Sync") == "nothing to compare with");
+        facts.container = "matroska";
+        CHECK(value("File") == "matroska");
+        facts.first_picture_ms = 2340;
+        CHECK(value("File") == "matroska, first picture after 2.3 s");
         facts.paused = true;
         CHECK(value("Sync") == "paused");
         facts.width = 1920, facts.height = 1080, facts.pictures_a_second = 24000.0 / 1001, facts.kbit_a_second = 5250;

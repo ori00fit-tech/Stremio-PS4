@@ -117,8 +117,9 @@ bool list_folder(const std::string& path, std::vector<Entry>& out, int* error) {
         if (error) *error = folder;
         return false;
     }
-    constexpr size_t kRoom = 64 * 1024;
+    constexpr size_t kRoom = 64 * 1024;  // less than a block of the disk is refused
     const std::unique_ptr<char[]> room(new char[kRoom]);
+    std::unique_ptr<char[]> other;
     int32_t n;
     while ((n = sceKernelGetdents(folder, room.get(), kRoom)) > 0 && out.size() < kMostEntries) {
         // FreeBSD 9: number (4), length of the entry (2), kind (1), length of the name (1), name.
@@ -130,17 +131,15 @@ bool list_folder(const std::string& path, std::vector<Entry>& out, int* error) {
             const auto kind = static_cast<uint8_t>(room[at + 6]), name_length = static_cast<uint8_t>(room[at + 7]);
             if (length < kHead || at + length > end || kHead + name_length > length) break;
             const std::string name(room.get() + at + kHead, name_length);
-            uint32_t number;
-            std::memcpy(&number, room.get() + at, sizeof number);
             at += length;
-            if (number == 0 && kind == 0) continue;  // removed
             if (!is_name(name.c_str())) continue;
             bool is_folder = kind == 4;
             if (kind == 0) {  // the disk does not say: only folders can be listed
                 const int file = sceKernelOpen((path + "/" + name).c_str(), 0, 0);
-                char some[4096];
-                is_folder = file >= 0 && sceKernelGetdents(file, some, sizeof some) >= 0;
-                if (file >= 0) sceKernelClose(file);
+                if (file < 0) continue;  // removed, or not for us
+                if (!other) other.reset(new char[kRoom]);
+                is_folder = sceKernelGetdents(file, other.get(), kRoom) >= 0;
+                sceKernelClose(file);
             }
             if (is_folder || kind == 8 || kind == 0) out.push_back({name, is_folder});
         }

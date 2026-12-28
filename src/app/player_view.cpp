@@ -63,7 +63,7 @@ std::vector<std::pair<std::string, std::string>> facts_lines(const PlayerFacts& 
     std::string drawing = f.draw_ms > 0 ? text("%.1f ms, copying %.1f, decoding %.1f", f.draw_ms, f.copy_ms, f.decode_ms) : "not measured yet";
     if (f.draw_ms > 0 && f.pictures_a_second > 0) drawing += text(", of %.1f", 1000 / f.pictures_a_second);
     if (!f.colors.empty()) drawing += ", " + f.colors;
-    return {{"File", f.container},
+    return {{"File", f.first_picture_ms ? f.container + text(", first picture after %.1f s", seconds(f.first_picture_ms)) : f.container},
             {"Video", f.video},
             {"Picture", picture},
             {"Sound", f.sound},

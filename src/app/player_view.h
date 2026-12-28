@@ -24,6 +24,7 @@ constexpr int kPlayerBar = 190;
 struct PlayerFacts {
     std::string container, video, sound, subtitles;
     uint32_t width = 0, height = 0;
+    uint64_t first_picture_ms = 0;  // after the film was chosen
     double pictures_a_second = 0;  // 0: unknown, as in the others below
     uint64_t kbit_a_second = 0;    // of the pictures that are waiting
     uint64_t ahead_video_ms = 0, ahead_sound_ms = 0, ahead_bytes = 0;

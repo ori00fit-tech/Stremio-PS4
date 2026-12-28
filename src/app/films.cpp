@@ -124,6 +124,14 @@ void Films::refresh() {
         }
         lines_.push_back(std::move(line));
     }
+    if (log_) {
+        const auto folders = std::count_if(lines_.begin(), lines_.end(), [](const Line& l) { return l.folder; });
+        const auto unread = std::count_if(lines_.begin(), lines_.end(), [](const Line& l) { return !l.folder && l.size == 0; });
+        char text[128];
+        std::snprintf(text, sizeof text, "films: a folder with %lu entries: %ld folders, %ld films, %ld of them cannot be read, %lu subtitle files", static_cast<unsigned long>(found.size()),
+                      static_cast<long>(folders), static_cast<long>(lines_.size()) - static_cast<long>(folders), static_cast<long>(unread), static_cast<unsigned long>(texts_.size()));
+        log_(text);
+    }
     const auto order = [](const Line& a, const Line& b) { return a.folder != b.folder ? a.folder : comes_before(a.name, b.name); };
     std::sort(lines_.begin(), lines_.end(), order);
     std::sort(texts_.begin(), texts_.end(), order);

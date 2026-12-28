@@ -131,6 +131,7 @@ private:
     std::vector<uint32_t> under_menu_;  // the picture there: a paused film draws no other
     bool facts_open_ = false, facts_drawn_ = false;
     std::vector<uint32_t> facts_pixels_, under_facts_;
+    uint64_t first_picture_ms_ = 0;
     double draw_ms_ = 0;     // for the colours of a picture, of late
     bool tone_mapped_ = false;
     uint64_t download_at_us_ = 0;  // when the chosen file is to be fetched, 0: no more

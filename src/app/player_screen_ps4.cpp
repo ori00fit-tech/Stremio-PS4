@@ -140,6 +140,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         return usual;
     };
     const uint64_t opened_at = platform::now_us();
+    first_picture_ms_ = 0;
     player_.set_sound_delay(settings_.sound_delay);
     player_.open(source);
 
@@ -186,6 +187,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         if (fresh) {
             if (!started) {
                 started = true;
+                first_picture_ms_ = (now - opened_at) / 1000;
                 logged_at = now - kLogEvery + 15 * kSecond;  // soon for the first time
                 bar_until_us_ = now + kBarTime;
                 const auto& i = player_.info();
@@ -505,6 +507,7 @@ PlayerFacts PlayerScreen::facts(const network::NetworkIo& io, const torrent::Tor
     const auto net = io.stats();
     const auto memory = platform::free_memory();
     PlayerFacts f;
+    f.first_picture_ms = first_picture_ms_;
     if (torrent) {
         const auto t = torrent->stats();
         char line[128];
