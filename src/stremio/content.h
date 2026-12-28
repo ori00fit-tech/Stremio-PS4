@@ -143,18 +143,26 @@ struct Lessons {
     std::vector<std::string> poor;  // source_of() those that mostly did not start
 };
 
+constexpr int kWishes[] = {0, 1080, 720, 480};  // the heights to choose from
+// 0: a picture of `height` is what was wished for. Else the next smaller ones are nearer than
+// the larger ones, which need more of the line; what is hardly a picture any more is last.
+int away_from(int wish, int height);
+
 // The one to begin with, -1 when too little is known. Only by rules, in this order: the one
 // of last time; what the line can carry; not one of a poor source; the larger picture; no torrent; more who share it;
 // the smaller file. `line` is what torrents brought before, in bytes a second, 0: not known.
-// `tried` are addresses that are not wanted again.
+// `tried` are addresses that are not wanted again. `wish` is the height the user prefers, 0 for
+// none: it comes after what the line is known not to carry and after poor sources, see
+// away_from().
 int suggested(const std::vector<Stream>& streams, int minutes, double line, const std::vector<std::string>& tried = {},
-              const Lessons& lessons = {});
+              const Lessons& lessons = {}, int wish = 0);
 
 enum class StreamOrder { Best, Smallest, AsListed };
 // Those that cannot be played come last, and just before them the pictures that are too
 // large or in a codec the console does not know, or torrents that hardly anybody shares. What does not say how good or large it is follows those that do. Otherwise the
 // order of the add-ons stays.
-void order_streams(std::vector<Stream>& streams, StreamOrder order);
+// With a `wish` the best are those nearest to it.
+void order_streams(std::vector<Stream>& streams, StreamOrder order, int wish = 0);
 
 struct Details {
     std::string id, type, video;  // `video`: whose streams are listed

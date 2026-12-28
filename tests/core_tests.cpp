@@ -1235,6 +1235,35 @@ void test_streams() {
         CHECK(stremio::parse(R"({"streams":[{"name":"1080p x264 10bit","url":"a"},{"name":"HDCAM 1080p","url":"b"},{"name":"720p HEVC 10bit","url":"c"}]})", d));
         CHECK(d.streams[0].codec == "H.264 10-bit" && !d.streams[1].flaw.empty() && d.streams[2].codec.empty() && d.streams[2].format == "HEVC" && d.streams[2].flaw.empty());
     }
+    {   // The quality that is preferred. Another one takes its place when there is no better way.
+        using stremio::away_from;
+        CHECK(away_from(0, 480) == 0 && away_from(1080, 1080) == 0 && away_from(480, 576) == 0 && away_from(720, 720) == 0);
+        CHECK(away_from(1080, 720) < away_from(1080, 480) && away_from(1080, 480) < away_from(1080, 240));
+        CHECK(away_from(720, 480) < away_from(720, 1080) && away_from(720, 1080) < away_from(720, 360));
+        CHECK(away_from(480, 720) < away_from(480, 1080));
+        std::vector<stremio::Stream> all;
+        const auto add = [&](int height, uint64_t mb, const char* addon = "A") {
+            stremio::Stream s;
+            s.url = std::to_string(all.size()), s.height = height, s.size = mb * 1000000, s.addon = addon;
+            all.push_back(s);
+        };
+        const auto first = [&](int wish, std::vector<std::string> tried = {}, const stremio::Lessons& lessons = {}) { return stremio::suggested(all, 90, 0, tried, lessons, wish); };
+        add(1080, 4000), add(720, 2000), add(480, 700), add(360, 300);  // 5.9, 3, 1 and 0.4 Mbit/s
+        CHECK(first(0) == 0 && first(1080) == 0 && first(720) == 1 && first(480) == 2);
+        CHECK(first(1080, {"0"}) == 1 && first(720, {"1"}) == 2 && first(720, {"1", "2"}) == 0 && first(480, {"2"}) == 1 && first(480, {"0", "1", "2"}) == 3);
+        // Too heavy: the next smaller one. Of unknown size: it may well do.
+        all[0].size = 9000000000;
+        CHECK(first(1080) == 1);
+        all[0].size = 0;
+        CHECK(first(1080) == 0 && first(0) == 1);
+        // Not from where most did not start, and never what cannot be played.
+        all[0].addon = "B";
+        CHECK(first(1080, {}, {0, 0, {"B / link"}}) == 1);
+        all[1].codec = "AV1";
+        CHECK(first(720) == 2);
+        all[3].last = true;
+        CHECK(first(1080) == 3);  // it goes on with the one of last time
+    }
     CHECK(app::line_after(0, 4.1e6) == 4100 && app::line_after(4000, 1e6) == 3200 && app::line_after(4000, 0) == 3200 && app::line_after(0, 1e30) == 1000000);
 
     const auto stream = [](const char* name, int height, uint64_t size, bool playable = true) {
@@ -1244,14 +1273,16 @@ void test_streams() {
     };
     const std::vector<stremio::Stream> listed{stream("a", 0, 0), stream("b", 2160, 9000), stream("no", 1080, 1, false), stream("c", 720, 700),
                                               stream("d", 1080, 0), stream("e", 1080, 2000), stream("f", 1080, 5000), stream("g", 0, 0)};
-    const auto names = [&](stremio::StreamOrder order) {
+    const auto names = [&](stremio::StreamOrder order, int wish = 0) {
         auto all = listed;
-        stremio::order_streams(all, order);
+        stremio::order_streams(all, order, wish);
         std::string text;
         for (const auto& s : all) text += s.name + ' ';
         return text;
     };
     CHECK(names(stremio::StreamOrder::Best) == "f e d c a g b no ");
+    CHECK(names(stremio::StreamOrder::Best, 720) == "c f e d a g b no " && names(stremio::StreamOrder::Best, 1080) == "f e d c a g b no " && names(stremio::StreamOrder::Best, 480) == "c f e d a g b no ");
+    CHECK(names(stremio::StreamOrder::AsListed, 720) == "a b c d e f g no ");
     CHECK(names(stremio::StreamOrder::Smallest) == "c e f a d g b no ");
     CHECK(names(stremio::StreamOrder::AsListed) == "a b c d e f g no ");
 }
@@ -2633,6 +2664,7 @@ void test_subtitle_menu(const ui::Font& font) {
     CHECK(platform::write_file(path, "{\"subtitle_size\":99999999999}") && app::load_settings(path).subtitle_size == app::kLargestSubtitles);
     CHECK(app::load_settings(path).next_episode);
     app::Settings all;
+    for (const char* odd : {"{\"quality\":2160}", "{\"quality\":\"720\"}", "{\"quality\":-1}"}) CHECK(platform::write_file(path, odd) && app::load_settings(path).quality == 0);
     all.sound_delay = -340, all.streams = stremio::StreamOrder::Smallest;
     CHECK(app::save_settings(path, all) && app::load_settings(path).sound_delay == -340 && app::load_settings(path).streams == all.streams);
     CHECK(platform::write_file(path, "{\"sound_delay\":-99999,\"streams\":\"x\"}") && app::load_settings(path).sound_delay == -2000 &&
@@ -3124,10 +3156,14 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(settings.now.sound.empty());
         // Everything back, but only when asked twice. What was typed stays.
         settings.now.server = "192.168.1.9";
-        press({Button::R1, Button::R1, Button::Down, Button::Down, Button::Cross, Button::Up, Button::Down, Button::Cross});
+        press({Button::R1, Button::Cross, Button::Down, Button::Down, Button::Cross});
+        CHECK(settings.now.quality == 720 && app::load_settings("shell-settings.json").quality == 720);
+        press({Button::Right});
+        CHECK(settings.now.quality == 480);
+        press({Button::R1, Button::Down, Button::Down, Button::Cross, Button::Up, Button::Down, Button::Cross});
         CHECK(!settings.now.subtitles.empty());
         press({Button::Cross});
-        CHECK(settings.now.subtitles.empty() && settings.now.subtitle_size == 100 && !settings.now.subtitle_box && settings.now.server == "192.168.1.9");
+        CHECK(settings.now.quality == 0 && settings.now.subtitles.empty() && settings.now.subtitle_size == 100 && !settings.now.subtitle_box && settings.now.server == "192.168.1.9");
         for (int n = 0; n < 5; ++n) press({Button::Down, Button::Cross, Button::Right, Button::Square, Button::Triangle});  // the version
         CHECK(shell.take_action().kind == Kind::None);
         // Every page in both languages.
@@ -3243,6 +3279,28 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
             if (preview_dir) write_ppm(std::string(preview_dir) + "/tested.ppm", c);
             other.press(Button::Cross);
             CHECK(other.take_action().stream.url == "https://a/720");
+        }
+        for (const int wish : {720, 480, 1080}) {
+            FakeLibrary same;
+            app::KeptSettings wished("");
+            wished.now.quality = wish;
+            app::Shell other(same, images, font, wished, "test");
+            other.start();
+            settle(other);
+            other.press(Button::Cross);
+            settle(other);
+            auto some = streams;
+            if (wish == 1080) some[4].size = 40000000000 / 4;  // 11 Mbit/s in two hours
+            same.answer(some);
+            settle(other);
+            for (const char* language : {"en", "ar"}) {
+                ui::set_language(language);
+                other.draw(c);
+                if (preview_dir) write_ppm(std::string(preview_dir) + "/wish-" + language + std::to_string(wish) + ".ppm", c);
+            }
+            ui::set_language("");
+            other.press(Button::Cross);
+            CHECK(other.take_action().stream.url == "https://a/720" || wish == 1080);
         }
         for (const Button b : {Button::Right, Button::Cross, Button::Down}) shell.press(b);  // the 720p one
         streams.push_back(stream("1080p, large", "https://b/1080", 1080, 5000000000));
@@ -3529,7 +3587,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.start();
         settle(shell);
         for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
-        for (const Button b : {Button::R1, Button::R1, Button::Down, Button::Down}) shell.press(b);
+        for (const Button b : {Button::R1, Button::R1, Button::Down, Button::Down, Button::Down}) shell.press(b);
         CHECK(!settings.now.torrents);
         shell.press(Button::Cross);
         CHECK(library.torrents && app::load_settings("server-settings.json").torrents);
@@ -3548,7 +3606,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.press(Button::Square);
         shell.press(Button::Left);
         CHECK(settings.translation_key().empty() && !settings.now.translate);
-        for (const Button b : {Button::R1, Button::R1, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
+        for (const Button b : {Button::R1, Button::R1, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
         CHECK(shell.take_action().kind == Kind::AskServer);
         for (const char* address : {"x", " 192.168.1.5 "}) {
             shell.set_server(address);

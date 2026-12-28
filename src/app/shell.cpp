@@ -614,7 +614,7 @@ int Shell::suggestion(const stremio::Details& of, const std::vector<std::string>
     auto tried = before;
     for (const auto& [url, outcome] : tested_)
         if (outcome.gave_up || outcome.wrong) tried.push_back(url);
-    return stremio::suggested(of.streams, stremio::stated_minutes(of.runtime), settings_.now.line_kb * 1000.0, tried, experience_ ? experience_->lessons() : stremio::Lessons{});
+    return stremio::suggested(of.streams, stremio::stated_minutes(of.runtime), settings_.now.line_kb * 1000.0, tried, experience_ ? experience_->lessons() : stremio::Lessons{}, settings_.now.quality);
 }
 
 void Shell::played(const Outcome& outcome) {
@@ -1052,7 +1052,7 @@ void Shell::take_content() {
     if (fresh->id != title_.id || fresh->type != title_.type) return;
     const auto before = details_;
     const auto sorted = std::make_shared<stremio::Details>(*fresh);
-    stremio::order_streams(sorted->streams, settings_.now.streams);
+    stremio::order_streams(sorted->streams, settings_.now.streams, settings_.now.quality);
     suggested_ = suggestion(*sorted, tried_);
     if (suggested_ > 0 && settings_.now.streams == stremio::StreamOrder::Best) {
         const auto first = sorted->streams.begin();
@@ -1785,6 +1785,12 @@ void Shell::draw_front(Canvas& c) {
         line = playable ? line_start() + lead + stream_facts(s, stremio::needed_rate(s, stremio::stated_minutes(details_->runtime))) + dot() + isolated(s.addon)
                         : tr("None of these " + std::to_string(streams.size()) + " can be played here");
         color = playable ? kGood : loading ? kMuted : kBad;
+        // Why it is not what was wished for.
+        const int wish = settings_.now.quality;
+        if (playable && !loading && next == suggested_ && !s.last && stremio::away_from(wish, s.height) != 0) {
+            const bool there = std::any_of(streams.begin(), streams.end(), [wish](const auto& o) { return !o.url.empty() && o.height > 0 && stremio::away_from(wish, o.height) == 0; });
+            line += dot() + tr((there ? "Not recommended here: " : "Not found: ") + std::to_string(wish) + "p");
+        }
     }
     c.text(font_, kMargin, kTop + kHigh + 44, 24, color, line, c.width() - kMargin);
 

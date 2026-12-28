@@ -18,7 +18,7 @@ namespace {
 enum Setting {
     kSubtitles, kSubtitleSize, kSubtitleColor, kSubtitleBox, kTranslate,
     kSound, kSoundDelay, kNextEpisode,
-    kStreamOrder, kChangeSource, kTorrents, kServer,
+    kQuality, kStreamOrder, kChangeSource, kTorrents, kServer,
     kLanguage, kMotion, kReset, kVersion
 };
 struct Page {
@@ -28,7 +28,7 @@ struct Page {
 const std::vector<Page>& pages() {
     static const std::vector<Page> all{{"Subtitles", {kSubtitles, kSubtitleSize, kSubtitleColor, kSubtitleBox, kTranslate}},
                                        {"Sound and playing", {kSound, kSoundDelay, kNextEpisode}},
-                                       {"Sources", {kStreamOrder, kChangeSource, kTorrents, kServer}},
+                                       {"Sources", {kQuality, kStreamOrder, kChangeSource, kTorrents, kServer}},
                                        {"System", {kLanguage, kMotion, kReset, kVersion}}};
     return all;
 }
@@ -116,6 +116,12 @@ Shell::SettingLine Shell::setting_line(int which) const {
                    SoundMenu::kMostDelay, (s.sound_delay > 0 ? "+" : "") + std::to_string(s.sound_delay) + " ms");
             break;
         case kNextEpisode: choice("Next episode", "Ten seconds after the end, when it has the same stream", {"Plays by itself", "Waits for Cross"}, !s.next_episode); break;
+        case kQuality: {
+            const auto at = std::find(std::begin(stremio::kWishes), std::end(stremio::kWishes), s.quality) - std::begin(stremio::kWishes);
+            choice("Preferred quality", "Another one is taken when a title does not have it, or when it is too heavy for your line. This console shows at most 1080p",
+                   {"The best that works", "1080p", "720p", "480p"}, static_cast<int>(at));
+            break;
+        }
         case kStreamOrder:
             choice("Order of the streams", "By what the add-ons say about them", {"Best picture first", "Smallest file first", "As the add-ons list them"}, static_cast<int>(s.streams));
             break;
@@ -163,6 +169,7 @@ void Shell::set_setting(int which, int to) {
         case kSound: s.sound = language_at(to); break;
         case kSoundDelay: s.sound_delay = to; break;
         case kNextEpisode: s.next_episode = to == 0; break;
+        case kQuality: s.quality = stremio::kWishes[to]; break;
         case kStreamOrder: s.streams = static_cast<stremio::StreamOrder>(to); break;
         case kChangeSource: s.change_source = to == 0; break;
         case kTorrents: library_.set_torrents(s.torrents = to != 0); break;

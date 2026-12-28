@@ -158,6 +158,10 @@ constexpr Entry kWords[] = {
     {"Stremio has ended this session. Sign out, then in again.", "أنهى Stremio هذه الجلسة. سجّل الخروج ثم الدخول من جديد."},
     {"Not signed in: the history of this console could not be put aside.", "لم يتم الدخول: تعذّر حفظ سجل هذا الجهاز جانباً."},
     // Settings
+    {"Preferred quality", "الجودة المفضلة"}, {"The best that works", "أفضل ما يعمل"},
+    {"Another one is taken when a title does not have it, or when it is too heavy for your line. This console shows at most 1080p",
+     "تُؤخذ جودة أخرى إن لم تتوفر هذه، أو كانت أثقل من اتصالك. أقصى ما يعرضه هذا الجهاز 1080p"},
+    {"Not recommended here: {0}", "غير منصوح به هنا: {0}"}, {"Not found: {0}", "غير متوفر: {0}"},
     {"Sound and playing", "الصوت والتشغيل"}, {"Sources", "المصادر"}, {"System", "النظام"},
     {"Language of the subtitles", "لغة الترجمة"}, {"Colour of the subtitles", "لون الترجمة"}, {"Yellow is easier to read over bright pictures", "الأصفر أسهل قراءة فوق الصور الفاتحة"},
     {"White", "أبيض"}, {"Yellow", "أصفر"}, {"Behind the subtitles", "خلفية الترجمة"}, {"A black box helps when the picture is restless", "الإطار الأسود يفيد عندما تكون الصورة مزدحمة"},

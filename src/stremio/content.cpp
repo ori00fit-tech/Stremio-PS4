@@ -195,7 +195,15 @@ double needed_rate(const Stream& s, int minutes) {
 
 std::string source_of(const Stream& s) { return s.addon + (s.server ? " / server" : s.torrent ? " / torrent" : " / link"); }
 
-int suggested(const std::vector<Stream>& streams, int minutes, double line, const std::vector<std::string>& tried, const Lessons& lessons) {
+int away_from(int wish, int height) {
+    // 540 and 576 lines are as good as 480.
+    const auto kind = [](int h) { return h > kMostHeight ? 4 : h >= 1080 ? 3 : h >= 720 ? 2 : h >= 480 ? 1 : 0; };
+    const int is = kind(height), wished = kind(wish);
+    if (wish == 0 || is == wished) return 0;
+    return is == 0 ? 9 : is < wished ? wished - is : 3 + is - wished;
+}
+
+int suggested(const std::vector<Stream>& streams, int minutes, double line, const std::vector<std::string>& tried, const Lessons& lessons, int wish) {
     // Until it is measured, what a console has shown to work. Above the second one nothing
     // has been, unless it played well here: heavier films are not suggested, whatever the line.
     constexpr double kUnmeasured = 8, kProven = 12;
@@ -213,8 +221,11 @@ int suggested(const std::vector<Stream>& streams, int minutes, double line, cons
     };
     const auto better = [&](const Stream& a, const Stream& b) {
         if (a.last != b.last) return a.last;
-        if (fits(a) != fits(b)) return fits(a) > fits(b);
+        const int fits_a = fits(a), fits_b = fits(b);
+        if (wish == 0 ? fits_a != fits_b : (fits_a == 0) != (fits_b == 0)) return fits_a > fits_b;
         if (poor(a) != poor(b)) return poor(b);
+        if (const int far_a = away_from(wish, a.height), far_b = away_from(wish, b.height); far_a != far_b) return far_a < far_b;
+        if (fits_a != fits_b) return fits_a > fits_b;
         if (a.height != b.height) return a.height > b.height;
         const bool shared_a = a.server || a.torrent, shared_b = b.server || b.torrent;
         if (shared_a != shared_b) return shared_b;
@@ -228,7 +239,7 @@ int suggested(const std::vector<Stream>& streams, int minutes, double line, cons
     return best;
 }
 
-void order_streams(std::vector<Stream>& streams, StreamOrder order) {
+void order_streams(std::vector<Stream>& streams, StreamOrder order, int wish) {
     const auto group = [&](const Stream& s) { 
         const bool weak = (s.server || s.torrent) && s.sharing >= 0 && s.sharing < kFewSharing;
         return s.url.empty() ? 2 : order != StreamOrder::AsListed && (weak || s.height > kMostHeight || !s.codec.empty()) ? 1 : 0;
@@ -236,6 +247,8 @@ void order_streams(std::vector<Stream>& streams, StreamOrder order) {
     std::stable_sort(streams.begin(), streams.end(), [&](const Stream& a, const Stream& b) {
         if (group(a) != group(b)) return group(a) < group(b);
         if (group(a) == 2 || order == StreamOrder::AsListed) return false;
+        if (order == StreamOrder::Best && a.height > 0 && b.height > 0)
+            if (const int far_a = away_from(wish, a.height), far_b = away_from(wish, b.height); far_a != far_b) return far_a < far_b;
         if (order == StreamOrder::Best && a.height != b.height) return a.height > b.height;
         if (a.size == b.size) return false;
         if (a.size == 0 || b.size == 0) return b.size == 0;

@@ -29,6 +29,7 @@ struct Settings {
     bool motion = true;  // of the screens: gliding and fading
     std::string language;  // of the screens: "en", "ar" or "" for that of the console
     bool subtitle_yellow = false, subtitle_box = false;  // else white, with a dark edge
+    int quality = 0;     // the height that is preferred, one of stremio::kWishes; 0: the best that works
 };
 
 // After a film: a slow one alone does not say much about the line, several do.
