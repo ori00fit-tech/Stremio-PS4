@@ -28,7 +28,7 @@ Experience::Experience(std::string path) : path_(std::move(path)) {
 
 void Experience::add(const stremio::Stream& stream, const Outcome& o) {
     if (stream.local || (!o.started && !o.gave_up)) return;  // the user went back at once
-    Played p{stremio::source_of(stream), o.started, 0, false};
+    Played p{stremio::source_of(stream), o.started && !o.gave_up, 0, false};
     // One stall can be a moment of the line. More than one in five minutes disturbs.
     const uint64_t minutes = o.watched_s / 60;
     const bool dropped = o.dropped * 100 > o.shown;

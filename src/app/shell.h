@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,6 +27,8 @@ public:
         std::string title;       // Play: for the player's screen
         uint64_t start_ms = 0;   // Play
         bool others = false;     // Play: play_another() has one
+        bool by_itself = false;  // Play: it may be left for that without asking
+        bool again = false;      // Play: it comes after one that was left
     };
 
     Shell(stremio::Library& library, ui::Images& images, const ui::Font& font, KeptSettings& settings, std::string version)
@@ -41,7 +44,9 @@ public:
     // The film of the last Play was seen to its end: goes to the next episode, if any.
     void finished();
     // The last Play did not start, and the user wants the next best source.
-    void play_another();
+    // After play() said that it wants another source. `at_ms`: where the film goes on, below 0:
+    // where it would begin. `by_itself`: nobody asked for it.
+    void play_another(int64_t at_ms = -1, bool by_itself = false);
     // What became of the last Play: for the next suggestion.
     void played(const Outcome& outcome);
     void set_experience(std::unique_ptr<Experience> experience) { experience_ = std::move(experience); }
@@ -174,6 +179,9 @@ private:
     int addon_at_ = 0, setting_at_ = 0;
     bool installing_ = false;
 
+    int changes_ = 0;            // of the source, without a button
+    bool ours_ = false;          // the one that plays was suggested, not picked by the user
+    std::map<std::string, Outcome> tested_;  // by address, since the start of the application
     int suggested_ = -1;         // stream, -1: none
     std::vector<std::string> tried_;  // addresses of this title that did not start
     bool from_start_ = false;    // the last Play

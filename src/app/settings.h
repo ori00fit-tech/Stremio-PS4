@@ -17,6 +17,7 @@ struct Settings {
     int subtitle_size = 100;   // percent
     std::string sound;         // name of the language, "": as in the film
     bool next_episode = true;  // plays by itself
+    bool change_source = true;  // when the suggested one does not carry the film, without asking
     int sound_delay = 0;       // ms
     stremio::StreamOrder streams = stremio::StreamOrder::Best;
     // This console gets torrents itself. Only when the user wants it: the others see its

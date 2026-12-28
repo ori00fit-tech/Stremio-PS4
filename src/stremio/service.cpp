@@ -5,6 +5,7 @@
 
 #include "nlohmann/json.hpp"
 #include "platform/files.h"
+#include "stremio/release.h"
 #include "stremio/stremio_core.h"
 
 namespace stremio {
@@ -244,6 +245,7 @@ void Service::answer(network::Web& web, const Request& request) {
             reply.body = std::move(kept);
         }
     }
+    if (reply.status == 200 && request.url.find("/subtitles/") != std::string::npos) reply.body = with_release_names(reply.body);
     const std::string& body = reply.status ? reply.body : reply.error;
     // Whether a code was confirmed is asked every few seconds.
     if (!secret || request.method != "GET" || reply.status != 200) options_.log("web: " + where + " -> " + std::to_string(reply.status) + " " + source + ", " +

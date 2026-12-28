@@ -16,6 +16,7 @@
 #include "platform/memory_ps4.h"
 #include "player/local_io_ps4.h"
 #include "server/direct_io.h"
+#include "stremio/release.h"
 #include "torrent/link.h"
 #include "ui/theme.h"
 #include "ui/words.h"
@@ -25,6 +26,8 @@ namespace {
 using State = player::VideoPlayer::State;
 constexpr uint64_t kSecond = 1000 * 1000;
 constexpr uint64_t kBarTime = 4 * kSecond;
+constexpr uint64_t kFirstSubtitles = 2 * kSecond, kBetterSubtitles = 4 * kSecond, kLateSubtitles = 15 * kSecond;
+constexpr uint64_t kLineCheck = 10 * kSecond;
 constexpr uint64_t kSeekDelay = 400 * 1000;  // also before fetching subtitles
 constexpr uint64_t kLogEvery = 300ull * 1000 * 1000;  // a line about a long film
 constexpr size_t kMaxDropped = 4;
@@ -48,13 +51,19 @@ std::vector<SubtitleChoice> film_subtitles(const std::vector<player::Track>& tra
 }  // namespace
 
 bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms,
-                        Listener& listener, bool others) {
-    stop_ = offered_ = another_ = false;
-    others_ = others;
+                        Listener& listener, Sources sources) {
+    stop_ = offered_ = another_ = by_itself_ = stand_in_ = false;
+    others_ = sources.others, may_change_ = sources.others && sources.by_itself, again_ = sources.again;
+    source_watch_ = {};
+    verdict_ = SourceWatch::Verdict::Fine;
+    check_at_us_ = started_at_us_ = 0;
+    line_away_ = false;
+    film_name_ = stream.name + " " + stream.description;
     local_ = stream.local;
     download_at_us_ = 0;
     target_ms_ = -1;
     note_.clear();
+    notice_until_us_ = 0;
     subtitles_ = {};
     subtitles_decided_ = menu_drawn_ = facts_drawn_ = tone_mapped_ = false;
     draw_ms_ = 0;
@@ -68,6 +77,7 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
               stream.local ? "a file" : stream.torrent ? "others who share it" : network::server_of(stream.url).c_str(), static_cast<unsigned long>(stream.subtitles.size()), start_ms);
     const bool finished = loop(stream, title, start_ms, listener);
     drop_download();
+    drop_check();
     return finished;
 }
 
@@ -91,7 +101,8 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
                         Listener& listener) {
     outcome_ = {};
     auto canvas = display_.canvas();
-    draw_player_page(canvas, font_, title, "Opening...", "", false);
+    const std::string opening = again_ ? "Trying another source..." : "Opening...";
+    draw_player_page(canvas, font_, title, opening, "", false);
     display_.present();
 
     std::unique_ptr<torrent::Torrent> torrent;
@@ -180,22 +191,27 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         pad_.poll();
         if (menu_open()) press_menu(pad_.pressed());
         else press(pad_.pressed());
-        if (started) collect_subtitles(stream, listener);
+        if (started) {
+            collect_subtitles(stream, listener);
+            decide_subtitles(now);
+        }
+        if (others_ && judge(stream, started, started && !player_.paused() && target_ms_ < 0 && now > picture_at + kSlow, torrent.get(), now)) stop_ = another_ = by_itself_ = true;
         manage_download();
         if (now > news_at + kSecond / 2) {
             news_at = now, latest = news();
             if (torrent) fastest = std::max(fastest, torrent->stats().bytes_a_second);
         }
-        const bool offer = others_ && !started && now - opened_at > kPatience;
+        const bool offer = others_ && !started && (now - opened_at > kPatience || verdict_ != SourceWatch::Verdict::Fine);
         if (const std::string text = started ? "" : io.server_busy() ? "The server is busy, trying again..." : latest; !started && (text != opening_text || offer != offered_)) {
             opening_text = text;
             offered_ = offer;
-            draw_player_page(canvas, font_, title, "Opening...", text, false, offer);
+            draw_player_page(canvas, font_, title, opening, text, false, offer);
             display_.present();
         }
         if (target_ms_ >= 0 && now > target_set_us_ + kSeekDelay) {
             player_.seek(static_cast<uint64_t>(target_ms_));
             jumped = true;
+            source_watch_.jumped(now);
             target_ms_ = -1;
         }
 
@@ -204,6 +220,8 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         if (fresh) {
             if (!started) {
                 started = true;
+                started_at_us_ = now;
+                if (torrent) film_name_ += " " + torrent->file_name();
                 first_picture_ms_ = (now - opened_at) / 1000;
                 logged_at = now - kLogEvery + 15 * kSecond;  // soon for the first time
                 bar_until_us_ = now + kBarTime;
@@ -259,7 +277,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             }
         }
         const bool waiting = started && !player_.paused() && now > picture_at + kSlow;
-        const bool bar = started && !menu_open() && (player_.paused() || waiting || target_ms_ >= 0 || now < bar_until_us_);
+        const bool bar = started && !menu_open() && (player_.paused() || waiting || target_ms_ >= 0 || now < bar_until_us_ || verdict_ != SourceWatch::Verdict::Fine);
         if (fresh) {
             // In black bars below the picture if there are any, but above ours.
             const int bottom = std::min(canvas.height() - 48, bar ? canvas.height() - kPlayerBar - 8 : canvas.height());
@@ -283,7 +301,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             b.sound = sound_name();
             b.subtitles = subtitles_name();
             b.speed = player_.speed();
-            b.note = !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : !latest.empty() ? latest : local_ ? "Waiting for the disk..." : "Waiting for the network...";
+            b.note = line_away_ ? "Waiting for the network..." : verdict_ != SourceWatch::Verdict::Fine ? "This source is too slow for the film. R3: another source" : now < notice_until_us_ ? notice_ : !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : !latest.empty() ? latest : local_ ? "Waiting for the disk..." : "Waiting for the network...";
             draw_player_bar(canvas, font_, b);
             bar_drawn_at = now;
         }
@@ -320,7 +338,9 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     player_.close();
     const auto s = player_.stats();
     outcome_.started = started;
-    outcome_.gave_up = !started && (failed || another_);
+    outcome_.gave_up = another_ || (!started && failed);
+    outcome_.position_ms = started ? position : start_ms;
+    outcome_.speed_mbit = fastest * 8 / 1e6;
     outcome_.mbit_a_second = rates_seen ? rates / rates_seen : 0;
     outcome_.shown = s.video_frames, outcome_.dropped = s.dropped_frames, outcome_.stalls = s.stalls;
     const auto net = io.stats();
@@ -376,6 +396,17 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
 
 void PlayerScreen::show_failure(const std::string& title, const std::string& error, const std::string& detail) {
     auto canvas = display_.canvas();
+    if (may_change_ && !stop_) {
+        draw_player_page(canvas, font_, title, "Trying another source...", error, false);
+        display_.present();
+        if (line_works()) {
+            app::logf("play: another source, by itself");
+            another_ = by_itself_ = true;
+            return;
+        }
+        canvas = display_.canvas();
+        if (stop_) return;
+    }
     draw_player_page(canvas, font_, title, "This stream cannot be played", error + (detail.empty() ? "" : "\n" + detail), true, others_);
     display_.present();
     do {
@@ -390,6 +421,7 @@ void PlayerScreen::press(uint32_t pressed) {
     if (pressed & ORBIS_PAD_BUTTON_CIRCLE) stop_ = true;
     if (player_.state() == State::Opening && offered_ && (pressed & ORBIS_PAD_BUTTON_TRIANGLE)) stop_ = another_ = true;
     if (player_.state() != State::Playing) return;
+    if (others_ && verdict_ != SourceWatch::Verdict::Fine && (pressed & ORBIS_PAD_BUTTON_R3)) stop_ = another_ = true;
     bar_until_us_ = platform::now_us() + kBarTime;
     if (pressed & ORBIS_PAD_BUTTON_CROSS) player_.set_paused(!player_.paused());
     if (pressed & ORBIS_PAD_BUTTON_LEFT) jump(-10000);
@@ -459,9 +491,11 @@ void PlayerScreen::collect_subtitles(const stremio::Stream& stream, Listener& li
     if (fresh == addon_subtitles_) return;
     addon_subtitles_ = std::move(fresh);
     std::vector<SubtitleChoice> all = film_subtitles(player_.info().subtitles);
+    const double fps = player_.info().picture_us > 0 ? 1e6 / static_cast<double>(player_.info().picture_us) : 0;
     const auto add = [&](const stremio::Subtitles& s) {
         const SubtitleChoice c{SubtitleChoice::Kind::File, -1, s.url, language_name(s.language),
-                               (s.addon.empty() ? "With the stream" : s.addon) + (s.label.empty() ? "" : ": " + s.label)};
+                               (s.addon.empty() ? "With the stream" : s.addon) + (s.label.empty() ? "" : ": " + s.label),
+                               s.label.empty() ? 0 : stremio::release_match(film_name_, s.label, fps)};
         if (std::none_of(all.begin(), all.end(), [&](const auto& o) { return o.same(c); })) all.push_back(c);
     };
     for (const auto& s : stream.subtitles) add(s);
@@ -470,14 +504,52 @@ void PlayerScreen::collect_subtitles(const stremio::Stream& stream, Listener& li
         for (const auto& s : addon_subtitles_->files) add(s);
     app::logf("play: %lu subtitles to choose from%s", static_cast<unsigned long>(all.size()),
               ours && addon_subtitles_->loading ? ", more to come" : "");
+    // Those made for this release first; the film's own tracks stay before them.
+    std::stable_sort(all.begin(), all.end(), [](const auto& a, const auto& b) {
+        if (a.kind != b.kind) return a.kind == SubtitleChoice::Kind::Track;
+        return a.match > b.match;
+    });
+    more_subtitles_ = !local_ && (!ours || addon_subtitles_->loading);
     menu_.set_choices(std::move(all), ours && addon_subtitles_->loading);
     menu_dirty_ = true;
-    if (subtitles_decided_) return;
-    if (const SubtitleChoice* found = choice_for(menu_.choices(), settings_.subtitles)) {
+}
+
+// Without waiting for slow add-ons for long, but not the first file that comes either:
+// a better one may be a moment behind it.
+void PlayerScreen::decide_subtitles(uint64_t now) {
+    if (subtitles_decided_ || settings_.subtitles.empty() || !addon_subtitles_) return;
+    const std::string& wanted = settings_.subtitles;
+    const uint64_t waited = now - started_at_us_;
+    const bool all_here = !more_subtitles_;
+    const SubtitleChoice* found = choice_for(menu_.choices(), wanted);
+    if (found && found->match <= stremio::kWrongEpisode) found = nullptr;
+    if (found) {
+        if (found->kind == SubtitleChoice::Kind::File && !all_here && waited < kBetterSubtitles) return;
         subtitles_decided_ = true;
+        stand_in_ = false;
+        app::logf("play: subtitles fit by %d", found->match);
         show_subtitles(*found);
         menu_.set_chosen(subtitles_);
+        return;
     }
+    if (subtitles_.kind != SubtitleChoice::Kind::Off || (!all_here && waited < kLateSubtitles) || waited < kFirstSubtitles) return;
+    const SubtitleChoice* const english = wanted == "English" ? nullptr : choice_for(menu_.choices(), "English");
+    const bool use_english = english && english->match > stremio::kWrongEpisode;
+    if (stand_in_ && !use_english) return;  // told already
+    // Who understands what is said needs none.
+    const int sound = player_.audio_track();
+    const auto& sounds = player_.info().audio;
+    if (sound >= 0 && sound < static_cast<int>(sounds.size()) && language_name(sounds[static_cast<size_t>(sound)].language) == wanted) return;
+    stand_in_ = true;  // the wanted ones may still come
+    app::logf("play: no subtitles in the wanted language");
+    if (use_english) {
+        show_subtitles(*english);
+        menu_.set_chosen(subtitles_);
+        notice_ = "No subtitles in " + wanted + " were found. These are in English";
+    } else {
+        notice_ = "No subtitles in " + wanted + " were found";
+    }
+    notice_until_us_ = bar_until_us_ = now + 2 * kBarTime;
 }
 
 void PlayerScreen::show_subtitles(const SubtitleChoice& choice) {
@@ -584,6 +656,71 @@ void PlayerScreen::Download::run(const std::string& url, const std::string& lang
         if (error.empty() && cues.empty()) error = "no text in it";
     }
     done = true;
+}
+
+void PlayerScreen::LineCheck::start() {
+    // The lists of Stremio itself; without them nothing else would go on either.
+    const bool ok = thread.start("line", 256 * 1024, [this] {
+        answered = web.get("https://v3-cinemeta.strem.io/manifest.json", 1024 * 1024).status != 0;
+        done = true;
+    });
+    if (!ok) done = true;
+}
+
+void PlayerScreen::drop_check() {
+    checks_.erase(std::remove_if(checks_.begin(), checks_.end(), [](const auto& c) { return c->done.load(); }), checks_.end());
+    if (!check_) return;
+    check_->stop();
+    checks_.push_back(std::move(check_));
+}
+
+bool PlayerScreen::line_works() {
+    drop_check();
+    check_ = std::make_unique<LineCheck>(http_);
+    check_->start();
+    const uint64_t since = platform::now_us();
+    while (!check_->done && !stop_ && platform::now_us() - since < kLineCheck) {
+        sceKernelUsleep(10000);
+        pad_.poll();
+        stop_ = (pad_.pressed() & ORBIS_PAD_BUTTON_CIRCLE) != 0;
+    }
+    const bool works = check_->done && check_->answered && !stop_;
+    drop_check();
+    return works;
+}
+
+bool PlayerScreen::judge(const stremio::Stream& stream, bool started, bool waiting, const torrent::Torrent* torrent, uint64_t now) {
+    SourceWatch::Moment m;
+    m.now_us = now;
+    m.started = started;
+    m.paused = started && player_.paused();
+    m.waiting = waiting;
+    if (started) m.ahead_ms = player_.stats().ahead_video_ms;
+    if (torrent) {
+        m.speed = torrent->stats().bytes_a_second;
+        const auto file = torrent->film();
+        if (const uint64_t ms = player_.duration_ms(); started && file && ms) m.needed = static_cast<double>(file->size()) * 1000 / static_cast<double>(ms);
+    }
+    const auto before = verdict_;
+    verdict_ = source_watch_.at(m);
+    if (verdict_ != before)
+        app::logf("source: %s, %.1f of %.1f MB a second, %lu ms ahead", verdict_ == SourceWatch::Verdict::Fine ? "fine" : verdict_ == SourceWatch::Verdict::Weak ? "weak" : "bad",
+                  m.speed / 1e6, m.needed / 1e6, m.ahead_ms);
+    if (verdict_ == SourceWatch::Verdict::Fine) line_away_ = false;
+    if (verdict_ != SourceWatch::Verdict::Bad || !may_change_ || stream.server) return false;
+    if (!check_) {
+        if (now < check_at_us_) return false;
+        check_ = std::make_unique<LineCheck>(http_);
+        check_->start();
+        return false;
+    }
+    if (!check_->done) return false;
+    const bool works = check_->answered;
+    line_away_ = !works;
+    drop_check();
+    check_at_us_ = now + kLineCheck;
+    app::logf("source: %s", works ? "the network works, trying another one" : "the network is away, waiting");
+    return works;
 }
 
 void PlayerScreen::ServerWatch::start(const std::string& film) {

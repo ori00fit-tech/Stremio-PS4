@@ -13,7 +13,9 @@ namespace app {
 // One film, as the player saw it.
 struct Outcome {
     bool started = false;       // it showed a picture
-    bool gave_up = false;       // it failed before that, or the user left it for another source
+    bool gave_up = false;       // it failed before that, or it was left for another source
+    uint64_t position_ms = 0;   // where it was left
+    double speed_mbit = 0;      // the most that arrived, 0: not measured
     uint64_t watched_s = 0;     // without pauses
     double mbit_a_second = 0;   // of the pictures, on average; 0: not measured
     uint32_t shown = 0, dropped = 0, stalls = 0;

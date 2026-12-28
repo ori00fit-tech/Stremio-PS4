@@ -17,6 +17,7 @@ struct SubtitleChoice {
     std::string url;       // File
     std::string language;  // its name
     std::string label;     // where it comes from
+    int match = 0;         // File: see stremio::release_match()
 
     bool same(const SubtitleChoice& o) const { return kind == o.kind && track == o.track && url == o.url; }
 };

@@ -9,6 +9,7 @@
 #include "app/player_view.h"
 #include "app/settings.h"
 #include "app/sound_menu.h"
+#include "app/source_watch.h"
 #include "app/subtitle_menu.h"
 #include "input/pad_ps4.h"
 #include "network/http_ps4.h"
@@ -45,12 +46,18 @@ public:
     };
 
     // Returns when the user stops it or it ends; true when it was seen to its end.
-    // `others`: there are more sources to offer when this one does not start.
-    bool play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms, Listener& listener, bool others = false);
+    struct Sources {
+        bool others = false;     // there are more to offer when this one does not carry the film
+        bool by_itself = false;  // and it may be left for them without asking
+        bool again = false;      // it comes after one that was left
+    };
+    bool play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms, Listener& listener, Sources sources);
+    bool play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms, Listener& listener) { return play(stream, title, start_ms, listener, Sources()); }
     // What became of the last one.
     const Outcome& outcome() const { return outcome_; }
     // The user left the last one for another source.
     bool wants_another() const { return another_; }
+    bool left_by_itself() const { return by_itself_; }
 
 private:
     // A subtitle file of the add-on, fetched on a thread of its own.
@@ -82,6 +89,21 @@ private:
         platform::Thread thread;  // last
     };
 
+    // Whether it is the network that is away, and not the source.
+    struct LineCheck {
+        explicit LineCheck(network::HttpClient& http) : web(http) {}
+        void start();
+        void stop() { web.cancel(); }
+
+        network::ConsoleWeb web;
+        std::atomic<bool> done{false}, answered{false};
+        platform::Thread thread;  // last
+    };
+    void drop_check();
+    // Once the source is given up: true when the film is to go on with another one.
+    bool judge(const stremio::Stream& stream, bool started, bool waiting, const torrent::Torrent* torrent, uint64_t now);
+    bool line_works();  // waits for the answer
+
     // What the film comes from, instead of the network.
     std::unique_ptr<torrent::Torrent> start_torrent(const std::string& link);
 
@@ -94,6 +116,7 @@ private:
     bool menu_open() const { return menu_.is_open() || sounds_.is_open(); }
     void collect_subtitles(const stremio::Stream& stream, Listener& listener);
     void show_subtitles(const SubtitleChoice& choice);
+    void decide_subtitles(uint64_t now);
     void draw_menu(ui::Canvas& canvas, bool fresh);
     void draw_facts(ui::Canvas& canvas, bool fresh);
     PlayerFacts facts(const network::NetworkIo& io, const torrent::Torrent* torrent) const;
@@ -119,6 +142,14 @@ private:
     bool stop_ = false;
     bool local_ = false;  // the film is a file
     bool others_ = false, offered_ = false, another_ = false;  // sources
+    bool may_change_ = false, again_ = false;  // see Sources
+    bool by_itself_ = false;                   // another_, without a button
+    SourceWatch source_watch_;
+    SourceWatch::Verdict verdict_ = SourceWatch::Verdict::Fine;
+    std::unique_ptr<LineCheck> check_;
+    std::vector<std::unique_ptr<LineCheck>> checks_;  // still ending
+    uint64_t check_at_us_ = 0;  // not before
+    bool line_away_ = false;    // the last answer
     uint64_t bar_until_us_ = 0;
     int64_t target_ms_ = -1;       // where Left and Right lead to, -1: nowhere
     uint64_t target_set_us_ = 0;   // carried out a moment after the last press
@@ -128,6 +159,10 @@ private:
     SoundMenu sounds_;  // never both
     SubtitleChoice subtitles_;       // what is shown
     bool subtitles_decided_ = false; // by the user, or found in the language of last time
+    bool more_subtitles_ = false;    // add-ons that have not answered
+    bool stand_in_ = false;          // they are in another language than the wanted one
+    uint64_t started_at_us_ = 0;     // the first picture
+    std::string film_name_;          // all that is said about its release
     int subtitle_delay_ms_ = 0;
     std::shared_ptr<const stremio::AddonSubtitles> addon_subtitles_;  // those in the menu
     bool menu_drawn_ = false, menu_dirty_ = false;
@@ -140,6 +175,8 @@ private:
     bool tone_mapped_ = false;
     uint64_t download_at_us_ = 0;  // when the chosen file is to be fetched, 0: no more
     std::string note_;             // about the subtitles
+    std::string notice_;           // the same, for a moment
+    uint64_t notice_until_us_ = 0;
 };
 
 }  // namespace app

@@ -21,10 +21,11 @@ constexpr int kRowsTop = 128, kFooter = 72;
 constexpr int kListRow = 84, kListGap = 8, kListRows = 5;
 const char* const kMenu[] = {"Library", "Watch history", "Add-ons", "Account", "Settings", "Films from USB", "Load everything again", "Test screens", "Close the application"};
 constexpr int kMenuCount = 9;
-enum Setting { kLanguage, kSubtitles, kSubtitleSize, kSound, kNextEpisode, kStreamOrder, kTorrents, kServerSetting, kSettingCount };
+enum Setting { kLanguage, kSubtitles, kSubtitleSize, kSound, kNextEpisode, kStreamOrder, kChangeSource, kTorrents, kServerSetting, kSettingCount };
 constexpr int kFilmRows = 7, kAddonRows = 7;  // on the screen
 constexpr uint64_t kSecondUs = 1000 * 1000, kNextEpisodeUs = 10 * kSecondUs;
 constexpr uint64_t kFirstAgainUs = 20 * kSecondUs;  // then twice as long, up to eight times
+constexpr int kMostChanges = 3;  // of the source, without a button
 constexpr int kMostInARow = 4;  // then somebody has to be there
 constexpr uint64_t kCheckCodeUs = 4000 * 1000, kCodeLivesUs = 600ull * 1000 * 1000;
 
@@ -399,6 +400,7 @@ void Shell::press_settings(Button button) {
     if (setting_at_ == kSound) s.sound = next_language(s.sound, step);
     if (setting_at_ == kNextEpisode) s.next_episode = !s.next_episode;
     if (setting_at_ == kStreamOrder) s.streams = static_cast<stremio::StreamOrder>((static_cast<int>(s.streams) + step + 3) % 3);
+    if (setting_at_ == kChangeSource) s.change_source = !s.change_source;
     if (setting_at_ == kTorrents) {
         s.torrents = !s.torrents;
         library_.set_torrents(s.torrents);
@@ -546,6 +548,10 @@ void Shell::play(bool from_start) {
     action_.stream = played_ = stream;
     action_.start_ms = from_start ? 0 : resume_ms();
     from_start_ = from_start;
+    ours_ = stream_at_ == suggested_;
+    changes_ = 0;
+    action_.again = false;
+    action_.by_itself = ours_ && settings_.now.change_source;
     auto left = tried_;
     left.push_back(stream.url);
     action_.others = suggestion(*details_, left) >= 0;
@@ -553,22 +559,35 @@ void Shell::play(bool from_start) {
     if (!episode_.empty()) action_.title += "  \u00b7  " + episode_name_;
 }
 
-int Shell::suggestion(const stremio::Details& of, const std::vector<std::string>& tried) const {
+int Shell::suggestion(const stremio::Details& of, const std::vector<std::string>& before) const {
+    // Nor what was given up here since the application began.
+    auto tried = before;
+    for (const auto& [url, outcome] : tested_)
+        if (outcome.gave_up) tried.push_back(url);
     return stremio::suggested(of.streams, stremio::stated_minutes(of.runtime), settings_.now.line_kb * 1000.0, tried, experience_ ? experience_->lessons() : stremio::Lessons{});
 }
 
 void Shell::played(const Outcome& outcome) {
     if (experience_) experience_->add(played_, outcome);
+    if ((outcome.started || outcome.gave_up) && !played_.local) tested_[played_.url] = outcome;
 }
 
-void Shell::play_another() {
+void Shell::play_another(int64_t at_ms, bool by_itself) {
     if (screen_ != Screen::Title || !title_ready() || shows_episodes()) return;
     tried_.push_back(played_.url);
     const int next = suggestion(*details_, tried_);
     if (next < 0) return show_message("There is no other source to suggest.");
-    stream_at_ = next;
+    stream_at_ = suggested_ = next;
     stream_chosen_ = true;
+    const int changes = changes_ + by_itself;
+    const bool ours = ours_;
     play(from_start_);
+    if (action_.kind != Action::Kind::Play) return;
+    changes_ = changes, ours_ = ours;
+    if (at_ms >= 0) action_.start_ms = static_cast<uint64_t>(at_ms);
+    action_.again = true;
+    // Not from one to the next for ever: then it is the line, or the film.
+    action_.by_itself = ours && settings_.now.change_source && changes_ < kMostChanges;
     dirty_ = true;
 }
 
@@ -1052,6 +1071,15 @@ void Shell::draw_title(Canvas& c) {
 
 namespace {
 // Only what the add-on says.
+// What was seen of a source here, "" for nothing worth telling.
+std::string tested_text(const Outcome& o) {
+    const std::string how = !o.started ? "Did not start here" : o.gave_up || (o.stalls >= 3 && o.stalls > o.watched_s / 300) ? "Too slow here" : o.watched_s >= 60 ? "Played well here" : "";
+    if (how.empty() || o.speed_mbit <= 0) return tr(how);
+    char speed[32];
+    std::snprintf(speed, sizeof speed, "%.1f Mbit/s", o.speed_mbit);
+    return tr(how + ", " + speed);
+}
+
 std::string stream_facts(const stremio::Stream& s, double rate) {
     std::vector<std::string> parts{s.height ? std::to_string(s.height) + "p" : tr("unknown quality")};
     if (s.height > stremio::kMostHeight) parts.push_back(tr("too large for this console"));
@@ -1119,9 +1147,15 @@ void Shell::draw_streams(Canvas& c, int y) {
         const bool best = i == suggested_;
         const std::string facts = playable ? line_start() + (best ? tr(s.last ? "Last time" : "Recommended") + ": " : "") +
                                                  stream_facts(s, best ? stremio::needed_rate(s, stremio::stated_minutes(details_->runtime)) : 0) : "";
-        const int facts_x = right - 28 - Canvas::measure(font_, 22, facts);
+        int facts_x = right - 28 - Canvas::measure(font_, 22, facts);
+        if (const auto at = tested_.find(s.url); playable && at != tested_.end())
+            if (const std::string text = tested_text(at->second); !text.empty()) {
+                const int x = facts_x - 32 - Canvas::measure(font_, 22, text);
+                c.text(font_, x, y + 68, 22, at->second.started && !at->second.gave_up ? kGood : kBad, text);
+                facts_x = x;
+            }
         c.text(font_, kMargin + 32, y + 68, 22, playable ? kMuted : faint, one_line(font_, s.description), facts_x - 24);
-        if (playable) c.text(font_, facts_x, y + 68, 22, s.height > stremio::kMostHeight || !s.codec.empty() ? kBad : best ? kGood : kMuted, facts);
+        if (playable) c.text(font_, right - 28 - Canvas::measure(font_, 22, facts), y + 68, 22, s.height > stremio::kMostHeight || !s.codec.empty() ? kBad : best ? kGood : kMuted, facts);
     }
 }
 
@@ -1301,13 +1335,14 @@ void Shell::draw_settings(Canvas& c) {
         {"Next episode", "Ten seconds after the end, when it has the same stream", s.next_episode ? "Plays by itself" : "Waits for Cross"},
         {"Order of the streams", "By what the add-ons say about them",
          s.streams == stremio::StreamOrder::Best ? "Best picture first" : s.streams == stremio::StreamOrder::Smallest ? "Smallest file first" : "As the add-ons list them"},
+        {"Changing the source", "When the recommended one is too slow or stops, at the same place", s.change_source ? "By itself" : "Asks first"},
         {"Torrents on this console",
          s.server.empty() ? "Without a computer. Those who share a film see your internet address" : "Not used while there is a streaming server", s.torrents ? "On" : "Off"},
         {"Streaming server", about, state}};
     const int right = c.width() - kMargin - 32;
     for (int i = 0; i < kSettingCount; ++i) {
         const bool here = i == setting_at_;
-        const int y = draw_line(c, i, here, 104);
+        const int y = draw_line(c, i, here, 92);
         const std::string text = i == kLanguage && !s.language.empty() ? lines[i][2] : tr(lines[i][2]);
         const std::string value = here && i != kServerSetting ? "<   " + text + "   >" : text;
         c.text(font_, right - Canvas::measure(font_, 30, value), y + 16, 30, i == kServerSetting && server->state == State::Failed ? kBad : i == kServerSetting && server->state == State::Ready ? kGood : here ? kText : kMuted, value);

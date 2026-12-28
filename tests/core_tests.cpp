@@ -21,6 +21,8 @@
 #include "player/vobsub.h"
 #include "app/player_view.h"
 #include "app/shell.h"
+#include "app/source_watch.h"
+#include "stremio/release.h"
 #include "app/start_guard.h"
 #include "network/block_cache.h"
 #include "network/disk_cache.h"
@@ -1793,6 +1795,76 @@ void test_images() {
     CHECK(!ui::decode_image("", 5, 5, image) && !ui::decode_image("<html>", 5, 5, image));
 }
 
+void test_source_watch() {
+    using app::SourceWatch;
+    using V = SourceWatch::Verdict;
+    constexpr uint64_t s = 1000 * 1000;
+    // Runs from `from` to `to` seconds; when it first said `wanted`, -1: never.
+    const auto run = [](SourceWatch& w, SourceWatch::Moment m, int from, int to, V wanted) {
+        for (int i = from * 10; i < to * 10; ++i) {
+            m.now_us = 7 * s + static_cast<uint64_t>(i) * s / 10;
+            if (w.at(m) == wanted) return i / 10;
+        }
+        return -1;
+    };
+    SourceWatch::Moment opening, good, waiting;
+    good.started = waiting.started = waiting.waiting = true;
+    good.ahead_ms = 8000;
+    // Opening: a torrent that brings nothing, one that is on its way, a link.
+    { SourceWatch w; opening.speed = 20e3; CHECK(run(w, opening, 0, 100, V::Bad) == 20); }
+    { SourceWatch w; opening.speed = 900e3; CHECK(run(w, opening, 0, 100, V::Bad) == 45); }
+    { SourceWatch w; opening.speed = -1; CHECK(run(w, opening, 0, 100, V::Bad) == 45); }
+    // Two hours without trouble. Little arrives while enough is there.
+    { SourceWatch w; good.speed = 0, good.needed = 1e6; CHECK(run(w, good, 0, 7200, V::Weak) == -1); }
+    // Too slow for the film: said before the picture stops.
+    { SourceWatch w; auto m = good; m.speed = 5e5, m.ahead_ms = 3000; CHECK(run(w, m, 0, 60, V::Weak) == 5); }
+    // One long wait.
+    { SourceWatch w; CHECK(run(w, waiting, 0, 9, V::Bad) == -1); }
+    { SourceWatch w; CHECK(run(w, waiting, 0, 60, V::Weak) == 5 && run(w, waiting, 5, 60, V::Bad) == 12); }
+    {   // Short waits: two warn, the third is one too many; after three minutes they are forgotten.
+        SourceWatch w;
+        run(w, waiting, 0, 2, V::Bad);
+        CHECK(run(w, good, 2, 30, V::Weak) == -1);
+        CHECK(run(w, waiting, 30, 32, V::Weak) == 31);
+        CHECK(run(w, good, 32, 100, V::Bad) == -1);
+        SourceWatch later = w;
+        CHECK(run(w, waiting, 100, 102, V::Bad) == 101);
+        CHECK(run(later, good, 100, 215, V::Fine) == 181 || run(later, good, 181, 215, V::Fine) >= 181);
+        CHECK(run(later, waiting, 215, 217, V::Weak) == -1);
+    }
+    {   // After a jump, and in a pause, nothing counts.
+        SourceWatch w;
+        run(w, good, 0, 10, V::Bad);
+        w.jumped(17 * s);
+        CHECK(run(w, waiting, 10, 25, V::Weak) == -1 && run(w, waiting, 25, 60, V::Bad) >= 36);
+        auto paused = waiting;
+        paused.paused = true;
+        SourceWatch p;
+        CHECK(run(p, paused, 0, 600, V::Weak) == -1 && run(p, paused, 600, 601, V::Bad) == -1);
+    }
+}
+
+void test_release_match() {
+    using stremio::release_match;
+    const std::string disc = "Torrentio 1080p Inception.2010.1080p.BluRay.x264-SPARKS.mkv \U0001F464 90", web = "Show.S01E11.1080p.AMZN.WEB-DL.JPN.DDP2.0.H.264-ToonsHub.mkv";
+    const int same = release_match(disc, "Inception.2010.1080p.BluRay.x264-SPARKS (23.976)", 23.976), kind = release_match(disc, "Inception.2010.720p.BDRip.XviD-AMIABLE", 23.976),
+              dvd = release_match(disc, "Inception.2010.DVDRip.XviD.AC3-ViSiON (23.976)", 23.976);
+    CHECK(same > kind && kind > 0 && dvd < 0);
+    CHECK(release_match(disc, "Inception.2010.Extended.1080p.BluRay.x264-SPARKS", 0) < same);
+    CHECK(release_match(disc, "Inception.2010.BluRay (25.000)", 23.976) < release_match(disc, "Inception.2010.BluRay (23.976)", 23.976));
+    CHECK(release_match(disc, "Inception.2010.Blu-Ray", 0) == 30 && release_match(disc, "Inception", 0) == 0 && release_match(disc, "", 0) == 0 && release_match("", "x", 24) == 0);
+    // The episode decides before all else.
+    for (const char* wrong : {"Show.S01E12.1080p.AMZN.WEB-DL-ToonsHub", "Show 1x10", "Show s02e11", "Show S01 E09 WEB"}) CHECK(release_match(web, wrong, 0) == stremio::kWrongEpisode);
+    for (const char* right : {"Show.S01E11.DSNP.WEB-DL-YELLO", "Show 1x11 WEB", "Show - 11 [WEB 1080p]", "Show S01 E11 web"}) CHECK(release_match(web, right, 0) >= 30);
+    CHECK(release_match("[Group] Show - 11 [1080p].mkv", "[Group] Show - 11", 0) == 25);
+    CHECK(release_match(web, "Show.S01E11.720p.WEB-DL", 0) == release_match(web, "Show.S01E11.WEB", 0));  // "DL" is no group
+
+    const std::string named = stremio::with_release_names(R"({"subtitles":[{"id":"1","lang":"ara","url":"https://s/1","movieReleaseName":"A.B-C","fpsMilli":23976},
+        {"id":"2","lang":"ara","url":"https://s/2","subtitleFileName":"d.srt","fpsMilli":0},{"id":"3","lang":"eng","url":"https://s/3","label":"Mine","movieReleaseName":"x"},{"id":"4","movieReleaseName":7},5]})");
+    CHECK(named.find("\"label\":\"A.B-C (23.976)\"") != std::string::npos && named.find("\"label\":\"d.srt\"") != std::string::npos && named.find("\"label\":\"Mine\"") != std::string::npos);
+    for (const char* other : {"", "x", "[]", "{}", R"({"subtitles":5})", R"({"subtitles":[{"id":"1"}]})"}) CHECK(stremio::with_release_names(other) == other);
+}
+
 void test_troubled() {
     using network::Reply;
     constexpr uint64_t s = 1000 * 1000;
@@ -2508,10 +2580,10 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
             // It does not start: the next best one, then none.
             shell.press(Button::Cross);
             auto play = shell.take_action();
-            CHECK(play.stream.url == "https://a/1080" && play.others);
-            shell.play_another();
+            CHECK(play.stream.url == "https://a/1080" && play.others && play.by_itself && !play.again);
+            shell.play_another(725000, true);
             play = shell.take_action();
-            CHECK(play.stream.url == "https://a/720" && !play.others);
+            CHECK(play.stream.url == "https://a/720" && !play.others && play.start_ms == 725000 && play.again);
             shell.play_another();
             CHECK(shell.take_action().kind == app::Shell::Action::Kind::None);
             shell.press(Button::Circle);
@@ -2520,12 +2592,38 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
             library.answer(streams);
             settle(shell);
         }
+        {
+            // Too slow: it says so, and is not recommended when the page is opened again.
+            app::Shell other(library, images, font, settings, "test");
+            other.start();
+            settle(other);
+            other.press(Button::Cross);
+            library.answer(streams);
+            settle(other);
+            other.press(Button::Cross);
+            CHECK(other.take_action().stream.url == "https://a/1080");
+            app::Outcome slow;
+            slow.started = slow.gave_up = true;
+            slow.speed_mbit = 1.5;
+            other.played(slow);
+            other.play_another(725000, true);
+            CHECK(other.take_action().start_ms == 725000);
+            other.press(Button::Circle);
+            other.press(Button::Cross);
+            library.answer(streams);
+            settle(other);
+            other.draw(c);
+            if (preview_dir) write_ppm(std::string(preview_dir) + "/tested.ppm", c);
+            other.press(Button::Cross);
+            CHECK(other.take_action().stream.url == "https://a/720");
+        }
         shell.press(Button::Down);  // the 720p one
         streams.push_back(stream("1080p, large", "https://b/1080", 1080, 5000000000));
         library.answer(streams);
         settle(shell);
         shell.press(Button::Cross);
-        CHECK(shell.take_action().stream.url == "https://a/720");
+        const auto picked = shell.take_action();
+        CHECK(picked.stream.url == "https://a/720" && picked.others && !picked.by_itself);  // the user chose it
         settings.now.streams = stremio::StreamOrder::AsListed;
         streams.push_back(stream("New", "https://b/new", 0, 0));
         library.answer(streams);
@@ -2581,7 +2679,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.start();
         settle(shell);
         for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
-        for (int i = 0; i < 6; ++i) shell.press(Button::Down);
+        for (int i = 0; i < 7; ++i) shell.press(Button::Down);
         CHECK(!settings.now.torrents);
         shell.press(Button::Cross);
         CHECK(library.torrents && app::load_settings("server-settings.json").torrents);
@@ -2945,6 +3043,8 @@ void test_screens(const char* preview_dir) {
 int main(int argc, char** argv) {
     test_image_loader();
     test_troubled();
+    test_source_watch();
+    test_release_match();
     test_shade();
     test_manifest();
     test_yuv();
