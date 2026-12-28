@@ -25,6 +25,8 @@ public:
     virtual void close_details() = 0;
     // Its sources are probably wanted soon: they are asked for now and kept for some minutes.
     // `video` as above.
+    // Asks for languages() of a film or an episode.
+    virtual void look_for_languages(const std::string& type, const std::string& video) = 0;
     virtual void ahead(const std::string& type, const std::string& id, const std::string& video) = 0;
     // The next page asks all add-ons, also those that just failed.
     virtual void ask_all() = 0;
@@ -71,6 +73,7 @@ public:
     virtual std::shared_ptr<const Catalogs> history() const = 0;  // the last played first
     virtual std::shared_ptr<const Details> details() const = 0;
     virtual std::shared_ptr<const AddonSubtitles> subtitles() const = 0;
+    virtual std::shared_ptr<const Languages> languages() const = 0;
     virtual std::shared_ptr<const Addons> addons() const = 0;
     virtual std::shared_ptr<const AddonPage> addon_page() const = 0;
     virtual std::shared_ptr<const Catalogs> library() const = 0;

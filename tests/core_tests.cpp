@@ -2312,6 +2312,15 @@ public:
     std::shared_ptr<const stremio::Catalogs> search_results() const override { return found_; }
     std::shared_ptr<const stremio::Details> details() const override { return details_; }
     std::shared_ptr<const stremio::AddonSubtitles> subtitles() const override { return nullptr; }
+    std::shared_ptr<const stremio::Languages> languages() const override { return languages_; }
+    void look_for_languages(const std::string& type, const std::string& video) override { languages_asked.push_back(type + " " + video); }
+    void answer_languages(const std::string& json) {
+        auto l = std::make_shared<stremio::Languages>();
+        CHECK(stremio::parse(json, *l));
+        languages_ = l, ++version_;
+    }
+    std::vector<std::string> languages_asked;
+    std::shared_ptr<const stremio::Languages> languages_ = std::make_shared<stremio::Languages>();
     std::shared_ptr<const stremio::Addons> addons() const override { return addons_; }
     std::shared_ptr<const stremio::AddonPage> addon_page() const override { return page_; }
     void check_addon(const std::string& address) override {
@@ -2734,6 +2743,39 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(library.retried == 2);
         wait(5);
         CHECK(library.retried == 3);
+    }
+    {
+        // Whether there are subtitles is known before the film is played.
+        FakeLibrary library;
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        shell.press(Button::Cross);
+        settle(shell);
+        CHECK(library.languages_asked.empty());  // no language is wanted
+        settings.now.subtitles = "Arabic";
+        settle(shell);
+        shell.update(now += 16000);
+        CHECK(library.languages_asked == std::vector<std::string>{"movie id0"});
+        bool good = true;
+        const auto says = [&](const std::string& rest, const char* text) {
+            library.answer_languages("{\"video\":\"id0\"," + rest + "}");
+            settle(shell);
+            shell.draw(c);
+            return shell.about_subtitles(good).find(text) == 0;
+        };
+        CHECK(shell.about_subtitles(good).empty());  // of another film
+        CHECK(says("\"waiting\":1,\"found\":{}", "Looking") && !good);
+        CHECK(says("\"waiting\":1,\"found\":{\"ara\":2,\"ar\":1,\"eng\":4}", "Subtitles in Arabic: 3") && good);
+        CHECK(says("\"waiting\":0,\"failed\":true,\"found\":{\"eng\":4}", "Not known") && !good);
+        CHECK(says("\"waiting\":0,\"found\":{\"eng\":4}", "No Arabic subtitles. Short"));
+        settings.keep_translation_key("K-1");
+        CHECK(says("\"waiting\":0,\"found\":{\"eng\":4}", "No Arabic subtitles. A machine"));
+        settings.now.translate = false;
+        CHECK(says("\"waiting\":0,\"found\":{\"eng\":4}", "No subtitles in Arabic. There are"));
+        CHECK(says("\"waiting\":0,\"found\":{\"fre\":4,\"x\":\"y\"}", "No subtitles in Arabic were"));
+        CHECK(library.languages_asked.size() == 1);
     }
     {
         // Sources are asked for before they are needed: of an unfinished title where somebody stops,

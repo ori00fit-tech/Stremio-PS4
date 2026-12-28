@@ -52,6 +52,11 @@ constexpr Entry kWords[] = {
     {"The key for the translation is not accepted", "مفتاح الترجمة غير مقبول"}, {"The translation service does not answer", "خدمة الترجمة لا ترد"},
     {"{0}. The rest is in English", "{0}. الباقي بالإنجليزية"}, {"{0}. These are in English", "{0}. المعروض الآن بالإنجليزية"},
     {"No subtitles in {0} were found. A machine translates the English ones", "لم توجد ترجمة باللغة {0}. تُترجم الإنجليزية آلياً"},
+    {"Subtitles in {0}: {1}", "ترجمات باللغة {0}: {1}"}, {"Looking for subtitles...", "جارٍ البحث عن ترجمة..."},
+    {"Not known whether there are subtitles: an add-on did not answer", "لا يُعرف هل توجد ترجمة: إضافة لم تُجب"},
+    {"No Arabic subtitles. Short episodes are translated from English by machine, films need a key: see Settings", "لا توجد ترجمة عربية. تُترجم الحلقات القصيرة آلياً من الإنجليزية، والأفلام تحتاج مفتاحاً: انظر الإعدادات"},
+    {"No Arabic subtitles. A machine translates the English ones", "لا توجد ترجمة عربية. تُترجم الإنجليزية آلياً"},
+    {"No subtitles in {0}. There are English ones", "لا توجد ترجمة باللغة {0}. توجد ترجمة إنجليزية"},
     {"No subtitles in {0} were found. These are in {1}", "لم توجد ترجمة باللغة {0}. المعروضة الآن باللغة {1}"}, {"No subtitles in {0} were found", "لم توجد ترجمة باللغة {0}"},
     // The menu
     {"Library", "المكتبة"}, {"Watch history", "سجل المشاهدة"}, {"Add-ons", "الإضافات"}, {"Account", "الحساب"},

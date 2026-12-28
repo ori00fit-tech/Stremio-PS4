@@ -56,6 +56,8 @@ public:
     // What became of the last Play: for the next suggestion.
     void played(const Outcome& outcome);
     void set_experience(std::unique_ptr<Experience> experience) { experience_ = std::move(experience); }
+    // Whether there are subtitles in the language of the settings; `good`: there are.
+    std::string about_subtitles(bool& good) const;
     void set_taste(std::unique_ptr<Taste> taste) { taste_ = std::move(taste); }
     // Where films that are files may be. Without it there is no such screen content.
     void set_films(std::unique_ptr<Films> films) { films_ = std::move(films); }
@@ -172,6 +174,7 @@ private:
     void find_next_episode();
     const stremio::Video* after_this() const;  // the episode that follows, or null
     void look_ahead(uint64_t now);
+    void look_for_subtitles();
     void draw_position(ui::Canvas& c, int top, int height, int first, int room, int count);
     bool move(double& value, double target, double step);
 
@@ -269,6 +272,7 @@ private:
     int film_at_ = 0;
     stremio::Stream played_;     // last
     bool going_on_ = false;      // the next episode plays by itself, at
+    std::string languages_for_;   // the video whose languages were asked for
     std::string ahead_;           // the unfinished title with the focus
     uint64_t ahead_since_us_ = 0;
     std::map<std::string, uint64_t> asked_ahead_;  // when its sources were last asked for

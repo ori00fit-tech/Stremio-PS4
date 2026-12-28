@@ -90,6 +90,14 @@ struct AddonSubtitles {
     std::vector<Subtitles> files;
 };
 
+// In which languages they have subtitles for a film or an episode that is only looked at.
+struct Languages {
+    std::string video;
+    bool loading = false;
+    bool failed = false;  // one of them did not answer: there may be more
+    std::map<std::string, int> found;  // how many, by the code of the language
+};
+
 struct Stream {
     std::string addon, name, description;
     std::string url;     // empty: we cannot play it, because of
@@ -210,6 +218,7 @@ bool parse(const std::string& json, Catalogs& out);
 bool parse(const std::string& json, Discover& out);
 bool parse(const std::string& json, Details& out);
 bool parse(const std::string& json, AddonSubtitles& out);
+bool parse(const std::string& json, Languages& out);
 bool parse(const std::string& json, Addons& out);
 bool parse(const std::string& json, AddonPage& out);
 bool parse(const std::string& json, Account& out);

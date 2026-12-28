@@ -40,6 +40,7 @@ public:
     void discover_more() override;
     void open_details(const std::string& type, const std::string& id, const std::string& video) override;
     void close_details() override;
+    void look_for_languages(const std::string& type, const std::string& video) override;
     void ahead(const std::string& type, const std::string& id, const std::string& video) override;
     void retry(bool all) override;
     void ask_all() override;
@@ -68,6 +69,7 @@ public:
     std::shared_ptr<const Catalogs> history() const override;
     std::shared_ptr<const Details> details() const override;
     std::shared_ptr<const AddonSubtitles> subtitles() const override;
+    std::shared_ptr<const Languages> languages() const override;
     std::shared_ptr<const Addons> addons() const override;
     std::shared_ptr<const AddonPage> addon_page() const override;
     std::shared_ptr<const Catalogs> library() const override;
@@ -110,6 +112,7 @@ private:
     std::shared_ptr<const Discover> discover_;
     std::shared_ptr<const Details> details_;
     std::shared_ptr<const AddonSubtitles> subtitles_;
+    std::shared_ptr<const Languages> languages_;
     std::shared_ptr<const Addons> addons_;
     std::shared_ptr<const AddonPage> addon_page_;
     std::shared_ptr<const Account> account_;

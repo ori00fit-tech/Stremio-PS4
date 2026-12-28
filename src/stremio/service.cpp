@@ -93,6 +93,7 @@ struct Service::Callbacks {
         if (name == "discover") replace(s, s.discover_, text);
         if (name == "history") replace(s, s.history_, text);
         if (name == "subtitles") replace(s, s.subtitles_, text);
+        if (name == "languages") replace(s, s.languages_, text);
         if (name == "addons") replace(s, s.addons_, text);
         if (name == "library") replace(s, s.library_, text);
         if (name == "account") replace(s, s.account_, text);
@@ -114,6 +115,7 @@ Service::Service(Options options)
       discover_(std::make_shared<Discover>()),
       details_(std::make_shared<Details>()),
       subtitles_(std::make_shared<AddonSubtitles>()),
+      languages_(std::make_shared<Languages>()),
       addons_(std::make_shared<Addons>()),
       addon_page_(std::make_shared<AddonPage>()),
       account_(std::make_shared<Account>()),
@@ -282,6 +284,7 @@ void Service::open_details(const std::string& type, const std::string& id, const
     if (!video.empty()) command["video"] = video;
     send(command);
 }
+void Service::look_for_languages(const std::string& type, const std::string& video) { send({{"command", "languages"}, {"type", type}, {"video", video}}); }
 void Service::ahead(const std::string& type, const std::string& id, const std::string& video) {
     send({{"command", "ahead"}, {"type", type}, {"id", id}, {"video", video}});
 }
@@ -340,6 +343,10 @@ std::shared_ptr<const Catalogs> Service::history() const {
 std::shared_ptr<const Details> Service::details() const {
     const platform::Lock lock(mutex_);
     return details_;
+}
+std::shared_ptr<const Languages> Service::languages() const {
+    const platform::Lock lock(mutex_);
+    return languages_;
 }
 std::shared_ptr<const AddonSubtitles> Service::subtitles() const {
     const platform::Lock lock(mutex_);

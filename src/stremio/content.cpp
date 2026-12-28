@@ -379,6 +379,20 @@ bool parse(const std::string& source, AddonSubtitles& out) {
     return true;
 }
 
+bool parse(const std::string& source, Languages& out) {
+    const Json json = Json::parse(source, nullptr, false);
+    if (!json.is_object()) return false;
+    out = {};
+    out.video = text(json, "video");
+    out.failed = flag(json, "failed");
+    const auto waiting = json.find("waiting"), found = json.find("found");
+    out.loading = waiting != json.end() && waiting->is_number_integer() && waiting->get<int>() > 0;
+    if (found == json.end() || !found->is_object()) return true;
+    for (const auto& [language, count] : found->items())
+        if (count.is_number_integer()) out.found[language] = count.get<int>();
+    return true;
+}
+
 bool parse(const std::string& source, Addons& out) {
     const Json json = Json::parse(source, nullptr, false);
     if (!json.is_object()) return false;

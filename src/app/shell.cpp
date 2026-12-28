@@ -519,6 +519,7 @@ bool Shell::title_failed() const {
 }
 
 void Shell::load_title_again() {
+    languages_for_.clear();
     const std::string video = details_->video;
     details_.reset();
     library_.close_details();  // or stremio-core would keep the answers it has
@@ -718,6 +719,38 @@ void Shell::playing_at(uint64_t ms, uint64_t length_ms) {
     if (screen_ != Screen::Title || ahead_after_ == episode_ || length_ms == 0 || ms > length_ms || length_ms - ms > kAheadMs || ms < length_ms / 2) return;
     ahead_after_ = episode_;
     if (const auto* next = after_this()) library_.ahead(title_.type, title_.id, next->id);
+}
+
+void Shell::look_for_subtitles() {
+    const std::string video = screen_ != Screen::Title || settings_.now.subtitles.empty() ? "" : !episode_.empty() ? episode_ : title_.type == "movie" ? title_.id : "";
+    if (video == languages_for_) return;
+    languages_for_ = video;
+    if (!video.empty()) library_.look_for_languages(title_.type, video);
+}
+
+std::string Shell::about_subtitles(bool& good) const {
+    const std::string& wanted = settings_.now.subtitles;
+    const auto has = library_.languages();
+    if (languages_for_.empty() || has->video != languages_for_) return "";
+    int there = 0;
+    bool english = false;
+    for (const auto& [code, count] : has->found) {
+        const std::string name = language_name(code);
+        if (name == wanted) there += count;
+        english |= name == "English";
+    }
+    // Some come with the source.
+    const int next = !stream_chosen_ && suggested_ >= 0 ? suggested_ : stream_at_;
+    if (title_ready() && next < static_cast<int>(details_->streams.size()))
+        for (const auto& s : details_->streams[static_cast<size_t>(next)].subtitles) there += language_name(s.language) == wanted;
+    good = there > 0;
+    if (good) return "Subtitles in " + wanted + ": " + std::to_string(there);
+    if (has->loading) return "Looking for subtitles...";
+    if (has->failed) return "Not known whether there are subtitles: an add-on did not answer";
+    if (english && wanted == "Arabic" && settings_.now.translate)
+        return settings_.translation_key().empty() ? "No Arabic subtitles. Short episodes are translated from English by machine, films need a key: see Settings"
+                                                    : "No Arabic subtitles. A machine translates the English ones";
+    return english && wanted != "English" ? "No subtitles in " + wanted + ". There are English ones" : "No subtitles in " + wanted + " were found";
 }
 
 // Whoever stops at an unfinished title will probably go on with it.
@@ -1243,6 +1276,7 @@ bool Shell::update(uint64_t now) {
     follow_sign_in(now);
     follow_episode(now);
     look_ahead(now);
+    look_for_subtitles();
     const double seconds = std::min(0.05, static_cast<double>(now - moved_at_us_) / 1e6);
     moved_at_us_ = now;
     const double step = settings_.now.motion ? 1 - std::exp(-14 * seconds) : 1;
@@ -1799,8 +1833,11 @@ void Shell::draw_front(Canvas& c) {
     }
     c.text(font_, kMargin, kTop + kHigh + 44, 24, color, line, c.width() - kMargin);
 
+    bool good = false;
+    if (const std::string text = about_subtitles(good); !text.empty()) c.text(font_, kMargin, kTop + kHigh + 78, 22, good ? kGood : kMuted, tr(text), c.width() - kMargin);
+
     if (similar_.empty()) return;
-    const int title = kTop + kHigh + 116, top = title + 24, each = kPosterW + kGap;
+    const int title = kTop + kHigh + 134, top = title + 24, each = kPosterW + kGap;
     c.text(font_, kMargin, title, 30, on_similar_ ? kText : kMuted, tr("More like this"));
     for (size_t i = 0; i < similar_.size(); ++i) {
         const int left = kMargin + static_cast<int>(i) * each - static_cast<int>(std::lround(similar_shift_));

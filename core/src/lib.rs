@@ -25,8 +25,8 @@ use stremio_core::models::link::Link;
 use stremio_core::models::meta_details::{MetaDetails, Selected as MetaSelected};
 use stremio_core::models::player::{Player, Selected as PlayerSelected};
 use stremio_core::runtime::msg::{Action, ActionCatalogWithFilters, ActionCatalogsWithExtra, ActionCtx, ActionLink, ActionLoad, ActionMetaDetails, ActionPlayer, Event};
-use stremio_core::runtime::{Env, Runtime, RuntimeAction, RuntimeEvent};
-use stremio_core::types::addon::{Descriptor, ExtraValue, ResourcePath};
+use stremio_core::runtime::{Env, EnvError, Runtime, RuntimeAction, RuntimeEvent};
+use stremio_core::types::addon::{Descriptor, ExtraValue, ResourcePath, ResourceResponse};
 use stremio_core::types::api::{AuthRequest, LinkAuthKey};
 use stremio_core::types::content_settings::ContentSettingsBucket;
 use stremio_core::types::events::DismissedEventsBucket;
@@ -77,6 +77,12 @@ enum Command {
     /// Without `video`, a film's own streams are asked for.
     Details { r#type: String, id: String, video: Option<String> },
     CloseDetails,
+    /// In which languages the add-ons have subtitles for a film or an episode, before it is
+    /// played. The player asks the same addresses: it finds the answers on the disk.
+    Languages { r#type: String, video: String },
+    /// What one of them has. None: it did not answer.
+    #[serde(skip)]
+    LanguagesOf { video: String, found: Option<Vec<String>> },
     /// The sources of what will probably be opened soon. The console keeps the answers for
     /// some minutes; nothing changes on the screens.
     Ahead { r#type: String, id: String, video: String },
@@ -403,6 +409,25 @@ struct Session {
     account: AccountState,
     /// None: that page was never opened.
     wish: Option<discover::Wish>,
+    languages: Languages,
+}
+
+/// How many subtitles there are in each language for `video`.
+#[derive(Default, Serialize)]
+struct Languages {
+    video: String,
+    /// Add-ons that have not answered yet.
+    waiting: usize,
+    /// One of them did not answer at all.
+    failed: bool,
+    found: std::collections::BTreeMap<String, usize>,
+}
+
+fn publish_languages(languages: &Languages) {
+    match serde_json::to_string(languages) {
+        Ok(json) => env::publish("languages", &json),
+        Err(error) => env::log(&format!("view: languages: {error}")),
+    }
 }
 
 #[derive(Default)]
@@ -572,6 +597,42 @@ fn execute(core: &Core, command: Command, session: &mut Session, server: &mut Se
                 AppField::MetaDetails,
                 Action::Load(ActionLoad::MetaDetails(MetaSelected { meta_path, stream_path, guess_stream: false })),
             );
+        }
+        Command::Languages { r#type, video } => {
+            let path = ResourcePath::without_extra(SUBTITLES_RESOURCE_NAME, &r#type, &video);
+            session.languages = Languages { video: video.clone(), ..Default::default() };
+            let addons = core.model().expect("model").ctx.profile.addons.clone();
+            for addon in addons.iter().filter(|a| a.manifest.is_resource_supported(&path)) {
+                session.languages.waiting += 1;
+                let answer = Console::addon_transport(&addon.transport_url).resource(&path);
+                let video = video.clone();
+                Console::exec_concurrent(async move {
+                    let found = match answer.await {
+                        // As the player: only https.
+                        Ok(ResourceResponse::Subtitles { subtitles }) => {
+                            Some(subtitles.into_iter().filter(|s| s.url.scheme() == "https").map(|s| s.lang).collect())
+                        }
+                        Ok(_) => None,
+                        // It does not know this title.
+                        Err(EnvError::Fetch(why)) if why == "HTTP 404" => Some(vec![]),
+                        Err(_) => None,
+                    };
+                    let _ = commands().sender.unbounded_send(Command::LanguagesOf { video, found });
+                });
+            }
+            publish_languages(&session.languages);
+        }
+        Command::LanguagesOf { video, found } => {
+            let languages = &mut session.languages;
+            if languages.video != video || languages.waiting == 0 {
+                return;
+            }
+            languages.waiting -= 1;
+            match found {
+                Some(all) => all.into_iter().for_each(|l| *languages.found.entry(l).or_default() += 1),
+                None => languages.failed = true,
+            }
+            publish_languages(languages);
         }
         Command::Ahead { r#type, id, video } => {
             let video = if video.is_empty() { &id } else { &video };
@@ -1145,6 +1206,7 @@ mod tests {
             match console.step {
                 0 => command(r#"{"command":"board_rows","from":0,"to":2}"#),
                 1 => {
+                    command(r#"{"command":"languages","type":"movie","video":"tt2285752"}"#);
                     command(r#"{"command":"ahead","type":"series","id":"tt9","video":"tt9:1:2"}"#);
                     command(r#"{"command":"details","type":"movie","id":"tt2285752"}"#)
                 }
@@ -1299,6 +1361,9 @@ mod tests {
         assert!(ahead.iter().any(|u| u.ends_with("/stream/series/tt9%3A1%3A2.json")));
         assert!(ahead.iter().all(|u| u.contains("/meta/") || u.contains("/stream/")));
         assert!(ahead.iter().all(|u| ahead.iter().filter(|v| v == &u).count() == 1));
+        let languages: Vec<_> = console.states.iter().filter(|s| s.0 == "languages").map(|s| &s.1).collect();
+        assert_eq!((&languages[0]["waiting"], &languages[0]["found"]), (&1.into(), &serde_json::json!({})));
+        assert_eq!(*languages[1], serde_json::json!({"video":"tt2285752","waiting":0,"failed":false,"found":{"ara":1,"eng":1}}));
         let details = earlier("details");
         assert_eq!(details["resume_ms"], 0);
         assert_eq!((&details["rating"], &details["genres"][0]), (&"7.5".into(), &"Drama".into()));
