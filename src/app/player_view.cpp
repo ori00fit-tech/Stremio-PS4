@@ -127,9 +127,39 @@ void draw_player_bar(Canvas& c, const Font& font, const PlayerBar& bar) {
     c.no_mirror();
 }
 
+void draw_paused(Canvas& c, const Font& font, const FilmAbout& about, const PlayerBar& bar) {
+    constexpr int kGap = 48, kBetween = 40;
+    const int bottom = c.height() - kPlayerBar, right = c.width() * 2 / 3;
+    if (arabic()) c.mirror(0, c.width());
+    c.shade(0, 0, c.width(), bottom, kBackground, 245, 40, true);
+    int x = kMargin;
+    if (about.poster) {
+        c.image(x, bottom - kBetween - about.poster->height, *about.poster);
+        x += about.poster->width + kGap;
+    }
+    // From the lowest line upwards: the place of the first one depends on the others.
+    std::vector<std::string> text = Canvas::wrap(font, 26, about.description, right - x, 4);
+    int y = bottom - kBetween - 12 - static_cast<int>(text.size()) * 38;
+    for (size_t i = 0; i < text.size(); ++i) c.text(font, x, y + static_cast<int>(i + 1) * 38, 26, kText, text[i], right);
+    std::string left;
+    if (const uint64_t minutes = bar.duration_ms > bar.position_ms ? (bar.duration_ms - bar.position_ms + 30000) / 60000 : 0; minutes > 0)
+        left = tr(std::to_string(minutes) + " min left");
+    std::string facts = about.facts;
+    if (!left.empty()) facts += (facts.empty() ? "" : "  \u00b7  ") + left;
+    if (!facts.empty()) c.text(font, x, y, 28, kBusy, line_start() + facts, right), y -= 50;
+    if (!about.episode.empty()) c.text(font, x, y, 34, kText, about.episode, right), y -= 62;
+    c.text(font, x, y, 60, kText, about.name.empty() ? bar.title : about.name, c.width() - kMargin);
+    c.text(font, x, y - 76, 28, kMuted, tr("Paused"));
+    c.no_mirror();
+}
+
 void draw_player_page(Canvas& c, const Font& font, const std::string& title, const std::string& text,
-                      const std::string& detail, bool error, bool another) {
+                      const std::string& detail, bool error, bool another, const Image* background) {
     c.rect(0, 0, c.width(), c.height(), kBackground);
+    if (background) {
+        c.image(0, 0, *background);
+        c.shade(0, 0, c.width(), c.height(), kBackground, 110, 225);
+    }
     if (arabic()) c.mirror(0, c.width());
     const int right = c.width() - kMargin;
     int y = c.height() / 2 - 80;

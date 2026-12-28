@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,14 @@ struct PlayerBar {
     int speed = 100;                       // percent
 };
 constexpr int kPlayerBar = 190;
+
+// What is known about the film, for the pages without a moving picture.
+struct FilmAbout {
+    std::string name, episode, facts, description;
+    std::shared_ptr<const ui::Image> poster, background;  // null: none
+};
+// Over a film that is paused: all but the lowest kPlayerBar rows.
+void draw_paused(ui::Canvas& c, const ui::Font& font, const FilmAbout& about, const PlayerBar& bar);
 
 // How the film is doing, for people who want to know why it stutters.
 struct PlayerFacts {
@@ -53,7 +62,7 @@ void draw_player_bar(ui::Canvas& c, const ui::Font& font, const PlayerBar& bar);
 // A page without a picture: while opening, and after an error. `another`: Triangle leads
 // to another source.
 void draw_player_page(ui::Canvas& c, const ui::Font& font, const std::string& title, const std::string& text,
-                      const std::string& detail, bool error, bool another = false);
+                      const std::string& detail, bool error, bool another = false, const ui::Image* background = nullptr);
 
 // `percent`: of the usual size.
 // Draws lines of text at the bottom or `top` of the area, wrapped to its width.

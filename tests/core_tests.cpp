@@ -2055,6 +2055,14 @@ void test_troubled() {
         t.answered(dead, {status, "", ""}, 8 * s, 9 * s);
         CHECK(!t.known(dead, said, 10 * s));
     }
+    // One request is lost while the same server answers others.
+    t.answered(dead, {200, "x", ""}, 11 * s, 13 * s);
+    t.answered(good, {200, "x", ""}, 11 * s, 14 * s);
+    t.answered(dead, {0, "", "timed out"}, 12 * s, 15 * s);
+    CHECK(!t.known(dead, said, 16 * s));
+    t.answered(dead, {0, "", "timed out"}, 16 * s, 18 * s);
+    t.answered(good, {200, "x", ""}, 16 * s, 19 * s);
+    CHECK(t.known(dead, said, 20 * s));
     // The account is always asked for.
     t.answered(mine, {0, "", "timed out"}, 1 * s, 2 * s);
     CHECK(!t.known(mine, said, 10 * s));
@@ -3154,6 +3162,29 @@ void test_screens(const char* preview_dir) {
     CHECK(pixels != top);
     app::draw_player_bar(c, font, 65000, 130000, true, "1920x1080  frame 42  audio 40");
     if (preview_dir) write_ppm(std::string(preview_dir) + "/player.ppm", c);
+    // The page while the film is opened, and the one of a pause.
+    const auto coloured = [](int w, int h) {
+        auto image = std::make_shared<ui::Image>();
+        image->width = w, image->height = h;
+        for (int i = 0; i < w * h; ++i) image->pixels.push_back(0xFF000000u | static_cast<uint32_t>((i % w) * 255 / w) << 16 | static_cast<uint32_t>((i / w) * 255 / h) << 8 | 90u);
+        return std::shared_ptr<const ui::Image>(image);
+    };
+    app::FilmAbout about{"A Film With A Name", "1x11  The Episode", "2010  \u00b7  148 min  \u00b7  IMDb 8.8", "", coloured(200, 300), coloured(1920, 1080)};
+    for (int i = 0; i < 60; ++i) about.description += "some words about it ";
+    app::PlayerBar paused;
+    paused.title = "A Film With A Name", paused.position_ms = 3600000, paused.duration_ms = 8880000, paused.paused = true;
+    for (const char* language : {"en", "ar"}) {
+        ui::set_language(language);
+        app::draw_player_page(c, font, about.name, "Opening...", "", false, true, about.background.get());
+        if (preview_dir) write_ppm(std::string(preview_dir) + "/opening-" + language + ".ppm", c);
+        c.image(0, 0, *about.background);
+        draw_paused(c, font, about, paused);
+        draw_player_bar(c, font, paused);
+        if (preview_dir) write_ppm(std::string(preview_dir) + "/paused-" + language + ".ppm", c);
+    }
+    // Nothing is known about a file.
+    draw_paused(c, font, {}, paused);
+    ui::set_language("");
     app::draw_player_bar(c, font, 5, 0, false, "");  // unknown duration
     {
         // The longest hints.

@@ -7,6 +7,12 @@ void Troubled::answered(const std::string& url, const Reply& reply, uint64_t beg
     const std::string server = server_of(url);
     const platform::Lock lock(mutex_);
     if (!silent) last_answer_ = now;
+    if (!silent && !broken) {
+        if (alive_.size() > 200) alive_.clear();
+        alive_[server] = now;
+    } else if (const auto at = alive_.find(server); at != alive_.end() && at->second > began) {
+        return;  // it answered something else meanwhile: only this request had no luck
+    }
     if ((silent || broken) && !is_private(url)) servers_[server] = {reply.status, reply.error, began, now + (silent ? kSilentUs : kOutOfOrderUs)};
     else servers_.erase(server);
 }

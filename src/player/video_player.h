@@ -52,6 +52,7 @@ public:
         double decode_ms = 0;       // of late, for one picture
         uint32_t recoveries = 0;    // times the decoder had to be made anew
         uint64_t ahead_video_ms = 0, ahead_sound_ms = 0, ahead_bytes = 0;  // read, not decoded yet
+        bool starving = false;      // stopped until more data comes, not at the end
         int32_t warning = 0;        // last warning code reported by the library
     };
 

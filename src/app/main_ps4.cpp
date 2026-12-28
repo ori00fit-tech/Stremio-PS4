@@ -172,7 +172,7 @@ void App::act(const app::Shell::Action& action) {
                 void ended(bool failed) override { library.play_ended(failed); }
                 std::shared_ptr<const stremio::AddonSubtitles> subtitles() override { return library.subtitles(); }
             } keeper(*service_, action.stream.url);
-            const bool seen = player_->play(action.stream, action.title, action.start_ms, keeper, {action.others, action.by_itself, action.again});
+            const bool seen = player_->play(action.stream, action.title, action.start_ms, keeper, {action.others, action.by_itself, action.again, action.about});
             const app::Outcome& o = player_->outcome();
             app::logf("play: %s, %lu s watched, %.1f Mbit/s, %u stalls", o.started ? "started" : o.gave_up ? "did not start" : "left", o.watched_s, o.mbit_a_second, o.stalls);
             shell_->played(o);

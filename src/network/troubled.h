@@ -31,6 +31,7 @@ private:
     };
     mutable platform::Mutex mutex_{"troubled"};
     std::map<std::string, Trouble> servers_;
+    std::map<std::string, uint64_t> alive_;  // when each last gave a real answer
     uint64_t last_answer_ = 0;  // of any server
 };
 

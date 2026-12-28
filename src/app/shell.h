@@ -10,6 +10,7 @@
 
 #include "app/button.h"
 #include "app/experience.h"
+#include "app/player_view.h"
 #include "app/films.h"
 #include "app/settings.h"
 #include "stremio/library.h"
@@ -29,6 +30,7 @@ public:
         bool others = false;     // Play: play_another() has one
         bool by_itself = false;  // Play: it may be left for that without asking
         bool again = false;      // Play: it comes after one that was left
+        FilmAbout about;         // Play
     };
 
     Shell(stremio::Library& library, ui::Images& images, const ui::Font& font, KeptSettings& settings, std::string version)
@@ -132,6 +134,7 @@ private:
     void draw_rows(ui::Canvas& c, Rows& rows, int top);
     void draw_row(ui::Canvas& c, const stremio::Row& row, int y, int column, double shift, bool focused);
     void draw_title(ui::Canvas& c);
+    std::string title_facts() const;  // year, length, rating, genres
     void draw_streams(ui::Canvas& c, int y);
     void draw_episodes(ui::Canvas& c, int y);
     void draw_menu(ui::Canvas& c);

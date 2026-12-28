@@ -16,6 +16,7 @@ using namespace ui;
 using stremio::Progress;
 
 constexpr int kPosterW = 200, kPosterH = 300, kGap = 26;
+constexpr int kScreenW = 1920, kScreenH = 1080;
 constexpr int kRowTitle = 58, kRowHeight = kRowTitle + kPosterH + 80;
 constexpr int kRowsTop = 128, kFooter = 72;
 constexpr int kListRow = 84, kListGap = 8, kListRows = 5;
@@ -567,6 +568,9 @@ void Shell::play(bool from_start) {
     left.push_back(stream.url);
     action_.others = suggestion(*details_, left) >= 0;
     action_.title = details_->name.empty() ? title_.name : details_->name;
+    action_.about = {details_->name.empty() ? title_.name : details_->name, episode_.empty() ? "" : episode_name_, title_facts(), details_->description,
+                     images_.get(!details_->poster.empty() ? details_->poster : title_.poster, kPosterW, kPosterH), images_.get(details_->background, kScreenW, kScreenH)};
+    if (!action_.about.poster) action_.about.poster = images_.get(title_.poster, kPosterW, kPosterH);
     if (!episode_.empty()) action_.title += "  \u00b7  " + episode_name_;
 }
 
@@ -1025,12 +1029,22 @@ void Shell::draw_row(Canvas& c, const stremio::Row& row, int y, int column, doub
     }
 }
 
+std::string Shell::title_facts() const {
+    std::vector<std::string> facts{details_->year, details_->runtime};
+    if (const int minutes = stremio::stated_minutes(details_->runtime); arabic() && minutes > 0) facts[1] = tr(std::to_string(minutes) + " min");
+    if (!details_->rating.empty()) facts.push_back("IMDb " + details_->rating);
+    std::vector<std::string> genres;
+    for (const auto& genre : details_->genres) genres.push_back(tr(genre));
+    facts.push_back(joined(genres, comma()));
+    return joined(facts, dot());
+}
+
 void Shell::draw_title(Canvas& c) {
     const bool ready = title_ready();
     const std::string background = ready ? details_->background : "";
     if (const auto image = images_.get(background, c.width(), c.height())) {
         c.image(0, 0, *image);
-        c.shade(0, 0, c.width(), c.height(), kBackground, 205);
+        c.shade(0, 0, c.width(), c.height(), kBackground, 130, 225);  // the lists are below
     } else {
         c.rect(0, 0, c.width(), c.height(), kBackground);
     }
@@ -1047,13 +1061,7 @@ void Shell::draw_title(Canvas& c) {
     c.text(font_, x, kTop + 48, 56, kText, ready && !details_->name.empty() ? details_->name : title_.name, right);
     int y = kTop + 100;
     if (ready) {
-        std::vector<std::string> facts{details_->year, details_->runtime};
-        if (const int minutes = stremio::stated_minutes(details_->runtime); arabic() && minutes > 0) facts[1] = tr(std::to_string(minutes) + " min");
-        if (!details_->rating.empty()) facts.push_back("IMDb " + details_->rating);
-        std::vector<std::string> genres;
-        for (const auto& genre : details_->genres) genres.push_back(tr(genre));
-        facts.push_back(joined(genres, comma()));
-        c.text(font_, x, y, 28, kBusy, line_start() + joined(facts, dot()), right);
+        c.text(font_, x, y, 28, kBusy, line_start() + title_facts(), right);
         y += 48;
         for (const auto& line : Canvas::wrap(font_, 28, details_->description, right - x, 5)) {
             c.text(font_, x, y, 28, kText, line);

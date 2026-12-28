@@ -12,7 +12,9 @@
 namespace player {
 namespace {
 constexpr int kRate = 48000, kBlock = Stretch::kStep;
-constexpr size_t kSoundRoom = 10 * kRate;            // samples
+// Usually about 8 seconds are in there. Some files have their sound far before the pictures.
+constexpr size_t kSoundRoom = 30 * kRate;            // samples
+constexpr int64_t kPicturesEndedUs = 20 * 1000 * 1000;  // so much sound and no picture: there is none
 constexpr int64_t kBufferUs = 8 * 1000 * 1000;       // read ahead of playback
 constexpr size_t kMaxPacketBytes = 48 * 1024 * 1024;
 // Needed to start or go on. A request can take a second on the console, and right
@@ -528,15 +530,16 @@ void Engine::manage_stall(int64_t now) {
     if (paused_) return;
     const bool pictures = !ready_.empty() || flushed_;
     const int64_t start = kStartUs * std::max(speed_, kNormalSpeed) / 100;
+    const bool full = full_ || (has_sound_ && samples_us(sound_count_) > kPicturesEndedUs);
     if (stalled_) {
         const int64_t video_us = packets_.empty() ? 0 : packets_.back().time_us - packets_.front().time_us;
-        const bool enough = end_ || full_ ||
+        const bool enough = end_ || full ||
                             (video_us >= start && (!has_sound_ || samples_us(sound_count_) >= start));
         // Decoding is still on its way from the key picture to the place that was asked for.
         const bool on_the_way = !pictures && !packets_.empty() && packets_.front().time_us < seek_target_us_ - kTimeSlackUs;
-        if (!enough || on_the_way || !(pictures || full_) || now < decode_from_us_) return;
+        if (!enough || on_the_way || !(pictures || full) || now < decode_from_us_) return;
         stalled_ = false;
-    } else if (!pictures && !end_ && !full_ && clock_start_us_ != 0 &&
+    } else if (!pictures && !end_ && !full && clock_start_us_ != 0 &&
                film_now(now) > position_us_ + 100 * 1000 * speed_ / 100) {
         stalled_ = true;
         clock_start_us_ = 0;
@@ -702,6 +705,7 @@ VideoPlayer::Stats Engine::stats() const {
     s.warning = audio_error_;
     Lock lock(*this);
     s.stalls = stalls_;
+    s.starving = stalled_ && !end_;
     s.ahead_video_ms = packets_.empty() ? 0 : static_cast<uint64_t>(std::max<int64_t>(0, packets_.back().time_us - packets_.front().time_us)) / 1000;
     s.ahead_sound_ms = static_cast<uint64_t>(samples_us(sound_count_)) / 1000;
     s.ahead_bytes = packet_bytes_;

@@ -56,6 +56,7 @@ public:
         bool others = false;     // there are more to offer when this one does not carry the film
         bool by_itself = false;  // and it may be left for them without asking
         bool again = false;      // it comes after one that was left
+        FilmAbout about;
     };
     bool play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms, Listener& listener, Sources sources);
     bool play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms, Listener& listener) { return play(stream, title, start_ms, listener, Sources()); }
@@ -209,6 +210,9 @@ private:
     std::shared_ptr<const stremio::AddonSubtitles> addon_subtitles_;  // those in the menu
     bool menu_drawn_ = false, menu_dirty_ = false;
     std::vector<uint32_t> under_menu_;  // the picture there: a paused film draws no other
+    FilmAbout about_;
+    uint64_t paused_at_us_ = 0;   // 0: it runs
+    bool pause_drawn_ = false;    // over the picture that is shown
     bool facts_open_ = false, facts_drawn_ = false;
     std::vector<uint32_t> facts_pixels_, under_facts_;
     uint64_t first_picture_ms_ = 0;

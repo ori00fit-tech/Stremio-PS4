@@ -27,6 +27,7 @@ using State = player::VideoPlayer::State;
 constexpr uint64_t kSecond = 1000 * 1000;
 constexpr uint64_t kBarTime = 4 * kSecond;
 constexpr uint64_t kFirstSubtitles = 2 * kSecond, kBetterSubtitles = 4 * kSecond, kLateSubtitles = 15 * kSecond;
+constexpr uint64_t kPauseScreen = 600 * 1000;
 constexpr uint64_t kLineCheck = 10 * kSecond;
 constexpr uint64_t kSeekDelay = 400 * 1000;  // also before fetching subtitles
 constexpr uint64_t kLogEvery = 300ull * 1000 * 1000;  // a line about a long film
@@ -54,6 +55,9 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
                         Listener& listener, Sources sources) {
     stop_ = offered_ = another_ = by_itself_ = stand_in_ = false;
     others_ = sources.others, may_change_ = sources.others && sources.by_itself, again_ = sources.again;
+    about_ = std::move(sources.about);
+    paused_at_us_ = 0;
+    pause_drawn_ = false;
     source_watch_ = {};
     verdict_ = SourceWatch::Verdict::Fine;
     check_at_us_ = started_at_us_ = 0;
@@ -105,7 +109,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     outcome_ = {};
     auto canvas = display_.canvas();
     const std::string opening = again_ ? "Trying another source..." : "Opening...";
-    draw_player_page(canvas, font_, title, opening, "", false);
+    draw_player_page(canvas, font_, title, opening, "", false, false, about_.background.get());
     display_.present();
 
     std::unique_ptr<torrent::Torrent> torrent;
@@ -198,7 +202,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             collect_subtitles(stream, listener);
             decide_subtitles(now);
         }
-        if (others_ && judge(stream, started, started && !player_.paused() && target_ms_ < 0 && now > picture_at + kSlow, torrent.get(), now)) stop_ = another_ = by_itself_ = true;
+        if (others_ && judge(stream, started, started && !player_.paused() && target_ms_ < 0 && player_.stats().starving && now > picture_at + kSlow, torrent.get(), now)) stop_ = another_ = by_itself_ = true;
         manage_download();
         manage_translator(now);
         if (now > news_at + kSecond / 2) {
@@ -209,7 +213,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         if (const std::string text = started ? "" : io.server_busy() ? "The server is busy, trying again..." : latest; !started && (text != opening_text || offer != offered_)) {
             opening_text = text;
             offered_ = offer;
-            draw_player_page(canvas, font_, title, opening, text, false, offer);
+            draw_player_page(canvas, font_, title, opening, text, false, offer, about_.background.get());
             display_.present();
         }
         if (target_ms_ >= 0 && now > target_set_us_ + kSeekDelay) {
@@ -234,6 +238,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
                           (now - opened_at) / 1000, i.format.c_str(), i.width, i.height, i.hdr ? " HDR" : "",
                           static_cast<unsigned long>(i.audio.size()), static_cast<unsigned long>(i.subtitles.size()));
                 canvas.rect(0, 0, canvas.width(), canvas.height(), 0);
+                about_.background.reset();  // some megabytes, not needed any more
                 listener.started();
             }
             // At another speed the colours have more time, or less.
@@ -250,6 +255,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
                 }
             }
             picture_at = now;
+            pause_drawn_ = false;
             const player::Rect to = player::fit(static_cast<int>(image.width * player_.info().pixel_shape + 0.5), image.height, canvas.width(), canvas.height());
             // The bar and subtitles may have covered the black parts.
             canvas.rect(0, 0, canvas.width(), to.y, 0);
@@ -292,6 +298,18 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             const std::string text = player_.subtitle();
             if (!text.empty()) draw_subtitle(canvas, font_, text, ui::kMargin, 0, canvas.width() - 2 * ui::kMargin, bottom,
                                               settings_.subtitle_size);
+        }
+        // A moment later: many pauses are short, and a jump brings another picture.
+        if (!started || !player_.paused()) paused_at_us_ = 0;
+        else if (paused_at_us_ == 0) paused_at_us_ = now;
+        if (paused_at_us_ != 0 && !pause_drawn_ && !fresh && !menu_open() && !menu_drawn_ && !facts_open_ && !facts_drawn_ && target_ms_ < 0 && now > std::max(paused_at_us_, picture_at) + kPauseScreen) {
+            pause_drawn_ = true;
+            bar_shown = false;  // drawn anew, and shown with it
+            PlayerBar b;
+            b.title = title;
+            b.position_ms = player_.position_ms();
+            b.duration_ms = player_.duration_ms();
+            draw_paused(canvas, font_, about_, b);
         }
         // Without new pictures the bar still follows the buttons.
         const bool draw_bar = bar && (fresh || !bar_shown || now - bar_drawn_at > 100 * 1000);
@@ -401,7 +419,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
 void PlayerScreen::show_failure(const std::string& title, const std::string& error, const std::string& detail) {
     auto canvas = display_.canvas();
     if (may_change_ && !stop_) {
-        draw_player_page(canvas, font_, title, "Trying another source...", error, false);
+        draw_player_page(canvas, font_, title, "Trying another source...", error, false, false, about_.background.get());
         display_.present();
         if (line_works()) {
             app::logf("play: another source, by itself");
