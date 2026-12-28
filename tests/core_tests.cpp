@@ -3070,17 +3070,66 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(!library.asked.empty());
         CHECK(library.board()->rows[0].progress != stremio::Progress::Waiting);
 
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Right});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross});
+        press({Button::L1, Button::R1, Button::R1, Button::R1, Button::R1, Button::Right});  // the last page
         CHECK(settings.now.language == "ar" && ui::arabic());
         press({Button::Left});  // the next one is on the left now
         CHECK(settings.now.language == "en" && !ui::arabic());
         press({Button::Right});
         CHECK(settings.now.language.empty() && !ui::arabic());
-        press({Button::Down, Button::Right, Button::Down, Button::Left, Button::Down, Button::Left});
-        CHECK(!settings.now.subtitles.empty() && settings.now.subtitle_size == 85 && settings.now.sound > settings.now.subtitles);
-        CHECK(app::load_settings("shell-settings.json").sound == settings.now.sound);
-        press({Button::Right, Button::Up, Button::Up, Button::Left});
-        CHECK(settings.now.sound.empty() && settings.now.subtitles.empty());
+        // Also from the list beside; Circle leaves it as it was.
+        press({Button::Cross, Button::Down, Button::Circle});
+        CHECK(settings.now.language.empty());
+        press({Button::Cross, Button::Down, Button::Down, Button::Down, Button::Cross});
+        CHECK(settings.now.language == "en");
+        press({Button::Cross, Button::Down, Button::Up, Button::Up, Button::Up, Button::Cross, Button::L1, Button::L1, Button::L1});
+        CHECK(settings.now.language.empty());
+        press({Button::Right, Button::Down, Button::Left, Button::Down, Button::Right, Button::Down, Button::Cross, Button::Down, Button::Cross});
+        CHECK(!settings.now.subtitles.empty() && settings.now.subtitle_size == 85 && settings.now.subtitle_yellow && settings.now.subtitle_box);
+        for (int n = 0; n < 20; ++n) press({Button::Up});
+        press({Button::Down});
+        for (int n = 0; n < 20; ++n) press({Button::Right});
+        CHECK(settings.now.subtitle_size == app::kLargestSubtitles);
+        press({Button::R1, Button::Left, Button::Down, Button::Left});
+        CHECK(settings.now.sound > settings.now.subtitles && settings.now.sound_delay == -20);
+        {
+            const app::Settings kept = app::load_settings("shell-settings.json");
+            CHECK(kept.sound == settings.now.sound && kept.subtitle_yellow && kept.subtitle_box && kept.sound_delay == -20);
+        }
+        press({Button::Up, Button::Right});
+        CHECK(settings.now.sound.empty());
+        // Everything back, but only when asked twice. What was typed stays.
+        settings.now.server = "192.168.1.9";
+        press({Button::R1, Button::R1, Button::Down, Button::Down, Button::Cross, Button::Up, Button::Down, Button::Cross});
+        CHECK(!settings.now.subtitles.empty());
+        press({Button::Cross});
+        CHECK(settings.now.subtitles.empty() && settings.now.subtitle_size == 100 && !settings.now.subtitle_box && settings.now.server == "192.168.1.9");
+        for (int n = 0; n < 5; ++n) press({Button::Down, Button::Cross, Button::Right, Button::Square, Button::Triangle});  // the version
+        CHECK(shell.take_action().kind == Kind::None);
+        // Every page in both languages.
+        for (const char* language : {"ar", "en"}) {
+            settings.now.subtitles = *language == 'a' ? "Arabic" : "", settings.now.server.clear();
+            settings.now.subtitle_size = 130, settings.now.subtitle_box = *language == 'a', settings.now.subtitle_yellow = true;
+            ui::set_language(language);
+            for (int n = 0; n < 5; ++n) press({Button::L1, Button::R1, Button::R1, Button::L1, Button::L1});
+            for (int n = 0; n < 5; ++n) press({*language == 'a' ? Button::R1 : Button::L1});
+            for (int page = 0; page < 4; ++page) {
+                const auto picture = [&](int at) {
+                    settle(shell);
+                    for (int i = 0; i < 60; ++i) shell.update(now += 16000);
+                    shell.draw(c);
+                    if (preview_dir) write_ppm(std::string(preview_dir) + "/settings-" + language + std::to_string(page) + std::to_string(at) + ".ppm", c);
+                };
+                picture(0);
+                press({Button::Down, Button::Down});
+                picture(2);
+                press({Button::Up, Button::Up, Button::Cross});
+                picture(3);
+                press({Button::Circle, *language == 'a' ? Button::L1 : Button::R1});
+                if (page == 2) press({Button::Options, Button::Options});
+            }
+        }
+        ui::set_language("");
         platform::remove_file("shell-settings.json");
     }
     {
@@ -3257,11 +3306,12 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
             shell.draw(c);
             CHECK((c.row(484 + 58 + 100)[152 + 372 + 28 - 5] & 0xFFFFFF) == ui::kAccent);
             // The last setting is on the screen.
-            for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
-            for (int i = 0; i < 20; ++i) shell.press(Button::Down);
+            for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::R1, Button::R1, Button::R1, Button::Down}) shell.press(b);
             settle(shell);
             shell.draw(c);
-            CHECK((c.row(128 + 16 + 10 * 78 + 30)[96 + 3] & 0xFFFFFF) == ui::kAccent);
+            for (int i = 0; i < 60; ++i) shell.update(now += 16000);  // the frame gets there
+            shell.draw(c);
+            CHECK((c.row(224 + 96 + 40)[96 + 2] & 0xFFFFFF) == ui::kAccent);
             shell.press(Button::Right);
             CHECK(settings.now.motion != motion);
         }
@@ -3455,16 +3505,15 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.start();
         settle(shell);
         for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
-        for (int i = 0; i < 8; ++i) shell.press(Button::Down);
+        for (const Button b : {Button::R1, Button::R1, Button::Down, Button::Down}) shell.press(b);
         CHECK(!settings.now.torrents);
         shell.press(Button::Cross);
         CHECK(library.torrents && app::load_settings("server-settings.json").torrents);
         settle(shell);
         shell.draw(c);
         if (preview_dir) write_ppm(std::string(preview_dir) + "/torrents.ppm", c);
-        // The key for the translation, one line above.
-        shell.press(Button::Up);
-        shell.press(Button::Cross);
+        // The key for the translation, two pages before.
+        for (const Button b : {Button::L1, Button::L1, Button::Down, Button::Down, Button::Down, Button::Down, Button::Triangle}) shell.press(b);
         CHECK(shell.take_action().kind == app::Shell::Action::Kind::AskKey && settings.now.translate);
         shell.set_translation_key("K-1");
         CHECK(settings.translation_key() == "K-1");
@@ -3475,9 +3524,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.press(Button::Square);
         shell.press(Button::Left);
         CHECK(settings.translation_key().empty() && !settings.now.translate);
-        shell.press(Button::Down);
-        shell.press(Button::Down);
-        shell.press(Button::Cross);
+        for (const Button b : {Button::R1, Button::R1, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
         CHECK(shell.take_action().kind == Kind::AskServer);
         for (const char* address : {"x", " 192.168.1.5 "}) {
             shell.set_server(address);

@@ -153,6 +153,12 @@ private:
     uint64_t resume_ms() const;     // of what the title page would play
     void press_menu(Button button);
     void press_addons(Button button);
+    // See settings_screen.cpp.
+    struct SettingLine;
+    void open_settings();
+    int setting() const;  // with the focus
+    SettingLine setting_line(int which) const;
+    void set_setting(int which, int to);
     void press_settings(Button button);
     void press_account(Button button);
     void press_films(Button button);
@@ -253,7 +259,9 @@ private:
 
     std::shared_ptr<const stremio::Addons> addons_;
     std::shared_ptr<const stremio::AddonPage> addon_;
-    int addon_at_ = 0, setting_at_ = 0;
+    int addon_at_ = 0;
+    int setting_page_ = 0, setting_at_ = 0;
+    int choosing_ = -1;  // in the list of what this setting can be, -1: not there
     bool installing_ = false;
 
     int changes_ = 0;            // of the source, without a button

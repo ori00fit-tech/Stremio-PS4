@@ -28,6 +28,7 @@ struct Settings {
     std::string server;  // address of the streaming server as it was typed, "": none
     bool motion = true;  // of the screens: gliding and fading
     std::string language;  // of the screens: "en", "ar" or "" for that of the console
+    bool subtitle_yellow = false, subtitle_box = false;  // else white, with a dark edge
 };
 
 // After a film: a slow one alone does not say much about the line, several do.

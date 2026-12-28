@@ -305,10 +305,10 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             if (const auto drawn = player_.subtitle_picture()) draw_subtitle_picture(canvas, *drawn, bar ? bottom : canvas.height());
             if (const std::string above = player_.subtitle(true); !above.empty())
                 draw_subtitle(canvas, font_, above, ui::kMargin, 48, canvas.width() - 2 * ui::kMargin, canvas.height() / 2,
-                              settings_.subtitle_size, true);
+                              settings_.subtitle_size, true, subtitle_color(settings_), settings_.subtitle_box);
             const std::string text = player_.subtitle();
             if (!text.empty()) draw_subtitle(canvas, font_, text, ui::kMargin, 0, canvas.width() - 2 * ui::kMargin, bottom,
-                                              settings_.subtitle_size);
+                                              settings_.subtitle_size, false, subtitle_color(settings_), settings_.subtitle_box);
         }
         // A moment later: many pauses are short, and a jump brings another picture.
         if (!started || !player_.paused()) paused_at_us_ = 0;

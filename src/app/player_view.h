@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "app/settings.h"
 #include "player/pgs.h"
 #include "ui/canvas.h"
 
@@ -68,7 +69,8 @@ void draw_player_page(ui::Canvas& c, const ui::Font& font, const std::string& ti
 // `percent`: of the usual size.
 // Draws lines of text at the bottom or `top` of the area, wrapped to its width.
 void draw_subtitle(ui::Canvas& canvas, const ui::Font& font, const std::string& text, int x, int y, int width,
-                   int height, int percent = 100, bool top = false);
+                   int height, int percent = 100, bool top = false, ui::Color color = 0xFFFFFF, bool box = false);
+inline ui::Color subtitle_color(const Settings& s) { return s.subtitle_yellow ? 0xFFE45C : 0xFFFFFF; }
 // `bottom`: nothing goes below it.
 void draw_subtitle_picture(ui::Canvas& canvas, const player::SubtitlePicture& picture, int bottom);
 

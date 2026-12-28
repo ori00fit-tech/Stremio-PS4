@@ -181,7 +181,7 @@ void draw_player_page(Canvas& c, const Font& font, const std::string& title, con
 }
 
 void draw_subtitle(ui::Canvas& c, const ui::Font& font, const std::string& text, int x, int y, int width,
-                   int height, int percent, bool top) {
+                   int height, int percent, bool top, ui::Color color, bool box) {
     constexpr int kOutline = 2;
     bool marks = false;  // they need room between the lines
     for (size_t i = 0; i < text.size() && !marks;) marks = ui::is_over_letter(ui::next_codepoint(text, i));
@@ -193,9 +193,10 @@ void draw_subtitle(ui::Canvas& c, const ui::Font& font, const std::string& text,
         const int left = std::max(x, x + (width - ui::Canvas::measure(font, kSize, line)) / 2);
         const int right = x + width;
         if (base > y + kSize) {
+            if (box) c.rect(left - kSize / 3, base - kLine * 3 / 4, ui::Canvas::measure(font, kSize, line) + 2 * (kSize / 3), kLine, 0);
             for (const int dx : {-kOutline, kOutline})
                 for (const int dy : {-kOutline, kOutline}) c.text(font, left + dx, base + dy, kSize, 0, line, right);
-            c.text(font, left, base, kSize, 0xFFFFFF, line, right);
+            c.text(font, left, base, kSize, color, line, right);
         }
         base += kLine;
     }

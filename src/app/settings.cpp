@@ -34,6 +34,8 @@ Settings load_settings(const std::string& path) {
     if (const auto at = json.find("server"); at != json.end() && at->is_string()) s.server = at->get<std::string>();
     if (const auto at = json.find("subtitle_size"); at != json.end() && at->is_number_integer())
         s.subtitle_size = static_cast<int>(std::clamp<int64_t>(at->get<int64_t>(), kSmallestSubtitles, kLargestSubtitles));
+    if (const auto at = json.find("subtitle_yellow"); at != json.end() && at->is_boolean()) s.subtitle_yellow = at->get<bool>();
+    if (const auto at = json.find("subtitle_box"); at != json.end() && at->is_boolean()) s.subtitle_box = at->get<bool>();
     if (const auto at = json.find("next_episode"); at != json.end() && at->is_boolean()) s.next_episode = at->get<bool>();
     if (const auto at = json.find("change_source"); at != json.end() && at->is_boolean()) s.change_source = at->get<bool>();
     if (const auto at = json.find("translate"); at != json.end() && at->is_boolean()) s.translate = at->get<bool>();
@@ -51,7 +53,7 @@ Settings load_settings(const std::string& path) {
 
 bool save_settings(const std::string& path, const Settings& s) {
     if (path.empty()) return false;
-    const Json json = {{"language", s.language}, {"subtitles", s.subtitles}, {"subtitle_size", s.subtitle_size}, {"sound", s.sound}, {"next_episode", s.next_episode}, {"change_source", s.change_source}, {"translate", s.translate},
+    const Json json = {{"language", s.language}, {"subtitles", s.subtitles}, {"subtitle_size", s.subtitle_size}, {"subtitle_yellow", s.subtitle_yellow}, {"subtitle_box", s.subtitle_box}, {"sound", s.sound}, {"next_episode", s.next_episode}, {"change_source", s.change_source}, {"translate", s.translate},
                        {"sound_delay", s.sound_delay}, {"streams", kOrders[static_cast<int>(s.streams)]}, {"torrents", s.torrents}, {"motion", s.motion}, {"line_kb", s.line_kb}, {"server", s.server}};
     return platform::replace_file(path, json.dump(-1, ' ', false, Json::error_handler_t::replace));
 }
