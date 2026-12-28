@@ -35,6 +35,8 @@ constexpr Entry kWords[] = {
     {"By itself", "تلقائياً"}, {"Asks first", "بعد السؤال"},
     {"Did not start here", "لم يبدأ هنا"}, {"Too slow here", "كان بطيئاً هنا"}, {"Played well here", "عمل جيداً هنا"},
     {"Did not start here, {0}", "لم يبدأ هنا، {0}"}, {"Too slow here, {0}", "كان بطيئاً هنا، {0}"}, {"Played well here, {0}", "عمل جيداً هنا، {0}"},
+    {"The times of the subtitles were adjusted to this release", "ضُبط توقيت الترجمة على هذه النسخة"},
+    {"These subtitles may not fit this release. Triangle, then L1/R1 moves them", "قد لا يناسب توقيت الترجمة هذه النسخة. المثلث ثم L1/R1 لتحريكها"},
     {"Machine translation", "ترجمة آلية"}, {"Machine translation from English", "ترجمة آلية من الإنجليزية"},
     {"Only without Arabic subtitles. Google sees the English lines and your internet address", "فقط عند غياب الترجمة العربية. ترى Google النص الإنجليزي وعنوانك على الإنترنت"},
     {"Only without Arabic subtitles. MyMemory sees the English lines and your internet address", "فقط عند غياب الترجمة العربية. ترى MyMemory النص الإنجليزي وعنوانك على الإنترنت"},

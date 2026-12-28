@@ -24,6 +24,7 @@
 #include "nlohmann/json.hpp"
 #include "app/source_watch.h"
 #include "app/translation.h"
+#include "player/timing.h"
 #include "stremio/release.h"
 #include "app/start_guard.h"
 #include "network/block_cache.h"
@@ -1797,6 +1798,53 @@ void test_images() {
     CHECK(!ui::decode_image("", 5, 5, image) && !ui::decode_image("<html>", 5, 5, image));
 }
 
+void test_timing() {
+    using player::Cue;
+    // Lines as in a film: from 1 to 9 seconds apart, never the same way twice.
+    const auto film = [](uint32_t seed, size_t lines) {
+        std::vector<Cue> cues;
+        int64_t at = 30 * 1000000;
+        for (size_t i = 0; i < lines; ++i) {
+            seed = seed * 1103515245u + 12345u;
+            at += 1000000 + (seed >> 16) % 8000 * 1000;
+            Cue c;
+            c.start_us = at, c.end_us = at + 900000, c.text = "x";
+            cues.push_back(c);
+        }
+        return cues;
+    };
+    // Every third line is missing, the others are `by` later in a film `scale` times as long.
+    const auto other = [](const std::vector<Cue>& from, double scale, int64_t by) {
+        std::vector<Cue> cues;
+        for (size_t i = 0; i < from.size(); ++i) {
+            if (i % 3 == 1) continue;
+            Cue c = from[i];
+            c.start_us = static_cast<int64_t>(static_cast<double>(c.start_us) * scale) + by, c.end_us = c.start_us + 900000;
+            cues.push_back(c);
+        }
+        return cues;
+    };
+    const auto reference = film(7, 900);
+    for (const int64_t by : {0ll, 2500000ll, -55600000ll, 100000000ll}) {
+        auto cues = other(reference, 1, by);
+        const auto t = player::compare_times(cues, reference);
+        CHECK(t.fits && t.scale == 1 && std::llabs(t.shift_us + by) < 60000 && t.changes() == (by != 0));
+        player::change_times(cues, t);
+        CHECK(std::llabs(cues[100].start_us - reference[150].start_us) < 60000);
+    }
+    for (const double scale : {25 / 23.976, 23.976 / 25, 24 / 23.976}) {  // a film for television is shorter
+        auto cues = other(reference, 1 / scale, -3000000);
+        const auto t = player::compare_times(cues, reference);
+        CHECK(t.fits && std::abs(t.scale / scale - 1) < 1e-6);
+        player::change_times(cues, t);
+        CHECK(std::llabs(cues[500].start_us - reference[750].start_us) < 150000);
+    }
+    // Another film, too few lines, nothing at all.
+    const auto wrong = player::compare_times(film(99, 900), reference);
+    CHECK(wrong.compared && !wrong.fits && !wrong.changes());
+    CHECK(!player::compare_times(film(7, 50), reference).compared && !player::compare_times({}, reference).compared);
+}
+
 void test_translation() {
     using app::Translation;
     using Json = nlohmann::json;
@@ -1876,6 +1924,9 @@ void test_translation() {
         wrong.next(0, r);
         wrong.take(r, failed(400, "API key not valid"));
         CHECK(wrong.finished());
+        Translation fresh = make(50, "K");
+        fresh.next(0, r);
+        CHECK(fresh.take(r, failed(401, "")) == 20 && !fresh.finished());
         for (int i = 0; i < 6; ++i) {
             CHECK(!away.finished());
             away.take(r, failed(503, ""));
@@ -3175,6 +3226,7 @@ int main(int argc, char** argv) {
     test_troubled();
     test_source_watch();
     test_translation();
+    test_timing();
     test_release_match();
     test_shade();
     test_manifest();

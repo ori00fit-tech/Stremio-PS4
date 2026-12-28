@@ -11,6 +11,7 @@
 #include "app/sound_menu.h"
 #include "app/source_watch.h"
 #include "app/translation.h"
+#include "player/timing.h"
 #include "network/disk_cache.h"
 #include "app/subtitle_menu.h"
 #include "input/pad_ps4.h"
@@ -76,6 +77,8 @@ private:
         std::atomic<bool> cancelled{false};
         std::atomic<bool> done{false};  // then the thread touches nothing here any more
         std::vector<player::Cue> cues;
+        std::vector<player::Cue> compared;  // with those of the file, when there are any
+        player::Timing timing;
         std::string error;
         platform::Thread thread;  // last: it ends before the others go
     };
@@ -150,6 +153,10 @@ private:
     PlayerFacts facts(const network::NetworkIo& io, const torrent::Torrent* torrent) const;
     void drop_download();
     void manage_download();
+    // Those of the release that is played, to correct the times of `file`; null for none.
+    const SubtitleChoice* reference_for(const SubtitleChoice& file) const;
+    void compare_with_reference();
+    void take_timing(uint64_t now);
     std::string sound_name() const;
     std::string subtitles_name() const;
 
@@ -163,6 +170,9 @@ private:
     // minute to end a request. It is put aside until it is done.
     std::unique_ptr<Download> download_;
     std::vector<std::unique_ptr<Download>> dropped_;
+    std::unique_ptr<Download> reference_;  // is compared with what is shown
+    std::vector<std::pair<SubtitleChoice, double>> misfits_;  // tried by themselves, and how much was right
+    bool by_user_ = false, settled_ = false;  // what is shown was picked; is the best there is
     std::unique_ptr<Translator> translator_;
     std::vector<std::unique_ptr<Translator>> translators_;  // still ending
     uint32_t translated_ = 0;  // the version that is shown

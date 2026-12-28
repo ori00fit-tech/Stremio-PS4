@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stremio-ps4 VERSION 1.9.3 LANGUAGES C CXX)
+project(stremio-ps4 VERSION 1.9.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -44,6 +44,7 @@ set(CORE_SOURCES
   src/player/inflate.cpp
   src/player/pgs.cpp
   src/player/subtitles.cpp
+  src/player/timing.cpp
   src/player/vobsub.cpp
   src/player/yuv.cpp
   src/stremio/addons/manifest.cpp
@@ -106,6 +107,7 @@ else()
   if(EXISTS "${HOST_FFMPEG}/.complete")
     add_executable(demuxer_tests tests/demuxer_tests.cpp src/player/demuxer.cpp src/player/hevc_sps.cpp src/player/inflate.cpp src/player/vobsub.cpp
       src/player/pgs.cpp src/player/subtitles.cpp
+ src/player/timing.cpp
       src/ui/utf8.cpp)
     target_include_directories(demuxer_tests PRIVATE src)
     target_include_directories(demuxer_tests SYSTEM PRIVATE "${HOST_FFMPEG}/include")

@@ -182,6 +182,8 @@ int Translation::take(const Request& request, const network::Reply& reply) {
         problem_ = "The free translations of today are used up";
         return 0;
     }
+    // Google: a new key may take a minute.
+    if (status == 401 && !key_.empty() && ++failures_ < 5) return 20;
     if (status == 400 || status == 401 || status == 403) {
         problem_ = key_.empty() ? "The translation service refuses" : "The key for the translation is not accepted";
         return 0;

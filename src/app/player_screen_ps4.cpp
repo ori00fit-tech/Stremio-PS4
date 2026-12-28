@@ -65,6 +65,8 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
     note_.clear();
     notice_until_us_ = 0;
     subtitles_ = {};
+    by_user_ = settled_ = false;
+    misfits_.clear();
     subtitles_decided_ = menu_drawn_ = facts_drawn_ = tone_mapped_ = false;
     draw_ms_ = 0;
     subtitle_delay_ms_ = 0;
@@ -478,7 +480,7 @@ void PlayerScreen::press_menu(uint32_t pressed) {
         const auto result = menu_.press(b.button, settings_, subtitle_delay_ms_);
         if (result == SubtitleMenu::Result::Delay) player_.set_subtitle_delay(subtitle_delay_ms_);
         if (result == SubtitleMenu::Result::Chosen) {
-            subtitles_decided_ = true;
+            subtitles_decided_ = by_user_ = true;
             settings_.subtitles = menu_.chosen().language;
             show_subtitles(menu_.chosen());
         }
@@ -666,6 +668,7 @@ void PlayerScreen::Download::run(const std::string& url, const std::string& lang
     }
     if (!cancelled) {
         if (reply.status == 200) cues = player::parse_subtitles(reply.body, is_arabic_script(language));
+        if (!compared.empty()) timing = player::compare_times(compared, cues);
         error = reply.status == 0 ? reply.error : reply.status != 200 ? "HTTP " + std::to_string(reply.status) : "";
         if (error.empty() && cues.empty()) error = "no text in it";
     }
@@ -867,12 +870,67 @@ void PlayerScreen::Download::cancel() {
 }
 
 void PlayerScreen::drop_download() {
-    if (!download_) return;
-    download_->cancel();
-    dropped_.push_back(std::move(download_));
+    for (auto* d : {&download_, &reference_}) {
+        if (!*d) continue;
+        (*d)->cancel();
+        dropped_.push_back(std::move(*d));
+    }
 }
 
 // Fetches the chosen file, a moment after the last press, and passes its text on.
+const SubtitleChoice* PlayerScreen::reference_for(const SubtitleChoice& file) const {
+    if (local_ || settled_) return nullptr;
+    constexpr int kSameRelease = 50;  // the kind and those who made it
+    const SubtitleChoice* best = nullptr;
+    for (const auto& c : menu_.choices())
+        if (c.kind == SubtitleChoice::Kind::File && c.language == "English" && !c.machine && c.url != file.url && c.match >= kSameRelease && c.match > file.match && (!best || c.match > best->match)) best = &c;
+    return best;
+}
+
+void PlayerScreen::compare_with_reference() {
+    const SubtitleChoice* const other = reference_for(subtitles_);
+    if (!other || download_->cues.empty()) return;
+    reference_ = std::make_unique<Download>(http_);
+    reference_->compared = download_->cues;
+    if (!reference_->thread.start("timing", 256 * 1024, [d = reference_.get(), url = other->url] { d->run(url, "English", false); })) reference_.reset();
+}
+
+void PlayerScreen::take_timing(uint64_t now) {
+    if (!reference_ || !reference_->done) return;
+    const std::unique_ptr<Download> r = std::move(reference_);
+    const player::Timing& t = r->timing;
+    if (!t.compared) return;
+    app::logf("subtitles: %.0f%% of the lines as in the release, %+.1f s, times %.4f%s", t.share * 100, static_cast<double>(t.shift_us) / 1e6, t.scale, t.fits ? "" : ", does not fit");
+    if (t.changes()) {
+        player::change_times(r->compared, t);
+        player_.set_subtitles(std::move(r->compared));
+        notice_ = "The times of the subtitles were adjusted to this release";
+        notice_until_us_ = now + 2 * kBarTime;
+        bar_until_us_ = std::max(bar_until_us_, now + kBarTime);
+    }
+    if (t.fits || by_user_) return;
+    // Perhaps another one in the same language does; at the end the best of them.
+    constexpr size_t kMostTried = 3;
+    misfits_.push_back({subtitles_, t.share});
+    if (misfits_.size() < kMostTried)
+        for (const auto& c : menu_.choices()) {
+            if (c.kind != SubtitleChoice::Kind::File || c.machine || c.language != subtitles_.language || c.match <= stremio::kWrongEpisode || !choice_for({c}, c.language) ||
+                std::any_of(misfits_.begin(), misfits_.end(), [&](const auto& m) { return m.first.same(c); }))
+                continue;
+            show_subtitles(SubtitleChoice(c));
+            menu_.set_chosen(subtitles_);
+            return;
+        }
+    settled_ = true;
+    const auto best = std::max_element(misfits_.begin(), misfits_.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    if (!best->first.same(subtitles_)) {
+        show_subtitles(SubtitleChoice(best->first));
+        menu_.set_chosen(subtitles_);
+    }
+    notice_ = "These subtitles may not fit this release. Triangle, then L1/R1 moves them";
+    notice_until_us_ = bar_until_us_ = now + 2 * kBarTime;
+}
+
 void PlayerScreen::manage_download() {
     dropped_.erase(std::remove_if(dropped_.begin(), dropped_.end(), [](const auto& d) { return d->done.load(); }),
                    dropped_.end());
@@ -888,6 +946,7 @@ void PlayerScreen::manage_download() {
             note_ = "No thread for the subtitles";
         }
     }
+    take_timing(now);
     if (!download_ || !download_->done) return;
     app::logf("play: subtitle file: %lu entries, error '%s'", static_cast<unsigned long>(download_->cues.size()),
               download_->error.c_str());
@@ -905,6 +964,7 @@ void PlayerScreen::manage_download() {
             translated_ = 0;
         }
     }
+    if (!subtitles_.machine) compare_with_reference();
     player_.set_subtitles(std::move(download_->cues));
     download_.reset();
 }
