@@ -155,10 +155,12 @@ int main(int argc, char** argv) {
     constexpr int kW = 1920, kH = 1080;
     std::vector<uint32_t> pixels(kW * kH);
     ui::Canvas canvas(pixels.data(), kW, kH, kW);
-    uint64_t draws = 0, draw_us = 0, slowest_us = 0;
+    uint64_t draws = 0, draw_us = 0, slowest_us = 0, slowest_update_us = 0;
     const auto frame = [&] {
+        const uint64_t before = platform::now_us();
         const bool arrived = images.begin_frame();
-        const bool changed = shell.update(platform::now_us());
+        const bool changed = shell.update(before);
+        slowest_update_us = std::max(slowest_update_us, platform::now_us() - before);
         if (!arrived && !changed) return false;
         const uint64_t start = platform::now_us();
         shell.draw(canvas);
@@ -287,8 +289,8 @@ int main(int argc, char** argv) {
         if (action.kind == Kind::Exit) std::puts("EXIT");
     }
     const auto s = images.stats();
-    std::printf("%lu drawings, %.1f ms each, slowest %.1f ms; %u pictures, %u from the folder, %u failed, %.1f ms to decode\n",
+    std::printf("%lu drawings, %.1f ms each, slowest %.1f ms, slowest update %.1f ms; %u pictures, %u from the folder, %u failed, %.1f ms to decode\n",
                 static_cast<unsigned long>(draws), static_cast<double>(draw_us) / 1000 / static_cast<double>(std::max<uint64_t>(1, draws)),
-                static_cast<double>(slowest_us) / 1000, s.loaded, s.kept, s.failed,
+                static_cast<double>(slowest_us) / 1000, static_cast<double>(slowest_update_us) / 1000, s.loaded, s.kept, s.failed,
                 s.loaded ? static_cast<double>(s.decode_us) / 1000 / s.loaded : 0.0);
 }

@@ -2163,6 +2163,15 @@ void test_shade() {
             for (const int s : {0, 8, 16}) want |= (((0x0F0D20u >> s & 255) * k + (d >> s & 255) * (256 - k)) >> 8) << s;
             CHECK(pixels[static_cast<size_t>(y * 259 + x)] == (x == 0 || x == 258 ? d : want));
         }
+    for (const uint32_t part : {0u, 1u, 100u, 255u, 256u}) {
+        const std::vector<uint32_t> other(before.rbegin(), before.rend());
+        ui::mix_row(pixels.data(), before.data(), other.data(), 259, part);
+        for (size_t x = 0; x < 259; ++x) {
+            uint32_t want = 0xFF000000u;
+            for (const int s : {0, 8, 16}) want |= (((before[x] >> s & 255) * (256 - part) + (other[x] >> s & 255) * part) >> 8) << s;
+            CHECK(pixels[x] == want);
+        }
+    }
 }
 
 class FakeLibrary : public stremio::Library {

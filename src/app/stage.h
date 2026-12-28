@@ -22,8 +22,13 @@ public:
     void release();
 
 private:
+    // Its memory stays: 8 MB at once would hold up a drawing.
+    struct Picture {
+        std::unique_ptr<uint32_t[]> pixels;
+        bool there = false;  // otherwise only the background colour
+    };
     void prepare(int width, int height);
-    void fade_to(std::vector<uint32_t> next, const std::string& url);
+    void fade_to(const std::string& url);  // `made_`, or nothing
 
     std::string wanted_, shown_;  // `shown_` is in `now_`, or fades into it
     bool from_right_ = false, rests_ = false, late_ = false, fades_ = false, changed_ = false;
@@ -31,9 +36,9 @@ private:
     // The next one is made in parts, one with every drawing: at once it would hold up the lists.
     std::shared_ptr<const ui::Image> made_from_;
     std::string made_url_;
-    std::vector<uint32_t> made_;
+    Picture made_;
     int made_rows_ = 0;
-    std::vector<uint32_t> before_, now_;  // empty: only the background colour
+    Picture before_, now_;
 };
 
 }  // namespace app

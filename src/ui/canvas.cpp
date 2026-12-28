@@ -49,6 +49,23 @@ void shade_row(uint32_t* out, int count, uint32_t color, uint32_t k) {
 
 }  // namespace
 
+// By hand: the compiler of the console makes it three times as slow.
+void mix_row(uint32_t* out, const uint32_t* a, const uint32_t* b, int count, uint32_t part) {
+    const __m128i zero = _mm_setzero_si128(), solid = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+    const __m128i to = _mm_set1_epi16(static_cast<short>(part)), from = _mm_set1_epi16(static_cast<short>(256 - part));
+    const auto mix = [&](__m128i p, __m128i q) { return _mm_srli_epi16(_mm_add_epi16(_mm_mullo_epi16(p, from), _mm_mullo_epi16(q, to)), 8); };
+    int x = 0;
+    for (; x + 4 <= count; x += 4) {
+        const __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + x)), q = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + x));
+        const __m128i low = mix(_mm_unpacklo_epi8(p, zero), _mm_unpacklo_epi8(q, zero)), high = mix(_mm_unpackhi_epi8(p, zero), _mm_unpackhi_epi8(q, zero));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + x), _mm_or_si128(_mm_packus_epi16(low, high), solid));
+    }
+    for (; x < count; ++x) {
+        const __m128i p = _mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int>(a[x])), zero), q = _mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int>(b[x])), zero);
+        out[x] = 0xFF000000u | static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_packus_epi16(mix(p, q), zero)));
+    }
+}
+
 bool Font::load(const std::vector<uint8_t>& data) {
     if (data.empty()) return false;
     const int offset = stbtt_GetFontOffsetForIndex(data.data(), 0);

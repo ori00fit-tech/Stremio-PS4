@@ -79,6 +79,7 @@ private:
     std::unique_ptr<app::StartGuard> guard_;
     bool redraw_ = true, exit_ = false;
     uint64_t draws_ = 0, draw_us_ = 0, slowest_us_ = 0;
+    uint64_t late_ = 0, update_us_ = 0, slowest_update_us_ = 0;  // `late_`: did not make it for the next picture of the television
 };
 
 void App::draw() {
@@ -90,15 +91,16 @@ void App::draw() {
     ++draws_;
     draw_us_ += took;
     slowest_us_ = std::max(slowest_us_, took);
+    late_ += took + update_us_ > 16600;
 }
 
 void App::act(const app::Shell::Action& action) {
     using Kind = app::Shell::Action::Kind;
     if (action.kind == Kind::None) return;
     const auto s = images_->stats();
-    app::logf("screens: %lu drawings, %.1f ms each, slowest %.1f; %u pictures, %u from the folder, %u failed, %.1f ms to decode",
+    app::logf("screens: %lu drawings, %.1f ms each, slowest %.1f, %lu late, slowest update %.1f; %u pictures, %u from the folder, %u failed, %.1f ms to decode",
               draws_, static_cast<double>(draw_us_) / 1000 / static_cast<double>(std::max<uint64_t>(1, draws_)),
-              static_cast<double>(slowest_us_) / 1000, s.loaded, s.kept, s.failed,
+              static_cast<double>(slowest_us_) / 1000, late_, static_cast<double>(slowest_update_us_) / 1000, s.loaded, s.kept, s.failed,
               s.loaded ? static_cast<double>(s.decode_us) / 1000 / s.loaded : 0.0);
     const auto memory = platform::free_memory();
     app::logf("memory: %lu MB for the application and %lu MB for the video are free", memory.application >> 20, memory.video >> 20);
@@ -271,8 +273,11 @@ int App::run() {
             if (pressed & b.bit) shell_->press(b.button);
 
         guard_->update(now - began);
+        const uint64_t start = platform::now_us();
         redraw_ |= images_->begin_frame();
         redraw_ |= shell_->update(now);
+        update_us_ = platform::now_us() - start;
+        slowest_update_us_ = std::max(slowest_update_us_, update_us_);
         if (redraw_) {
             redraw_ = false;
             draw();

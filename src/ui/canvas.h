@@ -38,6 +38,9 @@ private:
     mutable std::unordered_map<uint64_t, Glyph> cache_;
 };
 
+// `count` pixels between `a` (part 0) and `b` (part 256).
+void mix_row(uint32_t* out, const uint32_t* a, const uint32_t* b, int count, uint32_t part);
+
 class Canvas {
 public:
     Canvas(uint32_t* pixels, int width, int height, int stride)
