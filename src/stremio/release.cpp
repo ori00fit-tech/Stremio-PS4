@@ -109,7 +109,7 @@ int release_match(const std::string& film, const std::string& release, double fp
         if (has(a, n) && has(b, n)) score += 8;
     for (const char* n : {"2160p", "1080p", "720p", "480p"})
         if (has(a, n) && has(b, n)) score += 3;
-    if (const double other = stated_fps(release); other > 0 && fps > 0) score += std::abs(other / fps - 1) < 0.002 ? 8 : -15;
+    if (const double other = stated_fps(release); other > 0 && fps > 0) score += std::fabs(other / fps - 1) < 0.002 ? 8 : -15;
     return score;
 }
 

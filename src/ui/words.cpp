@@ -24,7 +24,7 @@ constexpr Entry kWords[] = {
     {"Left/Right", "يمين/يسار"},
     {"Open", "فتح"}, {"Back", "رجوع"}, {"Close", "إغلاق"}, {"Choose", "اختيار"}, {"Change", "تغيير"}, {"Remove", "إزالة"},
     {"Cancel", "إلغاء"}, {"Play", "تشغيل"}, {"Pause", "إيقاف مؤقت"}, {"Resume", "متابعة"}, {"Stop", "إنهاء"},
-    {"Search", "بحث"}, {"New search", "بحث جديد"}, {"Menu", "القائمة"}, {"Add", "إضافة"}, {"Put back", "إعادة"},
+    {"Home", "الرئيسية"}, {"Search", "بحث"}, {"New search", "بحث جديد"}, {"Menu", "القائمة"}, {"Add", "إضافة"}, {"Put back", "إعادة"},
     {"Install", "تثبيت"}, {"Installing...", "جارٍ التثبيت..."}, {"Address", "العنوان"}, {"Look again", "بحث من جديد"},
     {"Exchange now", "مزامنة الآن"}, {"Sign in", "تسجيل الدخول"}, {"Sign out", "تسجيل الخروج"}, {"New code", "رمز جديد"},
     {"From the beginning", "من البداية"}, {"Continue from {0}", "متابعة من {0}"}, {"Season", "الموسم"},

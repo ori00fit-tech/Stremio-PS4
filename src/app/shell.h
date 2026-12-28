@@ -13,9 +13,11 @@
 #include "app/player_view.h"
 #include "app/films.h"
 #include "app/settings.h"
+#include "app/stage.h"
 #include "stremio/library.h"
 #include "ui/canvas.h"
 #include "ui/image_loader.h"
+#include "ui/theme.h"
 
 namespace app {
 
@@ -139,6 +141,9 @@ private:
     void draw_streams(ui::Canvas& c, int y);
     void draw_episodes(ui::Canvas& c, int y);
     void draw_menu(ui::Canvas& c);
+    void draw_side(ui::Canvas& c);  // the closed menu
+    void draw_hero(ui::Canvas& c);  // about the title with the focus
+    int menu_here() const;          // line of the menu this screen belongs to, -1: none
     void draw_addons(ui::Canvas& c);
     void draw_addon(ui::Canvas& c);
     void draw_account(ui::Canvas& c);
@@ -147,7 +152,7 @@ private:
     void draw_heading(ui::Canvas& c, const std::string& title, const std::string& more);
     // A line of a list, `n`-th from the top. Returns the y of its first baseline.
     int draw_line(ui::Canvas& c, int n, bool here, int each = 116);
-    void draw_hints(ui::Canvas& c, const std::vector<std::pair<std::string, std::string>>& hints);
+    void draw_hints(ui::Canvas& c, const std::vector<std::pair<std::string, std::string>>& hints, int left = ui::kMargin);
 
     // The title page shows episodes until one is chosen; everything else has streams.
     bool shows_episodes() const;
@@ -162,6 +167,7 @@ private:
 
     Screen screen_ = Screen::Home, came_from_ = Screen::Home;
     Rows home_, search_, history_, saved_;
+    Stage stage_;
     std::string query_;
     bool searching_ = false;
     uint32_t version_seen_ = 0;

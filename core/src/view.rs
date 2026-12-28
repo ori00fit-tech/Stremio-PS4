@@ -78,6 +78,12 @@ struct Item<'a> {
     video: Option<&'a str>,
     /// The user put it into the library.
     saved: bool,
+    background: Option<&'a Url>,
+    runtime: Option<&'a str>,
+    rating: Option<&'a str>,
+    /// Its beginning: there are thousands of these.
+    description: Option<&'a str>,
+    genres: Vec<&'a str>,
 }
 
 #[derive(Serialize, Default)]
@@ -270,6 +276,15 @@ fn addon_name<'a>(ctx: &'a Ctx, base: &Url) -> &'a str {
     addon(ctx, base).map_or("", |a| &a.manifest.name)
 }
 
+fn links<'a>(meta: &'a MetaItemPreview, category: &'a str) -> impl Iterator<Item = &'a str> {
+    meta.links.iter().filter(move |l| l.category == category).map(|l| l.name.as_str())
+}
+
+/// At most `most` characters.
+fn beginning(text: &str, most: usize) -> &str {
+    text.char_indices().nth(most).map_or(text, |(end, _)| &text[..end])
+}
+
 impl<'a> Item<'a> {
     fn new(meta: &'a MetaItemPreview) -> Self {
         Item {
@@ -278,6 +293,11 @@ impl<'a> Item<'a> {
             name: &meta.name,
             year: meta.release_info.as_deref(),
             poster: meta.poster.as_ref(),
+            background: meta.background.as_ref(),
+            runtime: meta.runtime.as_deref(),
+            rating: links(meta, IMDB_LINK_CATEGORY).next(),
+            description: meta.description.as_deref().map(|text| beginning(text, 280)),
+            genres: links(meta, GENRES_LINK_CATEGORY).take(3).collect(),
             ..Default::default()
         }
     }
@@ -571,14 +591,11 @@ pub fn details<'a>(model: &'a MetaDetails, ctx: &'a Ctx, server: &Server) -> Det
 
 fn fill<'a>(view: &mut Details<'a>, meta: &'a MetaItem) {
     let preview = &meta.preview;
-    let link = |category: &'a str| {
-        preview.links.iter().filter(move |l| l.category == category).map(|l| l.name.as_str())
-    };
     view.name = &preview.name;
     view.year = preview.release_info.as_deref();
     view.runtime = preview.runtime.as_deref();
-    view.rating = link(IMDB_LINK_CATEGORY).next();
-    view.genres = link(GENRES_LINK_CATEGORY).collect();
+    view.rating = links(preview, IMDB_LINK_CATEGORY).next();
+    view.genres = links(preview, GENRES_LINK_CATEGORY).collect();
     view.description = preview.description.as_deref();
     view.poster = preview.poster.as_ref();
     view.background = preview.background.as_ref();

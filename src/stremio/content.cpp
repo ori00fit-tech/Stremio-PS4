@@ -243,6 +243,22 @@ void order_streams(std::vector<Stream>& streams, StreamOrder order) {
     });
 }
 
+static std::vector<std::string> texts(const Json& json, const char* key) {
+    std::vector<std::string> out;
+    for (const Json& t : list(json, key))
+        if (t.is_string()) out.push_back(t.get<std::string>());
+    return out;
+}
+
+// The library only knows the poster. Stremio's own server has both under one name.
+std::string wide_picture(const Item& item) {
+    if (!item.background.empty()) return item.background;
+    static const std::string kPosters = "https://images.metahub.space/poster/";
+    if (item.poster.compare(0, kPosters.size(), kPosters) != 0) return "";
+    const size_t name = item.poster.find('/', kPosters.size());
+    return name == std::string::npos ? "" : "https://images.metahub.space/background/medium" + item.poster.substr(name);
+}
+
 bool parse(const std::string& source, Catalogs& out) {
     const Json json = Json::parse(source, nullptr, false);
     if (!json.is_object()) return false;
@@ -258,7 +274,8 @@ bool parse(const std::string& source, Catalogs& out) {
         row.progress = progress(text(r, "progress"));
         for (const Json& i : list(r, "items"))
             row.items.push_back({text(i, "id"), text(i, "type"), text(i, "name"), text(i, "year"), text(i, "poster"),
-                                 text(i, "note"), text(i, "video"), number(i, "progress"), flag(i, "saved")});
+                                 text(i, "note"), text(i, "video"), number(i, "progress"), flag(i, "saved"),
+                                 text(i, "background"), text(i, "runtime"), text(i, "rating"), text(i, "description"), texts(i, "genres")});
         out.rows.push_back(std::move(row));
     }
     return true;
@@ -283,8 +300,7 @@ bool parse(const std::string& source, Details& out) {
     out.description = text(json, "description");
     out.poster = text(json, "poster");
     out.background = text(json, "background");
-    for (const Json& g : list(json, "genres"))
-        if (g.is_string()) out.genres.push_back(g.get<std::string>());
+    out.genres = texts(json, "genres");
     for (const Json& a : list(json, "streams_failed"))
         if (a.is_string()) out.streams_failed.push_back(a.get<std::string>());
     for (const Json& v : list(json, "videos"))

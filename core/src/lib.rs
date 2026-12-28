@@ -923,7 +923,7 @@ mod tests {
 
     fn answer(url: &str) -> (u32, &'static str) {
         if url.ends_with("/catalog/movie/top.json") {
-            return (200, r#"{"metas":[{"id":"tt2285752","type":"movie","name":"A film","poster":"https://pictures/1","releaseInfo":"1999"}]}"#);
+            return (200, r#"{"metas":[{"id":"tt2285752","type":"movie","name":"A film","poster":"https://pictures/1","releaseInfo":"1999","background":"https://pictures/2","description":"Text","imdbRating":"8"}]}"#);
         }
         if url.ends_with("/meta/movie/tt2285752.json") {
             return (200, r#"{"meta":{"id":"tt2285752","type":"movie","name":"A film","description":"Text","runtime":"90 min",
@@ -1197,6 +1197,8 @@ mod tests {
         let row = &board["rows"][2];
         assert_eq!((&row["addon"], &row["index"]), (&"Cinemeta".into(), &1.into()));
         assert_eq!(row["items"][0]["poster"], "https://pictures/1");
+        assert_eq!(row["items"][0]["background"], "https://pictures/2");
+        assert_eq!(row["items"][0]["description"], "Text");
         assert_eq!(row["items"][0]["year"], "1999");
         assert!(board["rows"].as_array().unwrap().iter().all(|r| r["addon"] != "Local Files (without catalog support)"));
         // The last row asked for is loaded too, and none after it: the screen counts on it.

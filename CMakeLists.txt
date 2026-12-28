@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stremio-ps4 VERSION 1.9.6 LANGUAGES C CXX)
+project(stremio-ps4 VERSION 1.10.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,6 +8,10 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 add_compile_options(-Wall -Wextra)
+# The console's library has std::abs for whole numbers only: a fraction becomes 0 there.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Werror=absolute-value)
+endif()
 if(PS4)
   add_compile_definitions(PS4)  # OpenOrbis removes __FreeBSD__
 endif()
@@ -15,7 +19,7 @@ endif()
 # Everything that does not touch the console; also built and tested on the host.
 set(CORE_SOURCES
   src/app/m0_screen.cpp
-  src/app/player_view.cpp
+  src/app/player_view.cpp src/app/stage.cpp
   src/app/settings.cpp
   src/app/films.cpp
   src/app/experience.cpp
@@ -58,6 +62,7 @@ set(CORE_SOURCES
   src/torrent/trackers.cpp
   src/ui/arabic.cpp
   src/ui/canvas.cpp
+  src/ui/icons.cpp
   src/ui/image.cpp
   src/ui/image_loader.cpp
   src/ui/utf8.cpp

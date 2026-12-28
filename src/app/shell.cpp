@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "app/player_view.h"
+#include "ui/icons.h"
 #include "ui/theme.h"
 #include "ui/utf8.h"
 #include "ui/words.h"
@@ -20,10 +21,14 @@ using stremio::Progress;
 constexpr int kPosterW = 200, kPosterH = 300, kGap = 26;
 constexpr int kScreenW = 1920, kScreenH = 1080;
 constexpr int kRowTitle = 58, kRowHeight = kRowTitle + kPosterH + 80;
-constexpr int kRowsTop = 128, kFooter = 72;
+constexpr int kRowsTop = 484, kFooter = 72;
+constexpr int kSide = 104, kRowsLeft = 152;  // the closed menu, and what is next to it
+constexpr uint64_t kHeldUs = 400 * 1000;     // buttons that come faster are one that is held
 constexpr int kListRow = 84, kListGap = 8, kListRows = 5;
-const char* const kMenu[] = {"Library", "Watch history", "Add-ons", "Account", "Settings", "Films from USB", "Load everything again", "Test screens", "Close the application"};
-constexpr int kMenuCount = 9;
+// In the order of ui::Icon.
+enum MenuLine { kToHome, kToSearch, kToLibrary, kToHistory, kToAddons, kToAccount, kToSettings, kToFilms, kLoadAgain, kTestScreens, kClose, kMenuCount };
+const char* const kMenu[] = {"Home", "Search", "Library", "Watch history", "Add-ons", "Account", "Settings", "Films from USB", "Load everything again", "Test screens", "Close the application"};
+constexpr int kScreens = kToFilms + 1;  // of the menu; the rest does something
 enum Setting { kLanguage, kSubtitles, kSubtitleSize, kSound, kNextEpisode, kStreamOrder, kChangeSource, kTranslate, kTorrents, kServerSetting, kSettingCount };
 constexpr int kFilmRows = 7, kAddonRows = 7;  // on the screen
 constexpr uint64_t kSecondUs = 1000 * 1000, kNextEpisodeUs = 10 * kSecondUs;
@@ -155,6 +160,7 @@ void Shell::search(const std::string& query) {
     query_ = query;
     searching_ = true;
     search_ = {};
+    leave_screen();
     screen_ = Screen::Search;
     dirty_ = true;
     library_.search(query);
@@ -172,6 +178,7 @@ void Shell::press(Button button) {
     dirty_ = true;
     message_.clear();
     in_a_row_ = 0;
+    const bool held = now_us_ - pressed_at_us_ < kHeldUs;
     pressed_at_us_ = now_us_;
     if (going_on_) {
         going_on_ = false;
@@ -180,7 +187,8 @@ void Shell::press(Button button) {
     sure_before_ = std::move(sure_);
     sure_.clear();
     if (menu_) return press_menu(button);
-    if (button == Button::Options) {
+    // The menu is next to the first title.
+    if (button == Button::Options || (button == Button::Left && shows_rows() && !held && (rows().visible.empty() || rows().focused_column() == 0))) {
         menu_ = true;
         menu_at_ = 0;
         return;
@@ -217,35 +225,59 @@ void Shell::press(Button button) {
 }
 
 void Shell::press_menu(Button button) {
-    if (button == Button::Circle || button == Button::Options) menu_ = false;
+    if (button == Button::Circle || button == Button::Options || button == Button::Right) menu_ = false;
     if (button == Button::Up) menu_at_ = (menu_at_ + kMenuCount - 1) % kMenuCount;
     if (button == Button::Down) menu_at_ = (menu_at_ + 1) % kMenuCount;
     if (button != Button::Cross) return;
     menu_ = false;
-    if (menu_at_ == 8 && !sure("exit", "Cross again closes the application.")) {
+    if (menu_at_ == kClose && !sure("exit", "Cross again closes the application.")) {
         menu_ = true;
         return;
     }
-    if (menu_at_ < 7) leave_screen();
-    if (menu_at_ == 0) screen_ = Screen::Library;
-    if (menu_at_ == 1) screen_ = Screen::History;
-    if (menu_at_ == 2) screen_ = Screen::Addons;
-    if (menu_at_ == 3) screen_ = Screen::Account;
-    if (menu_at_ == 4) screen_ = Screen::Settings;
-    if (menu_at_ == 5) {
-        screen_ = Screen::Films;
-        if (films_) films_->refresh();
-        film_at_ = 0;
+    if (menu_at_ == kToSearch) {
+        action_.kind = Action::Kind::AskSearch;
+        return;  // the screen stays until something is typed
     }
-    if (menu_at_ == 6) {
-        screen_ = Screen::Home;
-        home_ = {};
-        asked_from_ = asked_to_ = -1;
-        again_at_us_ = 0;
-        library_.retry(true);
+    if (menu_at_ <= kLoadAgain) leave_screen();
+    switch (menu_at_) {
+        case kToHome: screen_ = Screen::Home; break;
+        case kToLibrary: screen_ = Screen::Library; break;
+        case kToHistory: screen_ = Screen::History; break;
+        case kToAddons: screen_ = Screen::Addons; break;
+        case kToAccount: screen_ = Screen::Account; break;
+        case kToSettings: screen_ = Screen::Settings; break;
+        case kToFilms:
+            screen_ = Screen::Films;
+            if (films_) films_->refresh();
+            film_at_ = 0;
+            break;
+        case kLoadAgain:
+            screen_ = Screen::Home;
+            home_ = {};
+            asked_from_ = asked_to_ = -1;
+            again_at_us_ = 0;
+            library_.retry(true);
+            break;
+        case kTestScreens: action_.kind = Action::Kind::Tests; break;
+        case kClose: action_.kind = Action::Kind::Exit; break;
+        default: break;
     }
-    if (menu_at_ == 7) action_.kind = Action::Kind::Tests;
-    if (menu_at_ == 8) action_.kind = Action::Kind::Exit;
+}
+
+int Shell::menu_here() const {
+    switch (screen_) {
+        case Screen::Home: return kToHome;
+        case Screen::Search: return kToSearch;
+        case Screen::Library: return kToLibrary;
+        case Screen::History: return kToHistory;
+        case Screen::Addons:
+        case Screen::Addon: return kToAddons;
+        case Screen::Account: return kToAccount;
+        case Screen::Settings: return kToSettings;
+        case Screen::Films: return kToFilms;
+        case Screen::Title: break;
+    }
+    return -1;
 }
 
 bool Shell::shows_rows() const {
@@ -368,6 +400,7 @@ void Shell::press_films(Button button) {
         return;
     }
     action_.kind = Action::Kind::Play;
+    stage_.release();  // memory for the film
     action_.stream = films_->stream(line);
     action_.title = line.name;
     action_.start_ms = button == Button::Square ? 0 : line.left_ms;
@@ -473,7 +506,7 @@ void Shell::press_rows(Rows& rows, Button button) {
     const int count = static_cast<int>(rows.visible.size());
     const size_t at = rows.visible[static_cast<size_t>(rows.row)];
     const int items = static_cast<int>(rows.content->rows[at].items.size());
-    const int page = (1920 - 2 * kMargin) / (kPosterW + kGap);
+    const int page = (kScreenW - kRowsLeft - kMargin) / (kPosterW + kGap);
     int& column = rows.focused_column();
     if (button == Button::Cross && screen_ == Screen::Home && rows.content->rows[at].progress == Progress::Failed) return load_rows_again();
     const auto go = [&](int to) { column = std::clamp(to, 0, std::max(0, items - 1)); };
@@ -559,6 +592,7 @@ void Shell::play(bool from_start) {
     const stremio::Stream& stream = details_->streams[static_cast<size_t>(stream_at_)];
     if (stream.url.empty()) return show_message("Cannot be played here: " + stream.reason);
     action_.kind = Action::Kind::Play;
+    stage_.release();  // memory for the film
     action_.stream = played_ = stream;
     action_.start_ms = from_start ? 0 : resume_ms();
     from_start_ = from_start;
@@ -886,16 +920,18 @@ bool Shell::update(uint64_t now) {
     if (shows_rows()) {
         Rows& rows = this->rows();
         if (!rows.visible.empty()) {
-            // Two rows fit: the one with the focus is the upper one, except at the end.
-            const int most = std::max(0, static_cast<int>(rows.visible.size()) - 2);
-            rows.target = std::min(rows.row, most) * kRowHeight;
+            rows.target = rows.row * kRowHeight;
             dirty_ |= move(rows.scroll, rows.target, step);
             const size_t at = rows.visible[static_cast<size_t>(rows.row)];
-            const int each = kPosterW + kGap, room = (1920 - 2 * kMargin + kGap) / each;
+            const int each = kPosterW + kGap, room = (kScreenW - kRowsLeft - kMargin + kGap) / each;
             const int count = static_cast<int>(rows.content->rows[at].items.size());
             rows.shift_target[at] = first_shown(rows.column[at], count, room) * each;
             for (size_t i = 0; i < rows.shift.size(); ++i) dirty_ |= move(rows.shift[i], rows.shift_target[i], step);
         }
+    }
+    if (shows_rows()) {
+        const auto* item = rows().focused();
+        dirty_ |= stage_.update(item ? stremio::wide_picture(*item) : "", arabic(), now);
     }
     const bool draw = dirty_;
     dirty_ = false;
@@ -920,38 +956,62 @@ void Shell::draw(Canvas& c) {
     } else if (screen_ == Screen::Films) {
         draw_films(c);
     } else {
-        c.rect(0, 0, c.width(), c.height(), kBackground);
         const bool home = screen_ == Screen::Home, history = screen_ == Screen::History, saved = screen_ == Screen::Library;
-        const int end = c.text(font_, kMargin, 92, 46, kText, tr(home ? "Stremio" : history ? "Watch history" : saved ? "Library" : "Search"));
-        const int after = c.text(font_, end + 28, 92, 34, kMuted, home ? "PS4  " + version_ : history || saved ? "" : query_, c.width() - kMargin);
-        // Its name under the picture is often cut off.
-        if (const auto* item = rows().focused()) {
-            const int size = 30, width = Canvas::measure(font_, size, item->name);
-            c.text(font_, std::max(after + 80, c.width() - kMargin - width), 92, size, kText, item->name, c.width() - kMargin);
-        }
+        stage_.draw(c, images_);
+        const int end = c.text(font_, kRowsLeft, 74, 34, kText, tr(home ? "Stremio" : history ? "Watch history" : saved ? "Library" : "Search"));
+        c.text(font_, end + 20, 74, 26, kMuted, home ? "PS4  " + version_ : history || saved ? "" : query_, c.width() - kMargin);
+        draw_hero(c);
         draw_rows(c, rows(), kRowsTop);
         const bool failed = home && !rows().visible.empty() && rows().content->rows[rows().visible[static_cast<size_t>(rows().row)]].progress == Progress::Failed;
         std::vector<std::pair<std::string, std::string>> hints{{"Cross", failed ? "Try again" : "Open"}};
         if (focus_unfinished() || ((history || saved) && rows().focused())) hints.push_back({"Square", "Remove"});
         hints.push_back({"Triangle", screen_ == Screen::Search ? "New search" : "Search"});
-        hints.push_back({home ? "Options" : "Circle", home ? "Menu" : "Back"});
-        draw_hints(c, hints);
+        hints.push_back({"Options", "Menu"});
+        if (!home) hints.push_back({"Circle", "Back"});
+        draw_hints(c, hints, kRowsLeft);
+        draw_side(c);
     }
     if (menu_) draw_menu(c);
     c.no_mirror();
 }
 
-void Shell::draw_hints(Canvas& c, const std::vector<std::pair<std::string, std::string>>& hints) {
+void Shell::draw_hints(Canvas& c, const std::vector<std::pair<std::string, std::string>>& hints, int left) {
     const int y = c.height() - 34;
-    c.rect(0, c.height() - kFooter, c.width(), kFooter, kBackground);
+    if (!shows_rows() || menu_) c.rect(0, c.height() - kFooter, c.width(), kFooter, kBackground);
     if (!message_.empty()) {
-        c.text(font_, kMargin, y, 28, kBusy, message_, c.width() - kMargin);
+        c.text(font_, left, y, 28, kBusy, message_, c.width() - kMargin);
         return;
     }
-    int x = kMargin;
+    int x = left;
     for (const auto& [button, meaning] : hints) {
         x = c.text(font_, x, y, 26, kText, tr(button));
         x = c.text(font_, x + 12, y, 26, kMuted, tr(meaning)) + 48;
+    }
+}
+
+// What the add-on says about it in its list: nothing more is asked for.
+void Shell::draw_hero(Canvas& c) {
+    const auto* item = rows().focused();
+    if (!item) return;
+    const int width = 1000;
+    int y = 164;
+    for (const auto& line : Canvas::wrap(font_, 58, one_line(font_, item->name), width, 2)) {
+        c.text(font_, kRowsLeft, y, 58, kText, line);
+        y += 68;
+    }
+    y -= 14;
+    std::vector<std::string> facts{item->year, item->note.empty() ? "" : tr(item->note), item->runtime, item->rating.empty() ? "" : "IMDb " + item->rating};
+    if (const int minutes = stremio::stated_minutes(item->runtime); arabic() && minutes > 0) facts[2] = tr(std::to_string(minutes) + " min");
+    std::vector<std::string> genres;
+    for (const auto& genre : item->genres) genres.push_back(tr(genre));
+    facts.push_back(joined(genres, comma()));
+    if (const std::string text = joined(facts, dot()); !text.empty()) {
+        c.text(font_, kRowsLeft, y, 28, kBusy, line_start() + text, kRowsLeft + width);
+        y += 46;
+    }
+    for (const auto& line : Canvas::wrap(font_, 26, one_line(font_, item->description), width, static_cast<size_t>(std::clamp((kRowsTop - 10 - y) / 36 + 1, 1, 4)))) {
+        c.text(font_, kRowsLeft, y, 26, kText, line);
+        y += 36;
     }
 }
 
@@ -960,16 +1020,16 @@ void Shell::draw_rows(Canvas& c, Rows& rows, int top) {
     if (!rows.content || rows.visible.empty()) {
         if (screen_ == Screen::History) {
             const bool here = !account_ || account_->user.empty();
-            c.text(font_, kMargin, top + 60, 34, kMuted,
+            c.text(font_, kRowsLeft, top + 60, 34, kMuted,
                    tr(here ? "Nothing yet. What you play is listed here, on this console only." : "Nothing yet. What you play is listed here."));
             return;
         }
         if (screen_ == Screen::Library) {
-            c.text(font_, kMargin, top + 60, 34, kMuted, tr("Empty. Triangle on the page of a film or series puts it here."));
+            c.text(font_, kRowsLeft, top + 60, 34, kMuted, tr("Empty. Triangle on the page of a film or series puts it here."));
             return;
         }
         const bool nothing = screen_ == Screen::Search && rows.content;
-        c.text(font_, kMargin, top + 60, 34, kMuted, tr(nothing ? "Nothing found" : "Loading..."));
+        c.text(font_, kRowsLeft, top + 60, 34, kMuted, tr(nothing ? "Nothing found" : "Loading..."));
         return;
     }
     c.clip(0, top, c.width(), bottom - top);
@@ -983,7 +1043,7 @@ void Shell::draw_rows(Canvas& c, Rows& rows, int top) {
 }
 
 void Shell::draw_row(Canvas& c, const stremio::Row& row, int y, int column, double shift, bool focused) {
-    const int end = c.text(font_, kMargin, y + 40, 32, focused ? kText : kMuted, 
+    const int end = c.text(font_, kRowsLeft, y + 40, 32, focused ? kText : kMuted, 
                            row.type == stremio::kContinue ? tr(row.title) : line_start() + tr(row.title) + dot() + tr(type_name(row.type)));
     c.text(font_, end + 24, y + 40, 24, kFaint, row.addon, c.width() - kMargin - 160);
     if (focused && !row.items.empty()) {
@@ -995,19 +1055,19 @@ void Shell::draw_row(Canvas& c, const stremio::Row& row, int y, int column, doub
         if (row.progress == Progress::Failed) {
             const bool lost = row.error.find("HTTP ") == std::string::npos;
             const int high = lost ? 160 : 120;
-            c.rect(kMargin, top, c.width() - 2 * kMargin, high, kCard);
-            if (focused) c.rect(kMargin, top, 8, high, kAccent);
-            c.text(font_, kMargin + 36, top + 52, 30, kBad, tr("Could not be loaded"));
-            c.text(font_, kMargin + 36, top + 92, 24, kMuted, one_line(font_, tr(lost ? "No answer from the internet, or this server is away" : row.error)), c.width() - kMargin - 36);  // the log says more
-            if (lost) c.text(font_, kMargin + 36, top + 132, 24, kFaint, tr("It is tried again by itself. Films from USB do not need the internet."), c.width() - kMargin - 36);
+            c.rect(kRowsLeft, top, c.width() - kRowsLeft - kMargin, high, kCard);
+            if (focused) c.rect(kRowsLeft, top, 8, high, kAccent);
+            c.text(font_, kRowsLeft + 36, top + 52, 30, kBad, tr("Could not be loaded"));
+            c.text(font_, kRowsLeft + 36, top + 92, 24, kMuted, one_line(font_, tr(lost ? "No answer from the internet, or this server is away" : row.error)), c.width() - kMargin - 36);  // the log says more
+            if (lost) c.text(font_, kRowsLeft + 36, top + 132, 24, kFaint, tr("It is tried again by itself. Films from USB do not need the internet."), c.width() - kMargin - 36);
             return;
         }
-        for (int x = kMargin; x < c.width(); x += each) c.rect(x, top, kPosterW, kPosterH, kCard);
+        for (int x = kRowsLeft; x < c.width(); x += each) c.rect(x, top, kPosterW, kPosterH, kCard);
         return;
     }
     for (size_t i = 0; i < row.items.size(); ++i) {
-        const int x = kMargin + static_cast<int>(i) * each - static_cast<int>(std::lround(shift));
-        if (x + kPosterW <= 0) continue;
+        const int x = kRowsLeft + static_cast<int>(i) * each - static_cast<int>(std::lround(shift));
+        if (x + kPosterW <= kSide) continue;
         if (x >= c.width()) break;
         const stremio::Item& item = row.items[i];
         const bool here = focused && static_cast<int>(i) == column;
@@ -1446,22 +1506,37 @@ void Shell::draw_films(Canvas& c) {
     else draw_hints(c, {{"Cross", "Play"}, {"Triangle", "Look again"}, {"Circle", "Back"}});
 }
 
-void Shell::draw_menu(Canvas& c) {
-    constexpr int kWidth = 760, kEach = 88;
-    const int height = kMenuCount * kEach + 120;
-    const int x = (c.width() - kWidth) / 2, y = (c.height() - height) / 2;
-    c.shade(0, 0, c.width(), c.height(), 0, 150);
-    c.rect(x, y, kWidth, height, kCard);
-    c.text(font_, x + 40, y + 62, 36, kText, tr("Menu"));
-    for (int i = 0; i < kMenuCount; ++i) {
-        const int top = y + 96 + i * kEach;
-        if (i == menu_at_) {
-            c.rect(x, top, kWidth, kEach - 8, kCardFocus);
-            c.rect(x, top, 8, kEach - 8, kAccent);
-        }
-        c.text(font_, x + 40, top + 52, 30, i == menu_at_ ? kText : kMuted, tr(kMenu[i]));
+namespace {
+constexpr int kSideTop = 116, kSideEach = 78;
+}
+
+void Shell::draw_side(Canvas& c) {
+    c.shade(0, 0, kSide, c.height(), kBackground, 190);
+    const int here = menu_here();
+    for (int i = 0; i < kScreens; ++i) {
+        const int y = kSideTop + i * kSideEach;
+        if (i == here) c.rect(0, y + 10, 6, kSideEach - 28, kAccent);
+        draw_icon(c, static_cast<Icon>(i), (kSide - kIconSize) / 2, y + (kSideEach - 8 - kIconSize) / 2, i == here ? kText : kMuted);
     }
-    draw_hints(c, {{"Cross", "Choose"}, {"Circle", "Back"}});
+}
+
+void Shell::draw_menu(Canvas& c) {
+    constexpr int kWidth = 520;
+    c.shade(kWidth, 0, c.width() - kWidth, c.height(), 0, 170);
+    c.rect(0, 0, kWidth, c.height(), kCard);
+    c.text(font_, 32, 78, 36, kText, tr("Menu"));
+    const int here = menu_here();
+    for (int i = 0; i < kMenuCount; ++i) {
+        const int y = kSideTop + i * kSideEach;
+        if (i == menu_at_) {
+            c.rect(0, y, kWidth, kSideEach - 8, kCardFocus);
+            c.rect(0, y, 8, kSideEach - 8, kAccent);
+        }
+        const Color color = i == menu_at_ || i == here ? kText : kMuted;
+        draw_icon(c, static_cast<Icon>(i), (kSide - kIconSize) / 2, y + (kSideEach - 8 - kIconSize) / 2, color);
+        c.text(font_, kSide + 8, y + 46, 28, color, tr(kMenu[i]), kWidth - 20);
+    }
+    draw_hints(c, {{"Cross", "Choose"}, {"Circle", "Back"}}, 32);
 }
 
 }  // namespace app

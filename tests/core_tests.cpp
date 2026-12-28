@@ -2497,6 +2497,62 @@ void write_ppm(const std::string& path, ui::Canvas& c) {
         }
 }
 
+void test_stage() {
+    struct Pictures : ui::Images {
+        std::shared_ptr<const ui::Image> get(const std::string& url, int w, int h) override {
+            ++asked;
+            if (url.empty() || url == "slow") return nullptr;
+            auto i = std::make_shared<ui::Image>();
+            i->width = w, i->height = h;
+            i->pixels.assign(static_cast<size_t>(w) * h, url == "red" ? 0xFFFF0000u : 0xFF0000FFu);
+            return i;
+        }
+        int asked = 0;
+    } images;
+    std::vector<uint32_t> pixels(1920 * 1080);
+    ui::Canvas c(pixels.data(), 1920, 1080, 1920);
+    app::Stage stage;
+    uint64_t now = 5000000;
+    const auto run = [&](const std::string& url, int ms, bool from_right = false) {
+        int drawings = 0;
+        for (int i = 0; i < ms; i += 16)
+            if (stage.update(url, from_right, now += 16000)) stage.draw(c, images), ++drawings;
+        return drawings;
+    };
+    const auto at = [&](int x) { return c.row(300)[x] & 0xFFFFFF; };
+    stage.update("red", false, now);
+    stage.draw(c, images);
+    CHECK(at(1900) == ui::kBackground && images.asked == 0);
+    run("red", 300);
+    CHECK(images.asked == 0);  // it is only passed
+    run("red", 1000);
+    CHECK((at(1900) >> 16) > 150 && (at(1900) & 0xFF) < 40 && (at(10) >> 16) < 60 && images.asked == 1);
+    CHECK(run("red", 3000) == 0);  // rests
+    // Another one is left before it is ready, and the first is wanted again.
+    run("blue", 420);
+    run("red", 1000);
+    CHECK((at(1900) >> 16) > 150 && run("red", 1000) == 0);
+    run("blue", 1000);
+    CHECK((at(1900) & 0xFF) > 150 && (at(1900) >> 16) < 40);
+    // It does not come: no picture of another film stays.
+    run("slow", 2000);
+    CHECK(at(1900) == ui::kBackground);
+    run("red", 1000);
+    run("", 1000);
+    CHECK(at(1900) == ui::kBackground);
+    run("red", 1500, true);
+    CHECK((at(10) >> 16) > 150 && (at(1900) >> 16) < 60);
+    stage.release();
+    CHECK(run("red", 1500, true) > 3 && (at(10) >> 16) > 150);
+    stremio::Item item;
+    item.poster = "https://images.metahub.space/poster/small/tt1/img";
+    CHECK(stremio::wide_picture(item) == "https://images.metahub.space/background/medium/tt1/img");
+    item.poster = "https://a/poster/small/tt1/img";
+    CHECK(stremio::wide_picture(item).empty());
+    item.background = "https://b/wide";
+    CHECK(stremio::wide_picture(item) == "https://b/wide");
+}
+
 void test_shell(const ui::Font& font, const char* preview_dir) {
     using app::Button;
     using Kind = app::Shell::Action::Kind;
@@ -2516,6 +2572,20 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         settle(shell);
         CHECK(!library.asked.empty() && library.asked[0].first == 0);
         CHECK(!shell.update(now += 16000));  // nothing changes by itself
+        // Left of the first title is the menu, but not for a button that is held.
+        const auto wait_a_second = [&] { for (int i = 0; i < 70; ++i) shell.update(now += 16000); };
+        shell.press(Button::Right);
+        shell.press(Button::Left);
+        shell.press(Button::Left);
+        shell.press(Button::Triangle);
+        CHECK(shell.take_action().kind == Kind::AskSearch);  // no menu
+        wait_a_second();
+        for (const Button b : {Button::Left, Button::Down, Button::Cross}) shell.press(b);
+        CHECK(shell.take_action().kind == Kind::AskSearch);  // its second line
+        shell.draw(c);
+        wait_a_second();
+        for (const Button b : {Button::Left, Button::Right, Button::Triangle}) shell.press(b);
+        CHECK(shell.take_action().kind == Kind::AskSearch);  // closed again
         // First film: its stream is played.
         shell.press(Button::Cross);
         settle(shell);
@@ -2580,7 +2650,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         library.lose("no answer");
         wait(30);
         CHECK(library.retried == 2);
-        for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
+        for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
         wait(600);
         CHECK(library.retried == 2);  // another screen
         shell.press(Button::Circle);
@@ -2633,7 +2703,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         library.watch({{"film", "movie", "Film", "", "", "39 min left", "", 56}, {"show", "series", "Show", "", "", "2x3, next", "v12", 0}});
         settle(shell);
         shell.draw(c);
-        CHECK((c.row(128 + 58 + 295)[96 + 50] & 0xFFFFFF) == ui::kAccent);
+        CHECK((c.row(484 + 58 + 295)[152 + 50] & 0xFFFFFF) == ui::kAccent);
         shell.press(Button::Cross);
         settle(shell);
         shell.draw(c);
@@ -2679,7 +2749,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.press(Button::Square);  // an ordinary row
         CHECK(shell.take_action().kind == Kind::None);
         // The history, from the menu.
-        for (const Button b : {Button::Options, Button::Down, Button::Cross}) shell.press(b);
+        for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
         settle(shell);
         shell.draw(c);
         for (const Button b : {Button::Square, Button::Square, Button::Square}) {
@@ -2704,7 +2774,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
             settle(shell);
             shell.draw(c);
         };
-        press({Button::Options, Button::Down, Button::Down, Button::Cross, Button::Cross});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Cross});
         CHECK(shell.take_action().kind == Kind::AskAddress);
         press({Button::Down, Button::Cross});
         CHECK(shell.take_action().kind == Kind::ReadAddress);
@@ -2735,7 +2805,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(!library.asked.empty());
         CHECK(library.board()->rows[0].progress != stremio::Progress::Waiting);
 
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Right});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Right});
         CHECK(settings.now.language == "ar" && ui::arabic());
         press({Button::Left});  // the next one is on the left now
         CHECK(settings.now.language == "en" && !ui::arabic());
@@ -2861,7 +2931,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         platform::make_folder(root);
         platform::make_folder(root + "/Series");
         for (const char* name : {"/Film 1.mkv", "/Film 2.mkv", "/\u0641\u064A\u0644\u0645 3.mp4"}) platform::write_file(root + name, std::string(3000000, 'x'));
-        const auto open = [&] { for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b); };
+        const auto open = [&] { for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b); };
         open();
         shell.draw(c);
         shell.press(Button::Cross);
@@ -2896,7 +2966,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         app::Shell shell(library, images, font, settings, "test");
         shell.start();
         settle(shell);
-        for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
+        for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
         for (int i = 0; i < 8; ++i) shell.press(Button::Down);
         CHECK(!settings.now.torrents);
         shell.press(Button::Cross);
@@ -3004,14 +3074,14 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         seen.id = "k2";
         seen.saved = false;
         library.watch({kept, seen});
-        press({Button::Options, Button::Cross, Button::Square});
+        press({Button::Options, Button::Down, Button::Down, Button::Cross, Button::Square});
         CHECK(library.library()->rows[0].items.size() == 2);
-        press({Button::Options, Button::Down, Button::Cross, Button::Square, Button::Right, Button::Square});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Square, Button::Right, Button::Square});
         CHECK(library.library()->rows[0].items.size() == 1 && library.library()->rows[0].items[0].id == "k1");
         press({Button::Square, Button::Square});
         CHECK(library.library()->rows[0].items.empty());
 
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Cross});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross});
         CHECK(library.codes == 0);
         press({Button::Cross});
         CHECK(library.codes == 1);
@@ -3025,7 +3095,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(library.checks == checks);
         press({Button::Cross, Button::Circle});
         CHECK(library.account()->code.empty() && library.cancelled == 2);  // left before it was confirmed
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Cross});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Cross});
         library.confirmed_after = library.checks + 2;
         pass(12);
         CHECK(!library.account()->user.empty());
@@ -3037,13 +3107,13 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         // Without the list of the account nothing may be changed.
         library.lock_addons();
         settle(shell);
-        press({Button::Options, Button::Down, Button::Down, Button::Cross, Button::Down, Button::Down, Button::Down, Button::Square, Button::Square});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Down, Button::Down, Button::Down, Button::Square, Button::Square});
         CHECK(library.addons()->installed.size() == 2);
         shell.check_addon("good");
         settle(shell);
         press({Button::Cross});
         CHECK(library.addons()->installed.size() == 2);
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Square, Button::Square});
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Square, Button::Square});
         CHECK(library.account()->user.empty());
     }
     // Any buttons in any order, with content changing in between.
@@ -3166,6 +3236,7 @@ void test_screens(const char* preview_dir) {
     CHECK(both.load(data));
     both.set_fallback(&wide);
     CHECK(ui::Canvas::measure(both, 40, "\u0633") != without);
+    test_stage();
     test_shell(both, preview_dir);
     test_subtitle_menu(both);
     for (const auto& line : ui::Canvas::wrap(both, 30, "many words in a row that do not fit into one line", 200))

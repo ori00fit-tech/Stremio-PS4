@@ -16,7 +16,13 @@ struct Item {
     std::string video;  // the episode to go on with
     int progress = 0;   // percent
     bool saved = false;  // in the library
+    // Only of titles that an add-on lists:
+    std::string background = {}, runtime = {}, rating = {}, description = {};
+    std::vector<std::string> genres = {};
 };
+
+// The wide picture of a title, "" when it has none.
+std::string wide_picture(const Item& item);
 
 constexpr char kContinue[] = "continue";  // Row::type of the unfinished titles
 

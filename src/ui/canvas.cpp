@@ -139,6 +139,13 @@ void Canvas::shade(int x, int y, int w, int h, Color color, int alpha, int end, 
     }
 }
 
+void Canvas::cover(int x, int y, const uint8_t* cover, int w, int h, Color color) {
+    x = side(x, w);
+    for (int yy = std::max(y, top_); yy < std::min(y + h, bottom_); ++yy)
+        for (int xx = std::max(x, left_); xx < std::min(x + w, right_); ++xx)
+            if (const uint8_t k = cover[static_cast<ptrdiff_t>(yy - y) * w + (xx - x)]) shade_row(row(yy) + xx, 1, color, k + (k >> 7));
+}
+
 void Canvas::indexed(int x, int y, int to_w, int to_h, const uint8_t* pixels, int w, int h, const uint32_t* colors) {
     if (to_w <= 0 || to_h <= 0 || w <= 0 || h <= 0) return;
     // Between four of the source, in 1/16; colours count as much as they cover.
