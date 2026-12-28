@@ -77,6 +77,9 @@ enum Command {
     /// Without `video`, a film's own streams are asked for.
     Details { r#type: String, id: String, video: Option<String> },
     CloseDetails,
+    /// The sources of what will probably be opened soon. The console keeps the answers for
+    /// some minutes; nothing changes on the screens.
+    Ahead { r#type: String, id: String, video: String },
     /// Asks again for what failed.
     Retry,
     /// The first picture of a stream of the open title is there.
@@ -569,6 +572,22 @@ fn execute(core: &Core, command: Command, session: &mut Session, server: &mut Se
                 AppField::MetaDetails,
                 Action::Load(ActionLoad::MetaDetails(MetaSelected { meta_path, stream_path, guess_stream: false })),
             );
+        }
+        Command::Ahead { r#type, id, video } => {
+            let video = if video.is_empty() { &id } else { &video };
+            let paths = [
+                ResourcePath::without_extra(META_RESOURCE_NAME, &r#type, &id),
+                ResourcePath::without_extra(STREAM_RESOURCE_NAME, &r#type, video),
+            ];
+            let addons = core.model().expect("model").ctx.profile.addons.clone();
+            for path in &paths {
+                for addon in addons.iter().filter(|a| a.manifest.is_resource_supported(path)) {
+                    let answer = Console::addon_transport(&addon.transport_url).resource(path);
+                    Console::exec_concurrent(async move {
+                        let _ = answer.await;
+                    });
+                }
+            }
         }
         Command::CloseDetails => dispatch(core, AppField::MetaDetails, Action::Unload),
         Command::Retry => {
@@ -1125,7 +1144,10 @@ mod tests {
         if done {
             match console.step {
                 0 => command(r#"{"command":"board_rows","from":0,"to":2}"#),
-                1 => command(r#"{"command":"details","type":"movie","id":"tt2285752"}"#),
+                1 => {
+                    command(r#"{"command":"ahead","type":"series","id":"tt9","video":"tt9:1:2"}"#);
+                    command(r#"{"command":"details","type":"movie","id":"tt2285752"}"#)
+                }
                 // Until 51 minutes; then again from the beginning, nearly to the end; then a
                 // moment only, over before its description is there. See log().
                 2 | 3 => {
@@ -1271,6 +1293,12 @@ mod tests {
         let found: Vec<_> = discover["items"].as_array().unwrap().iter().map(|i| (&i["id"], &i["countries"])).collect();
         let made = serde_json::json!([["United States", "France"], [], ["Egypt"]]);
         assert_eq!(found, [(&"tt1".into(), &made[0]), (&"tt2".into(), &made[1]), (&"tt3".into(), &made[2])]);
+        // What was asked for ahead: its description and its sources, once from each add-on that has them.
+        let ahead: Vec<_> = console.requests.iter().filter(|r| r.0.contains("tt9")).map(|r| r.0.as_str()).collect();
+        assert!(ahead.iter().any(|u| u.ends_with("/meta/series/tt9.json")));
+        assert!(ahead.iter().any(|u| u.ends_with("/stream/series/tt9%3A1%3A2.json")));
+        assert!(ahead.iter().all(|u| u.contains("/meta/") || u.contains("/stream/")));
+        assert!(ahead.iter().all(|u| ahead.iter().filter(|v| v == &u).count() == 1));
         let details = earlier("details");
         assert_eq!(details["resume_ms"], 0);
         assert_eq!((&details["rating"], &details["genres"][0]), (&"7.5".into(), &"Drama".into()));

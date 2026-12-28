@@ -195,6 +195,11 @@ void Service::answer(network::Web& web, const Request& request) {
         if (const auto at = streams_.find(request.url); at != streams_.end() && start - at->second.at_us < kStreamsUs) {
             reply.status = 200;
             reply.body = at->second.body;
+        } else if (const auto other = asking_.find(request.url); other != asking_.end()) {
+            other->second.push_back(request.id);  // gets the same answer
+            return;
+        } else {
+            asking_[request.url];
         }
     }
     const int64_t age = now - kept_at;
@@ -253,7 +258,16 @@ void Service::answer(network::Web& web, const Request& request) {
     if (!secret || request.method != "GET" || reply.status != 200) options_.log("web: " + where + " -> " + std::to_string(reply.status) + " " + source + ", " +
                  std::to_string(reply.body.size() / 1024) + " KB, " +
                  std::to_string((platform::now_us() - start) / 1000) + " ms" + (reply.status ? "" : ", " + reply.error));
-    if (request.id != 0) core_fetch_done(request.id, static_cast<uint32_t>(reply.status), body.data(), body.size());
+    std::vector<uint64_t> waiting{request.id};
+    if (streams) {
+        const platform::Lock lock(mutex_);
+        if (const auto others = asking_.find(request.url); others != asking_.end()) {
+            waiting.insert(waiting.end(), others->second.begin(), others->second.end());
+            asking_.erase(others);
+        }
+    }
+    for (const uint64_t id : waiting)
+        if (id != 0) core_fetch_done(id, static_cast<uint32_t>(reply.status), body.data(), body.size());
 }
 
 void Service::load_board() { send({{"command", "board"}}); }
@@ -267,6 +281,9 @@ void Service::open_details(const std::string& type, const std::string& id, const
     Json command = {{"command", "details"}, {"type", type}, {"id", id}};
     if (!video.empty()) command["video"] = video;
     send(command);
+}
+void Service::ahead(const std::string& type, const std::string& id, const std::string& video) {
+    send({{"command", "ahead"}, {"type", type}, {"id", id}, {"video", video}});
 }
 void Service::close_details() { send({{"command", "close_details"}}); }
 void Service::ask_all() {

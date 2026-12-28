@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "network/disk_cache.h"
 #include "network/troubled.h"
@@ -39,6 +40,7 @@ public:
     void discover_more() override;
     void open_details(const std::string& type, const std::string& id, const std::string& video) override;
     void close_details() override;
+    void ahead(const std::string& type, const std::string& id, const std::string& video) override;
     void retry(bool all) override;
     void ask_all() override;
     void play_started(const std::string& url) override;
@@ -100,6 +102,7 @@ private:
         uint64_t at_us = 0;
     };
     std::map<std::string, Streams> streams_;  // of the last minutes, by address
+    std::map<std::string, std::vector<uint64_t>> asking_;  // for streams right now, and who else waits for them
     int lists_ = 0;  // being fetched
     int64_t reload_at_ = 0;  // what was kept before is not good enough
     bool stop_ = false;

@@ -23,6 +23,9 @@ public:
     // `video` for an episode; a film needs none.
     virtual void open_details(const std::string& type, const std::string& id, const std::string& video) = 0;
     virtual void close_details() = 0;
+    // Its sources are probably wanted soon: they are asked for now and kept for some minutes.
+    // `video` as above.
+    virtual void ahead(const std::string& type, const std::string& id, const std::string& video) = 0;
     // The next page asks all add-ons, also those that just failed.
     virtual void ask_all() = 0;
     // The lists of the home screen again; `all`: also what is kept of them. Without it only

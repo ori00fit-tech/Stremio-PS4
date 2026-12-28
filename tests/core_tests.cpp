@@ -2218,6 +2218,8 @@ public:
     std::vector<std::string> seen;
     int opened = 0, closed = 0;
     void close_details() override { ++closed; }
+    void ahead(const std::string& type, const std::string& id, const std::string& video) override { ahead_.push_back(type + " " + id + " " + video); }
+    std::vector<std::string> ahead_;
     void ask_all() override { ++asked_all; }
     int asked_all = 0;
     // What the network does not bring.
@@ -2732,6 +2734,64 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(library.retried == 2);
         wait(5);
         CHECK(library.retried == 3);
+    }
+    {
+        // Sources are asked for before they are needed: of an unfinished title where somebody stops,
+        FakeLibrary library;
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        std::vector<stremio::Item> items(2);
+        items[0].id = "a", items[0].type = "movie", items[1].id = "b", items[1].type = "series", items[1].video = "b:1:2";
+        const auto wait = [&](int ms) { for (int i = 0; i < ms; i += 16) shell.update(now += 16000); };
+        wait(2000);
+        CHECK(library.ahead_.empty());  // other rows are only looked through
+        library.watch(items);
+        wait(300);
+        CHECK(library.ahead_.empty());
+        shell.press(Button::Up);
+        shell.press(Button::Right);
+        wait(600);
+        shell.press(Button::Left);
+        wait(300);
+        CHECK(library.ahead_.empty());  // passed too quickly
+        wait(1000);
+        CHECK(library.ahead_ == std::vector<std::string>{"movie a "});
+        shell.press(Button::Right);
+        wait(3000);
+        shell.press(Button::Left);
+        wait(3000);
+        CHECK(library.ahead_.size() == 2 && library.ahead_[1] == "series b b:1:2");  // "a" not again
+    }
+    {
+        // and of the next episode, near the end of this one.
+        FakeLibrary library;
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        shell.playing_at(99000, 100000);  // nothing is open
+        for (const Button b : {Button::Right, Button::Cross}) shell.press(b);
+        settle(shell);
+        shell.press(Button::Cross);
+        settle(shell);
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().kind == Kind::Play && library.ahead_.empty());
+        const std::string video = library.details()->video;
+        constexpr uint64_t kMinute = 60000;
+        shell.playing_at(0, 0);
+        shell.playing_at(30 * kMinute, 40 * kMinute);
+        shell.playing_at(2 * kMinute, 5 * kMinute);  // less than half of a short one
+        CHECK(library.ahead_.empty());
+        shell.playing_at(38 * kMinute, 40 * kMinute);
+        shell.playing_at(39 * kMinute, 40 * kMinute);
+        CHECK(library.ahead_.size() == 1 && library.ahead_[0].find("series ") == 0);
+        const std::string asked = library.ahead_[0].substr(library.ahead_[0].rfind(' ') + 1);
+        CHECK(asked != video);
+        shell.finished();
+        settle(shell);
+        CHECK(library.details()->video == asked);  // the one that is opened then
     }
     {
         // Seen episodes, and the one to go on with.

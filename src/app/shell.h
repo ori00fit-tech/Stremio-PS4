@@ -60,6 +60,8 @@ public:
     // Where films that are files may be. Without it there is no such screen content.
     void set_films(std::unique_ptr<Films> films) { films_ = std::move(films); }
     // Of the file that is being played.
+    // Where the stream is that is being played.
+    void playing_at(uint64_t ms, uint64_t length_ms);
     void film_at(const std::string& path, uint64_t ms, uint64_t length_ms, bool now);
     // Shown in the settings: where the data is, when that is worth a warning.
     void set_data_note(const std::string& text) { data_note_ = text; }
@@ -168,6 +170,8 @@ private:
     void follow_failures(uint64_t now_us);
     void load_rows_again();
     void find_next_episode();
+    const stremio::Video* after_this() const;  // the episode that follows, or null
+    void look_ahead(uint64_t now);
     void draw_position(ui::Canvas& c, int top, int height, int first, int room, int count);
     bool move(double& value, double target, double step);
 
@@ -265,6 +269,10 @@ private:
     int film_at_ = 0;
     stremio::Stream played_;     // last
     bool going_on_ = false;      // the next episode plays by itself, at
+    std::string ahead_;           // the unfinished title with the focus
+    uint64_t ahead_since_us_ = 0;
+    std::map<std::string, uint64_t> asked_ahead_;  // when its sources were last asked for
+    std::string ahead_after_;     // the episode whose successor was asked for
     uint64_t next_at_us_ = 0;    // 0: its streams are not there yet
     uint64_t seconds_told_ = 0;
     int in_a_row_ = 0;           // episodes since the last button

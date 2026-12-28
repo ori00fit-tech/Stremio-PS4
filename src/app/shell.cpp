@@ -28,6 +28,8 @@ int high(const stremio::Row& row) { return kRowTitle + (row.type == stremio::kCo
 constexpr double kEnter = 56, kMenuWide = 520;  // pixels a screen and the menu move
 constexpr uint64_t kPictureFadeUs = 220 * 1000;
 constexpr size_t kMostSuggested = 20;
+constexpr uint64_t kAheadMs = 3 * 60 * 1000;  // before the end; the answers are kept for five minutes
+constexpr uint64_t kAheadRestUs = 700 * 1000, kAheadAgainUs = 10ull * 60 * 1000 * 1000;
 constexpr int kRowsTop = 484, kFooter = 72;
 constexpr int kListTop = 128;  // of the screens with lines instead of pictures
 constexpr int kSide = 104, kRowsLeft = 152;  // the closed menu, and what is next to it
@@ -638,6 +640,7 @@ void Shell::play(bool from_start) {
     action_.stream = played_ = stream;
     action_.start_ms = from_start ? 0 : resume_ms();
     from_start_ = from_start;
+    ahead_after_.clear();
     ours_ = stream_at_ == suggested_;
     changes_ = 0;
     action_.again = false;
@@ -701,6 +704,38 @@ void Shell::find_similar() {
     similar_ = home_.content ? stremio::similar_titles(*details_, *home_.content, kMostSimilar) : std::vector<stremio::Item>();
 }
 
+const stremio::Video* Shell::after_this() const {
+    if (!title_ready() || episode_.empty()) return nullptr;
+    const auto& all = details_->videos;
+    const auto at = std::find_if(all.begin(), all.end(), [this](const auto& v) { return v.id == episode_; });
+    // The specials come last; nothing leads from the last season to them.
+    if (at == all.end() || at + 1 == all.end() || ((at + 1)->season == 0 && at->season != 0)) return nullptr;
+    return &*(at + 1);
+}
+
+// Near its end the sources of the next episode are asked for: then it begins without waiting.
+void Shell::playing_at(uint64_t ms, uint64_t length_ms) {
+    if (screen_ != Screen::Title || ahead_after_ == episode_ || length_ms == 0 || ms > length_ms || length_ms - ms > kAheadMs || ms < length_ms / 2) return;
+    ahead_after_ = episode_;
+    if (const auto* next = after_this()) library_.ahead(title_.type, title_.id, next->id);
+}
+
+// Whoever stops at an unfinished title will probably go on with it.
+void Shell::look_ahead(uint64_t now) {
+    const auto* item = !menu_ && focus_unfinished() ? home_.focused() : nullptr;
+    const std::string key = item ? item->id + '\n' + item->video : "";
+    if (key != ahead_) {
+        ahead_ = key;
+        ahead_since_us_ = now;
+    }
+    if (key.empty() || now - ahead_since_us_ < kAheadRestUs) return;
+    const auto asked = asked_ahead_.find(key);
+    if (asked != asked_ahead_.end() && now - asked->second < kAheadAgainUs) return;
+    if (asked_ahead_.size() > 200) asked_ahead_.clear();
+    asked_ahead_[key] = now;
+    library_.ahead(item->type, item->id, item->video);
+}
+
 void Shell::finished() {
     if (screen_ == Screen::Films) {
         if (!films_ || film_at_ >= static_cast<int>(films_->lines().size())) return;
@@ -714,11 +749,9 @@ void Shell::finished() {
         return show_message("The next film of this folder. Cross plays it.");
     }
     if (screen_ != Screen::Title || !title_ready() || episode_.empty()) return;
-    const auto& all = details_->videos;
-    auto at = std::find_if(all.begin(), all.end(), [this](const auto& v) { return v.id == episode_; });
-    // The specials come last; nothing leads from the last season to them.
-    if (at == all.end() || at + 1 == all.end() || ((at + 1)->season == 0 && at->season != 0)) return;
-    episode_ = (at + 1)->id;
+    const stremio::Video* const next = after_this();
+    if (!next) return;
+    episode_ = std::string(next->id);
     name_episode();
     to_front();
     stream_at_ = 0;
@@ -1209,6 +1242,7 @@ bool Shell::update(uint64_t now) {
     follow_failures(now);
     follow_sign_in(now);
     follow_episode(now);
+    look_ahead(now);
     const double seconds = std::min(0.05, static_cast<double>(now - moved_at_us_) / 1e6);
     moved_at_us_ = now;
     const double step = settings_.now.motion ? 1 - std::exp(-14 * seconds) : 1;

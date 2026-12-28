@@ -167,13 +167,17 @@ void App::act(const app::Shell::Action& action) {
             }
             struct Keeper : app::PlayerScreen::Listener {
                 stremio::Library& library;
+                app::Shell& shell;
                 const std::string& url;
-                Keeper(stremio::Library& l, const std::string& u) : library(l), url(u) {}
+                Keeper(stremio::Library& l, app::Shell& s, const std::string& u) : library(l), shell(s), url(u) {}
                 void started() override { library.play_started(url); }
-                void at(uint64_t ms, uint64_t length_ms, bool jumped) override { library.play_at(ms, length_ms, jumped); }
+                void at(uint64_t ms, uint64_t length_ms, bool jumped) override {
+                    library.play_at(ms, length_ms, jumped);
+                    shell.playing_at(ms, length_ms);
+                }
                 void ended(bool failed) override { library.play_ended(failed); }
                 std::shared_ptr<const stremio::AddonSubtitles> subtitles() override { return library.subtitles(); }
-            } keeper(*service_, action.stream.url);
+            } keeper(*service_, *shell_, action.stream.url);
             const bool seen = player_->play(action.stream, action.title, action.start_ms, keeper, {action.others, action.by_itself, action.again, action.about});
             const app::Outcome& o = player_->outcome();
             app::logf("play: %s, %lu s watched, %.1f Mbit/s, %u stalls", o.wrong ? "not the film" : o.started ? "started" : o.gave_up ? "did not start" : "left", o.watched_s, o.mbit_a_second, o.stalls);

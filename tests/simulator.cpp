@@ -194,6 +194,7 @@ int main(int argc, char** argv) {
                         subtitles->files.empty() ? "" : subtitles->files[0].addon.c_str());
             for (uint64_t ms = playing_from; ms < at * 60000ull; ms += 60000) service.play_at(ms, length * 60000ull, false);
             service.play_at(at * 60000ull, length * 60000ull, false);
+            shell.playing_at(at * 60000ull, length * 60000ull);
             service.play_ended(false);
             app::Outcome outcome;
             outcome.started = true;
