@@ -59,7 +59,7 @@ constexpr Entry kWords[] = {
     {"Test screens", "شاشات الاختبار"}, {"Close the application", "إغلاق التطبيق"},
     // Lists
     {"Films", "أفلام"}, {"Series", "مسلسلات"}, {"Channels", "قنوات"}, {"TV", "تلفزيون"},
-    {"Continue watching", "متابعة المشاهدة"}, {"Watched", "شوهد"}, {"Popular", "الأكثر رواجاً"}, {"Featured", "مختارات"},
+    {"Continue watching", "متابعة المشاهدة"}, {"For you", "مقترح لك"}, {"From what you watched", "مما شاهدته"}, {"Watched", "شوهد"}, {"Popular", "الأكثر رواجاً"}, {"Featured", "مختارات"},
     {"New", "جديد"}, {"Top", "الأفضل"}, {"Last videos", "آخر الفيديوهات"}, {"next", "التالية"},
     {"{0}, next", RLM "{0}، التالية"}, {"{0}, {1} min left", RLM "{0}، بقي {1} د"}, {"{0} min left", "بقي {0} د"}, {"{0} min", "{0} دقيقة"},
     {"{0} Jan {1}", "{0} يناير {1}"}, {"{0} Feb {1}", "{0} فبراير {1}"}, {"{0} Mar {1}", "{0} مارس {1}"},
@@ -166,6 +166,7 @@ constexpr Entry kWords[] = {
     {"Torrents on this console", "التورنت على هذا الجهاز"},
     {"Without a computer. Those who share a film see your internet address", "بدون حاسوب. من يشاركون الفيلم يرون عنوانك على الإنترنت"},
     {"Not used while there is a streaming server", "لا يُستخدم ما دام هناك خادم تشغيل"}, {"Streaming server", "خادم التشغيل"},
+    {"Motion of the screens", "حركة الشاشات"}, {"Gliding and fading. Without it everything is there at once", "انزلاق وتلاشٍ. من دونها يظهر كل شيء فوراً"},
     {"Stremio on your computer, in the same network: it plays torrents", "برنامج Stremio على حاسوبك في الشبكة نفسها: يشغّل التورنت"},
     {"None", "لا يوجد"}, {"ready", "جاهز"}, {"asking...", "جارٍ السؤال..."}, {"not ready", "غير جاهز"},
     {"This cannot be written: it is only for now.", "تعذّر الحفظ: التغيير لهذه المرة فقط."},

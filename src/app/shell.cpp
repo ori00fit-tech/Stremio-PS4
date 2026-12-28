@@ -20,8 +20,16 @@ using stremio::Progress;
 
 constexpr int kPosterW = 200, kPosterH = 300, kGap = 26;
 constexpr int kScreenW = 1920, kScreenH = 1080;
-constexpr int kRowTitle = 58, kRowHeight = kRowTitle + kPosterH + 80;
+constexpr int kRowTitle = 58, kRowRest = 80;
+constexpr int kWideW = 372, kWideH = 209;  // of unfinished titles
+// Of a row: its pictures and all of it.
+int each_wide(const stremio::Row& row) { return (row.type == stremio::kContinue ? kWideW : kPosterW) + kGap; }
+int high(const stremio::Row& row) { return kRowTitle + (row.type == stremio::kContinue ? kWideH : kPosterH) + kRowRest; }
+constexpr double kEnter = 56, kMenuWide = 520;  // pixels a screen and the menu move
+constexpr uint64_t kPictureFadeUs = 220 * 1000;
+constexpr size_t kMostSuggested = 20;
 constexpr int kRowsTop = 484, kFooter = 72;
+constexpr int kListTop = 128;  // of the screens with lines instead of pictures
 constexpr int kSide = 104, kRowsLeft = 152;  // the closed menu, and what is next to it
 constexpr uint64_t kHeldUs = 400 * 1000;     // buttons that come faster are one that is held
 constexpr int kListRow = 84, kListGap = 8, kListRows = 5;
@@ -35,7 +43,7 @@ constexpr int kPagesByItself = 5;
 enum MenuLine { kToHome, kToDiscover, kToSearch, kToLibrary, kToHistory, kToAddons, kToAccount, kToSettings, kToFilms, kLoadAgain, kTestScreens, kClose, kMenuCount };
 const char* const kMenu[] = {"Home", "Discover", "Search", "Library", "Watch history", "Add-ons", "Account", "Settings", "Films from USB", "Load everything again", "Test screens", "Close the application"};
 constexpr int kScreens = kToFilms + 1;  // of the menu; the rest does something
-enum Setting { kLanguage, kSubtitles, kSubtitleSize, kSound, kNextEpisode, kStreamOrder, kChangeSource, kTranslate, kTorrents, kServerSetting, kSettingCount };
+enum Setting { kLanguage, kSubtitles, kSubtitleSize, kSound, kNextEpisode, kStreamOrder, kChangeSource, kTranslate, kTorrents, kServerSetting, kMotion, kSettingCount };
 constexpr int kFilmRows = 7, kAddonRows = 7;  // on the screen
 constexpr uint64_t kSecondUs = 1000 * 1000, kNextEpisodeUs = 10 * kSecondUs;
 constexpr uint64_t kFirstAgainUs = 20 * kSecondUs;  // then twice as long, up to eight times
@@ -192,6 +200,8 @@ void Shell::press(Button button) {
     }
     sure_before_ = std::move(sure_);
     sure_.clear();
+    frame_starts_ = true;
+    moved_on_ = screen_;
     if (menu_) return press_menu(button);
     // The menu is next to the first title.
     const bool choosing = shows_grid() && grid().choosing;
@@ -200,6 +210,7 @@ void Shell::press(Button button) {
     if (button == Button::Options || (button == Button::Left && !held && at_the_side)) {
         menu_ = true;
         menu_at_ = 0;
+        menu_away_ = settings_.now.motion ? kMenuWide : 0;
         return;
     }
     if (button == Button::Triangle && (shows_rows() || (shows_grid() && !choosing))) {
@@ -455,6 +466,7 @@ void Shell::press_settings(Button button) {
     if (setting_at_ == kStreamOrder) s.streams = static_cast<stremio::StreamOrder>((static_cast<int>(s.streams) + step + 3) % 3);
     if (setting_at_ == kChangeSource) s.change_source = !s.change_source;
     if (setting_at_ == kTranslate) s.translate = !s.translate;
+    if (setting_at_ == kMotion) s.motion = !s.motion;
     if (setting_at_ == kTorrents) {
         s.torrents = !s.torrents;
         library_.set_torrents(s.torrents);
@@ -512,13 +524,19 @@ void Shell::load_title_again() {
     library_.open_details(title_.type, title_.id, title_.type == "movie" ? "" : video);
 }
 
+void Shell::forget(const std::string& id) {
+    const std::string gone = id;  // the row may be replaced
+    if (taste_) taste_->forget(gone);
+    library_.forget(gone);
+}
+
 void Shell::press_rows(Rows& rows, Button button) {
     if (rows.visible.empty()) return;
     rows.touched = true;
     const int count = static_cast<int>(rows.visible.size());
     const size_t at = rows.visible[static_cast<size_t>(rows.row)];
     const int items = static_cast<int>(rows.content->rows[at].items.size());
-    const int page = (kScreenW - kRowsLeft - kMargin) / (kPosterW + kGap);
+    const int page = (kScreenW - kRowsLeft - kMargin) / each_wide(rows.content->rows[at]);
     int& column = rows.focused_column();
     if (button == Button::Cross && screen_ == Screen::Home && rows.content->rows[at].progress == Progress::Failed) return load_rows_again();
     const auto go = [&](int to) { column = std::clamp(to, 0, std::max(0, items - 1)); };
@@ -535,10 +553,10 @@ void Shell::press_rows(Rows& rows, Button button) {
         case Button::Square:
             if (const auto* item = rows.focused()) {
                 if (screen_ == Screen::Library) {
-                    if (sure("forget " + item->id, "Square again takes " + item->name + " out of the library.")) library_.forget(item->id);
+                    if (sure("forget " + item->id, "Square again takes " + item->name + " out of the library.")) forget(item->id);
                 } else if (screen_ == Screen::History) {
                     // stremio-core keeps both in one place.
-                    if (!item->saved || sure("forget " + item->id, "It is in your library: Square again removes it from both.")) library_.forget(item->id);
+                    if (!item->saved || sure("forget " + item->id, "It is in your library: Square again removes it from both.")) forget(item->id);
                 }
                 else if (focus_unfinished()) library_.stop_watching(item->id);
             }
@@ -644,6 +662,11 @@ int Shell::suggestion(const stremio::Details& of, const std::vector<std::string>
 
 void Shell::played(const Outcome& outcome) {
     if (experience_) experience_->add(played_, outcome);
+    if (taste_ && outcome.started && !outcome.wrong && !played_.local && title_ready()) {
+        taste_->played(*details_);
+        taste_changed_ = true;
+        version_seen_ = library_.version() - 1;  // takes the lists again
+    }
     if ((outcome.started || outcome.gave_up || outcome.wrong) && !played_.local) tested_[played_.url] = outcome;
 }
 
@@ -870,9 +893,16 @@ void Shell::press_streams(Button button) {
 
 // --- Content
 
+int Shell::Rows::above() const {
+    int all = 0;
+    for (int n = 0; n < row; ++n) all += high(content->rows[visible[static_cast<size_t>(n)]]);
+    return all;
+}
+
 void Shell::take_rows(Rows& rows, std::shared_ptr<const stremio::Catalogs> content) {
     const size_t before = rows.visible.empty() ? 0 : rows.visible[static_cast<size_t>(rows.row)];
     const auto old = rows.content;
+    const int above_before = rows.visible.empty() ? 0 : rows.above();
     rows.content = std::move(content);
     const auto& all = rows.content->rows;
     rows.column.resize(all.size(), 0);
@@ -893,12 +923,73 @@ void Shell::take_rows(Rows& rows, std::shared_ptr<const stremio::Catalogs> conte
         rows.column[i] = std::clamp(rows.column[i], 0, std::max(0, static_cast<int>(all[i].items.size()) - 1));
     }
     rows.row = std::clamp(rows.row, 0, std::max(0, static_cast<int>(rows.visible.size()) - 1));
+    // A row that comes in above does not push what is on the screen.
+    const int above = rows.visible.empty() ? 0 : rows.above();
+    if (rows.touched) rows.scroll += above - above_before;
+    rows.target = above;
+}
+
+void Shell::take_lists() {
+    const auto board = library_.board(), history = library_.history(), library = library_.library();
+    if (board == made_board_ && history == made_history_ && library == made_library_ && !taste_changed_) return;
+    made_board_ = board, made_history_ = history, made_library_ = library;
+    taste_changed_ = false;
+    if (!taste_) {
+        take_rows(home_, board);
+        take_rows(history_, history);
+        return take_rows(saved_, library);
+    }
+    // The library keeps names and posters only. The rest is known from playing, or from a list.
+    std::map<std::string, const stremio::Item*> listed;
+    for (const auto& row : board->rows)
+        if (row.type != stremio::kContinue)
+            for (const auto& item : row.items) listed.emplace(item.id, &item);
+    const auto describe = [&](stremio::Item& item) {
+        taste_->describe(item);
+        const auto at = listed.find(item.id);
+        if (at == listed.end()) return;
+        const stremio::Item& from = *at->second;
+        for (const auto field : {&stremio::Item::year, &stremio::Item::runtime, &stremio::Item::rating, &stremio::Item::description, &stremio::Item::background})
+            if ((item.*field).empty()) item.*field = from.*field;
+        if (item.genres.empty()) item.genres = from.genres;
+    };
+    const auto described = [&](const stremio::Catalogs& from) {
+        auto to = std::make_shared<stremio::Catalogs>(from);
+        for (auto& row : to->rows)
+            for (auto& item : row.items) describe(item);
+        return to;
+    };
+    const auto seen = described(*history), kept = described(*library);
+    const auto home = described(*board);
+    std::vector<stremio::Item> own;
+    size_t place = 0;
+    if (!home->rows.empty() && home->rows[0].type == stremio::kContinue) {
+        own = home->rows[0].items;
+        place = 1;
+    }
+    for (const auto* all : {seen.get(), kept.get()})
+        for (const auto& row : all->rows) own.insert(own.end(), row.items.begin(), row.items.end());
+    // Always there, so that the other rows keep their places; it is hidden when empty.
+    if (!home->rows.empty()) {
+        auto suggested = Taste::suggest(own, *board, kMostSuggested);
+        stremio::Row row;
+        row.index = -1;
+        row.title = "For you";
+        row.type = stremio::kForYou;
+        row.progress = Progress::Ready;
+        row.items = std::move(suggested.items);
+        for (const auto& genre : suggested.genres) row.addon += (row.addon.empty() ? "" : "\n") + genre;
+        home->rows.insert(home->rows.begin() + static_cast<std::ptrdiff_t>(place), std::move(row));
+    }
+    take_rows(home_, home);
+    take_rows(history_, seen);
+    take_rows(saved_, kept);
 }
 
 void Shell::notice_new_rows() {
     std::string known;
     for (const auto& row : home_.content->rows)
-        if (row.type != stremio::kContinue) known += std::to_string(row.index) + row.addon + '\n' + row.type + '\n' + row.title + '\n';
+        if (row.type != stremio::kContinue && row.type != stremio::kForYou) known += std::to_string(row.index) + row.addon + '\n' + row.type + '\n' + row.title + '\n';
     if (known == rows_known_) return;
     rows_known_ = known;
     asked_from_ = asked_to_ = -1;
@@ -910,7 +1001,7 @@ void Shell::notice_new_rows() {
 }
 
 void Shell::take_content() {
-    take_rows(home_, library_.board());
+    take_lists();
     notice_new_rows();
     addons_ = library_.addons();
     addon_at_ = std::clamp(addon_at_, 0, addon_lines() - 1);
@@ -924,12 +1015,13 @@ void Shell::take_content() {
             library_.close_addon();
         }
     }
-    take_rows(history_, library_.history());
-    take_rows(saved_, library_.library());
     const bool was_in = account_ && !account_->user.empty();
     account_ = library_.account();
     if (account_->code.empty()) code_.clear();
-    if (was_in && account_->user.empty()) asked_from_ = asked_to_ = -1;  // other rows come
+    if (was_in && account_->user.empty()) {
+        asked_from_ = asked_to_ = -1;  // other rows come
+        if (taste_) taste_->clear();   // it was that of the account
+    }
     if (screen_ == Screen::Account && !was_in && !account_->user.empty() && version_known_) show_message("Signed in.");
     version_known_ = true;
     const auto found = library_.search_results();
@@ -1119,14 +1211,15 @@ bool Shell::update(uint64_t now) {
     follow_episode(now);
     const double seconds = std::min(0.05, static_cast<double>(now - moved_at_us_) / 1e6);
     moved_at_us_ = now;
-    const double step = 1 - std::exp(-14 * seconds);
+    const double step = settings_.now.motion ? 1 - std::exp(-14 * seconds) : 1;
+    follow_motion(step);
     if (shows_rows()) {
         Rows& rows = this->rows();
         if (!rows.visible.empty()) {
-            rows.target = rows.row * kRowHeight;
+            rows.target = rows.above();
             dirty_ |= move(rows.scroll, rows.target, step);
             const size_t at = rows.visible[static_cast<size_t>(rows.row)];
-            const int each = kPosterW + kGap, room = (kScreenW - kRowsLeft - kMargin + kGap) / each;
+            const int each = each_wide(rows.content->rows[at]), room = (kScreenW - kRowsLeft - kMargin + kGap) / each;
             const int count = static_cast<int>(rows.content->rows[at].items.size());
             rows.shift_target[at] = first_shown(rows.column[at], count, room) * each;
             for (size_t i = 0; i < rows.shift.size(); ++i) dirty_ |= move(rows.shift[i], rows.shift_target[i], step);
@@ -1154,6 +1247,7 @@ bool Shell::update(uint64_t now) {
 
 void Shell::draw(Canvas& c) {
     c.no_clip();
+    fading_ = frame_drawn_ = false;
     if (arabic()) c.mirror(0, c.width());
     if (screen_ == Screen::Title) {
         draw_title(c);
@@ -1186,6 +1280,7 @@ void Shell::draw(Canvas& c) {
         draw_side(c);
     }
     if (menu_) draw_menu(c);
+    frame_there_ = frame_drawn_;
     c.no_mirror();
 }
 
@@ -1246,20 +1341,78 @@ void Shell::draw_rows(Canvas& c, Rows& rows, int top) {
         return;
     }
     c.clip(0, top, c.width(), bottom - top);
+    int next = top - static_cast<int>(std::lround(rows.scroll - enter_));
     for (size_t n = 0; n < rows.visible.size(); ++n) {
-        const int y = top + static_cast<int>(n) * kRowHeight - static_cast<int>(std::lround(rows.scroll));
-        if (y + kRowHeight <= top || y >= bottom) continue;
         const size_t at = rows.visible[n];
+        const int y = next;
+        next += high(rows.content->rows[at]);
+        if (next <= top || y >= bottom) continue;
         draw_row(c, rows.content->rows[at], y, rows.column[at], rows.shift[at], static_cast<int>(n) == rows.row);
     }
     c.no_clip();
 }
 
+bool Shell::picture(Canvas& c, const std::string& url, int x, int y, int w, int h) {
+    const auto image = images_.get(url, w, h);
+    if (!image) {
+        c.rect(x, y, w, h, kCard);
+        if (settings_.now.motion && !url.empty()) arriving_.emplace(url, 0);
+        return false;
+    }
+    c.image(x, y, *image);
+    const auto at = arriving_.find(url);
+    if (at == arriving_.end()) return true;
+    if (at->second == 0) at->second = std::max<uint64_t>(1, now_us_);
+    const uint64_t age = now_us_ - std::min(now_us_, at->second);
+    if (age >= kPictureFadeUs) {
+        arriving_.erase(at);
+        return true;
+    }
+    c.shade(x, y, w, h, kCard, static_cast<int>(256 - 256 * age / kPictureFadeUs));
+    fading_ = true;
+    return true;
+}
+
+void Shell::focus_frame(Canvas& c, int x, int y, int w, int h, int thickness) {
+    if (frame_starts_) {
+        frame_off_ = {};
+        if (frame_there_ && settings_.now.motion && moved_on_ == screen_) frame_off_ = {frame_.x - x, frame_.y - y, frame_.w - w, frame_.h - h};
+        frame_starts_ = false;
+    }
+    frame_ = {x + frame_off_.x, y + frame_off_.y, w + frame_off_.w, h + frame_off_.h};
+    frame_drawn_ = true;
+    const auto at = [](double v) { return static_cast<int>(std::lround(v)); };
+    c.frame(at(frame_.x), at(frame_.y), at(frame_.w), at(frame_.h), thickness, kAccent);
+}
+
+void Shell::follow_motion(double step) {
+    if (screen_ != entered_) {
+        entered_ = screen_;
+        enter_ = settings_.now.motion ? kEnter : 0;
+    }
+    dirty_ |= move(enter_, 0, step);
+    dirty_ |= move(menu_away_, 0, step);
+    for (double* off : {&frame_off_.x, &frame_off_.y, &frame_off_.w, &frame_off_.h}) dirty_ |= move(*off, 0, std::min(1.0, 1.6 * step));
+    dirty_ |= fading_;
+    if (arriving_.size() > 400) arriving_.clear();  // most of them went by
+}
+
+void Shell::draw_wide(Canvas& c, const stremio::Item& item, int x, int top, bool here) {
+    const std::string wide = stremio::wide_picture(item);
+    // The middle of the poster is better than nothing.
+    const bool none = wide.empty() || images_.failed(wide, kWideW, kWideH);
+    if (!picture(c, none ? item.poster : wide, x, top, kWideW, kWideH)) c.text(font_, x + 20, top + kWideH / 2, 26, kMuted, item.name, x + kWideW - 12);
+    if (item.progress > 0) {
+        c.rect(x, top + kWideH - 10, kWideW, 10, kBackground);
+        c.rect(x, top + kWideH - 10, std::max(4, kWideW * std::min(item.progress, 100) / 100), 10, kAccent);
+    }
+    if (here) focus_frame(c, x - 8, top - 8, kWideW + 16, kWideH + 16, 6);
+    c.text(font_, x, top + kWideH + 38, 26, here ? kText : kMuted, item.name, x + kWideW);
+    c.text(font_, x, top + kWideH + 66, 22, kMuted, item.note.empty() ? item.year : tr(item.note), x + kWideW);
+}
+
 void Shell::draw_poster(Canvas& c, const stremio::Item& item, int x, int top, bool here) {
-    if (const auto image = images_.get(item.poster, kPosterW, kPosterH)) {
-        c.image(x, top, *image);
-    } else {
-        c.rect(x, top, kPosterW, kPosterH, kCard);
+    if (!picture(c, item.poster, x, top, kPosterW, kPosterH)) {
         int line = top + 60;
         for (const auto& text : Canvas::wrap(font_, 26, item.name, kPosterW - 32, 6)) {
             c.text(font_, x + 16, line, 26, kMuted, text, x + kPosterW - 8);
@@ -1270,7 +1423,7 @@ void Shell::draw_poster(Canvas& c, const stremio::Item& item, int x, int top, bo
         c.rect(x, top + kPosterH - 10, kPosterW, 10, kBackground);
         c.rect(x, top + kPosterH - 10, std::max(4, kPosterW * std::min(item.progress, 100) / 100), 10, kAccent);
     }
-    if (here) c.frame(x - 8, top - 8, kPosterW + 16, kPosterH + 16, 6, kAccent);
+    if (here) focus_frame(c, x - 8, top - 8, kPosterW + 16, kPosterH + 16, 6);
     c.text(font_, x, top + kPosterH + 38, 24, here ? kText : kMuted, item.name, x + kPosterW);
     c.text(font_, x, top + kPosterH + 64, 20, item.note.empty() ? kFaint : kMuted, item.note.empty() ? item.year : tr(item.note), x + kPosterW);
 }
@@ -1388,7 +1541,7 @@ void Shell::draw_grid(Canvas& c) {
     }
     c.clip(0, kGridTop - 12, c.width(), bottom - kGridTop + 12);
     for (size_t i = 0; i < items.size(); ++i) {
-        const int n = static_cast<int>(i), top = kGridTop + n / kGridColumns * kGridRow - static_cast<int>(std::lround(g.scroll));
+        const int n = static_cast<int>(i), top = kGridTop + n / kGridColumns * kGridRow - static_cast<int>(std::lround(g.scroll - enter_));
         if (top + kGridRow <= kGridTop - 12) continue;
         if (top >= bottom) break;
         draw_poster(c, *items[i], kRowsLeft + n % kGridColumns * each, top, !g.on_filters && n == g.at);
@@ -1421,14 +1574,25 @@ void Shell::draw_grid(Canvas& c) {
 }
 
 void Shell::draw_row(Canvas& c, const stremio::Row& row, int y, int column, double shift, bool focused) {
-    const int end = c.text(font_, kRowsLeft, y + 40, 32, focused ? kText : kMuted, 
-                           row.type == stremio::kContinue ? tr(row.title) : line_start() + tr(row.title) + dot() + tr(type_name(row.type)));
-    c.text(font_, end + 24, y + 40, 24, kFaint, row.addon, c.width() - kMargin - 160);
+    const bool wide = row.type == stremio::kContinue, for_you = row.type == stremio::kForYou;
+    const int end = c.text(font_, kRowsLeft, y + 40, 32, focused ? kText : kMuted,
+                           wide || for_you ? tr(row.title) : line_start() + tr(row.title) + dot() + tr(type_name(row.type)));
+    std::string about = row.addon;
+    if (for_you) {
+        std::vector<std::string> genres;
+        for (size_t from = 0; from < row.addon.size();) {
+            const size_t to = std::min(row.addon.find('\n', from), row.addon.size());
+            genres.push_back(tr(row.addon.substr(from, to - from)));
+            from = to + 1;
+        }
+        about = line_start() + tr("From what you watched") + ": " + joined(genres, comma());
+    }
+    c.text(font_, end + 24, y + 40, 24, kFaint, about, c.width() - kMargin - 160);
     if (focused && !row.items.empty()) {
         const std::string place = tr(std::to_string(column + 1) + " of " + std::to_string(row.items.size()));
         c.text(font_, c.width() - kMargin - Canvas::measure(font_, 24, place), y + 40, 24, kFaint, place);
     }
-    const int top = y + kRowTitle, each = kPosterW + kGap;
+    const int top = y + kRowTitle, each = each_wide(row);
     if (row.items.empty()) {
         if (row.progress == Progress::Failed) {
             const bool lost = row.error.find("HTTP ") == std::string::npos;
@@ -1445,10 +1609,12 @@ void Shell::draw_row(Canvas& c, const stremio::Row& row, int y, int column, doub
     }
     for (size_t i = 0; i < row.items.size(); ++i) {
         const int x = kRowsLeft + static_cast<int>(i) * each - static_cast<int>(std::lround(shift));
-        if (x + kPosterW <= kSide) continue;
+        if (x + each <= kSide) continue;
         if (x >= c.width()) break;
         const stremio::Item& item = row.items[i];
-        draw_poster(c, item, x, top, focused && static_cast<int>(i) == column);
+        const bool here = focused && static_cast<int>(i) == column;
+        if (wide) draw_wide(c, item, x, top, here);
+        else draw_poster(c, item, x, top, here);
     }
 }
 
@@ -1510,7 +1676,7 @@ void Shell::draw_title(Canvas& c) {
     } else {
         c.text(font_, x, y, 28, kMuted, tr("Loading..."));
     }
-    const int list = kTop + kPosterH + 76;
+    const int list = kTop + kPosterH + 76 + static_cast<int>(std::lround(enter_));
     const std::pair<std::string, std::string> keep{"Triangle", ready && details_->saved ? "Out of the library" : "Into the library"};
     if (ready && shows_episodes()) {
         draw_episodes(c, list);
@@ -1562,7 +1728,8 @@ std::string stream_facts(const stremio::Stream& s, double rate) {
 
 // Beside a list that is longer than the screen: which part of it is seen.
 void Shell::draw_front(Canvas& c) {
-    constexpr int kTop = 424, kHigh = 68;
+    constexpr int kHigh = 68;
+    const int kTop = 424 + static_cast<int>(std::lround(enter_));
     const auto all = choices();
     const int at = std::clamp(choice_at_, 0, static_cast<int>(all.size()) - 1);
     const bool current = episode_.empty() || details_->video == episode_;
@@ -1607,9 +1774,8 @@ void Shell::draw_front(Canvas& c) {
         if (left >= c.width()) break;
         const stremio::Item& item = similar_[i];
         const bool here = on_similar_ && static_cast<int>(i) == similar_at_;
-        if (const auto image = images_.get(item.poster, kPosterW, kPosterH)) c.image(left, top, *image);
-        else c.rect(left, top, kPosterW, kPosterH, kCard);
-        if (here) c.frame(left - 8, top - 8, kPosterW + 16, kPosterH + 16, 6, kAccent);
+        picture(c, item.poster, left, top, kPosterW, kPosterH);
+        if (here) focus_frame(c, left - 8, top - 8, kPosterW + 16, kPosterH + 16, 6);
         c.text(font_, left, top + kPosterH + 38, 24, here ? kText : kMuted, item.name, left + kPosterW);
     }
 }
@@ -1707,9 +1873,9 @@ void Shell::draw_episodes(Canvas& c, int y) {
         const bool here = i == episode_at_;
         c.rect(kMargin, y, right - kMargin, kEpisodeRow, here ? kCardFocus : kCard);
         const std::string number = v.episode > 0 ? std::to_string(v.episode) : "";
-        if (const auto image = images_.get(v.thumbnail, kThumbW, kThumbH)) c.image(kMargin, y, *image);
-        else c.text(font_, kMargin + (kThumbW - Canvas::measure(font_, 40, number)) / 2, y + 74, 40, kFaint, number);
-        if (here) c.frame(kMargin, y, right - kMargin, kEpisodeRow, 4, kAccent);
+        const bool shown = !v.thumbnail.empty() && picture(c, v.thumbnail, kMargin, y, kThumbW, kThumbH);
+        if (!shown) c.text(font_, kMargin + (kThumbW - Canvas::measure(font_, 40, number)) / 2, y + 74, 40, kFaint, number);
+        if (here) focus_frame(c, kMargin, y, right - kMargin, kEpisodeRow, 4);
         const std::string side = joined({v.watched ? tr("Seen") : "", v.released}, comma());
         const int side_x = right - 28 - Canvas::measure(font_, 24, side), left = kMargin + kThumbW + 32;
         c.text(font_, side_x, y + 40, 24, v.watched ? kGood : kFaint, side);
@@ -1729,7 +1895,7 @@ void Shell::draw_heading(Canvas& c, const std::string& title, const std::string&
 }
 
 int Shell::draw_line(Canvas& c, int n, bool here, int each) {
-    const int y = kRowsTop + 16 + n * each;
+    const int y = kListTop + 16 + n * each;
     c.rect(kMargin, y, c.width() - 2 * kMargin, each - 10, here ? kCardFocus : kCard);
     if (here) c.rect(kMargin, y, 8, each - 10, kAccent);
     return y + each / 2 - 12;
@@ -1738,7 +1904,7 @@ int Shell::draw_line(Canvas& c, int n, bool here, int each) {
 void Shell::draw_addons(Canvas& c) {
     draw_heading(c, "Add-ons", "They bring the lists, the streams and the subtitles");
     const int right = c.width() - kMargin - 28, count = addon_lines(), first = first_shown(addon_at_, count, kAddonRows);
-    draw_position(c, kRowsTop + 16, kAddonRows * 116 - 10, first, kAddonRows, count);
+    draw_position(c, kListTop + 16, kAddonRows * 116 - 10, first, kAddonRows, count);
     const auto action = [&](int y, const char* name, const char* more) {
         c.text(font_, kMargin + 32, y, 30, kText, tr(name));
         c.text(font_, kMargin + 32, y + 38, 22, kMuted, tr(more), right);
@@ -1876,16 +2042,17 @@ void Shell::draw_settings(Canvas& c) {
          !s.translate ? "Off" : has_email ? "On, with your email" : has_key ? "On, with your key" : "On, short episodes only"},
         {"Torrents on this console",
          s.server.empty() ? "Without a computer. Those who share a film see your internet address" : "Not used while there is a streaming server", s.torrents ? "On" : "Off"},
-        {"Streaming server", about, state}};
+        {"Streaming server", about, state},
+        {"Motion of the screens", "Gliding and fading. Without it everything is there at once", s.motion ? "On" : "Off"}};
     const int right = c.width() - kMargin - 32;
     for (int i = 0; i < kSettingCount; ++i) {
         const bool here = i == setting_at_;
-        const int y = draw_line(c, i, here, 84);
+        const int y = draw_line(c, i, here, 78);
         const std::string text = i == kLanguage && !s.language.empty() ? lines[i][2] : tr(lines[i][2]);
         const std::string value = here && i != kServerSetting ? "<   " + text + "   >" : text;
         c.text(font_, right - Canvas::measure(font_, 30, value), y + 16, 30, i == kServerSetting && server->state == State::Failed ? kBad : i == kServerSetting && server->state == State::Ready ? kGood : here ? kText : kMuted, value);
-        c.text(font_, kMargin + 32, y, 30, kText, tr(lines[i][0]));
-        c.text(font_, kMargin + 32, y + 38, 22, kMuted, tr(lines[i][1]));
+        c.text(font_, kMargin + 32, y + 2, 28, kText, tr(lines[i][0]));
+        c.text(font_, kMargin + 32, y + 32, 20, kMuted, tr(lines[i][1]));
     }
     if (setting_at_ == kServerSetting && !s.server.empty()) draw_hints(c, {{"Cross", "Address"}, {"Square", "Remove"}, {"Circle", "Back"}});
     else if (setting_at_ == kServerSetting) draw_hints(c, {{"Cross", "Address"}, {"Circle", "Back"}});
@@ -1912,22 +2079,22 @@ void Shell::draw_films(Canvas& c) {
     const auto& lines = films_ ? films_->lines() : none;
     if (lines.empty()) {
         if (films_ && films_->searching()) {
-            c.text(font_, kMargin, kRowsTop + 60, 34, kMuted, tr("Searching..."));
+            c.text(font_, kMargin, kListTop + 60, 34, kMuted, tr("Searching..."));
             return draw_hints(c, {{"Circle", "Back"}});
         }
         const bool roots = !films_ || films_->at_roots();
         if (!roots && !films_->in_folder()) {
-            c.text(font_, kMargin, kRowsTop + 60, 34, kMuted, tr("No film with these words was found."));
+            c.text(font_, kMargin, kListTop + 60, 34, kMuted, tr("No film with these words was found."));
             return draw_hints(c, {{"Triangle", "Look again"}, {"Circle", "Back"}});
         }
-        c.text(font_, kMargin, kRowsTop + 60, 34, kMuted, tr(roots ? "No USB disk with files was found." : "There is no film in this folder."));
+        c.text(font_, kMargin, kListTop + 60, 34, kMuted, tr(roots ? "No USB disk with files was found." : "There is no film in this folder."));
         const char* const help = roots ? "Use exFAT or FAT32: the console does not read NTFS. Films can also be copied into /data/stremio-ps4/films, for example with FTP."
                                        : "MKV, MP4, MOV and TS files are listed. The console cannot play AVI and WebM.";
-        c.text(font_, kMargin, kRowsTop + 110, 26, kFaint, tr(help), right);
+        c.text(font_, kMargin, kListTop + 110, 26, kFaint, tr(help), right);
         return draw_hints(c, {{"Triangle", "Look again"}, {"Circle", "Back"}});
     }
     const int count = static_cast<int>(lines.size()), first = first_shown(film_at_, count, kFilmRows);
-    draw_position(c, kRowsTop + 16, kFilmRows * 116 - 10, first, kFilmRows, count);
+    draw_position(c, kListTop + 16, kFilmRows * 116 - 10, first, kFilmRows, count);
     for (int i = first; i < std::min(count, first + kFilmRows); ++i) {
         const Films::Line& l = lines[static_cast<size_t>(i)];
         const int y = draw_line(c, i - first, i == film_at_);
@@ -1967,19 +2134,20 @@ void Shell::draw_side(Canvas& c) {
 
 void Shell::draw_menu(Canvas& c) {
     constexpr int kWidth = 520;
-    c.shade(kWidth, 0, c.width() - kWidth, c.height(), 0, 170);
-    c.rect(0, 0, kWidth, c.height(), kCard);
-    c.text(font_, 32, 78, 36, kText, tr("Menu"));
+    const int x = -static_cast<int>(std::lround(menu_away_));
+    c.shade(kWidth + x, 0, c.width() - kWidth - x, c.height(), 0, 170);
+    c.rect(x, 0, kWidth, c.height(), kCard);
+    c.text(font_, x + 32, 78, 36, kText, tr("Menu"));
     const int here = menu_here();
     for (int i = 0; i < kMenuCount; ++i) {
         const int y = kSideTop + i * kSideEach;
         if (i == menu_at_) {
-            c.rect(0, y, kWidth, kSideEach - 8, kCardFocus);
-            c.rect(0, y, 8, kSideEach - 8, kAccent);
+            c.rect(x, y, kWidth, kSideEach - 8, kCardFocus);
+            c.rect(x, y, 8, kSideEach - 8, kAccent);
         }
         const Color color = i == menu_at_ || i == here ? kText : kMuted;
-        draw_icon(c, static_cast<Icon>(i), (kSide - kIconSize) / 2, y + (kSideEach - 8 - kIconSize) / 2, color);
-        c.text(font_, kSide + 8, y + 43, 28, color, tr(kMenu[i]), kWidth - 20);
+        draw_icon(c, static_cast<Icon>(i), x + (kSide - kIconSize) / 2, y + (kSideEach - 8 - kIconSize) / 2, color);
+        c.text(font_, x + kSide + 8, y + 43, 28, color, tr(kMenu[i]), x + kWidth - 20);
     }
     draw_hints(c, {{"Cross", "Choose"}, {"Circle", "Back"}}, 32);
 }

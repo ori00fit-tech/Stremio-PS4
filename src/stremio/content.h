@@ -32,6 +32,7 @@ struct Catalogs;
 std::vector<Item> similar_titles(const Details& to, const Catalogs& lists, size_t most);
 
 constexpr char kContinue[] = "continue";  // Row::type of the unfinished titles
+constexpr char kForYou[] = "for you";     // and of what is like those played; `addon` has the genres, a line each
 
 struct Row {
     int index = 0;  // for load_board_rows()

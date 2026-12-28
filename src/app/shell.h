@@ -15,6 +15,7 @@
 #include "app/films.h"
 #include "app/settings.h"
 #include "app/stage.h"
+#include "app/taste.h"
 #include "stremio/library.h"
 #include "ui/canvas.h"
 #include "ui/image_loader.h"
@@ -55,6 +56,7 @@ public:
     // What became of the last Play: for the next suggestion.
     void played(const Outcome& outcome);
     void set_experience(std::unique_ptr<Experience> experience) { experience_ = std::move(experience); }
+    void set_taste(std::unique_ptr<Taste> taste) { taste_ = std::move(taste); }
     // Where films that are files may be. Without it there is no such screen content.
     void set_films(std::unique_ptr<Films> films) { films_ = std::move(films); }
     // Of the file that is being played.
@@ -92,6 +94,7 @@ private:
         bool touched = false;  // the user has moved: rows no longer change under the focus
 
         const stremio::Item* focused() const;
+        int above() const;  // pixels of the rows before the one with the focus
         int& focused_column() { return column[visible[static_cast<size_t>(row)]]; }
     };
 
@@ -118,11 +121,20 @@ private:
     void draw_filters(ui::Canvas& c);
     void draw_choice(ui::Canvas& c);
     void draw_poster(ui::Canvas& c, const stremio::Item& item, int x, int top, bool here);
+    void draw_wide(ui::Canvas& c, const stremio::Item& item, int x, int top, bool here);  // of an unfinished title
+    // The picture, which fades in when it was waited for. False while it is not there.
+    bool picture(ui::Canvas& c, const std::string& url, int x, int y, int w, int h);
+    // Around what has the focus: glides there from where it was drawn last.
+    void focus_frame(ui::Canvas& c, int x, int y, int w, int h, int thickness);
+    void follow_motion(double step);
 
     void take_content();
+    // The lists with what is known about their titles, and with suggestions.
+    void take_lists();
     static void take_rows(Rows& rows, std::shared_ptr<const stremio::Catalogs> content);
     void ask_for_rows();
     void press_rows(Rows& rows, Button button);
+    void forget(const std::string& id);
     void press_title(Button button);
     void play(bool from_start);
     int suggestion(const stremio::Details& of, const std::vector<std::string>& tried) const;  // stream, -1: none
@@ -245,6 +257,10 @@ private:
     bool from_start_ = false;    // the last Play
     std::string data_note_;
     std::unique_ptr<Experience> experience_;
+    std::unique_ptr<Taste> taste_;
+    // What the content of home_, history_ and saved_ was made from.
+    std::shared_ptr<const stremio::Catalogs> made_board_, made_history_, made_library_;
+    bool taste_changed_ = false;
     std::unique_ptr<Films> films_;
     int film_at_ = 0;
     stremio::Stream played_;     // last
@@ -258,6 +274,17 @@ private:
     bool version_known_ = false;  // account_ is not the one of the start
     std::string code_;  // on the screen
     uint64_t code_since_us_ = 0, checked_at_us_ = 0;
+
+    struct Place {
+        double x = 0, y = 0, w = 0, h = 0;
+    };
+    Place frame_, frame_off_;  // where it was drawn, and how far that was from where it belongs
+    bool frame_there_ = false, frame_drawn_ = false, frame_starts_ = false;
+    Screen moved_on_ = Screen::Home, entered_ = Screen::Home;
+    double enter_ = 0;      // a new screen comes up from below: pixels to go
+    double menu_away_ = 0;  // the same for the menu, from the side
+    std::map<std::string, uint64_t> arriving_;  // pictures: 0 while they are waited for, then since when
+    bool fading_ = false;
 
     bool menu_ = false;
     int menu_at_ = 0;

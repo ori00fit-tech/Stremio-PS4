@@ -32,6 +32,7 @@
 #include "network/http_error.h"
 #include "ui/theme.h"
 #include "app/settings.h"
+#include "app/taste.h"
 #include "app/subtitle_menu.h"
 #include "network/patience.h"
 #include "network/web.h"
@@ -2210,13 +2211,14 @@ public:
     std::shared_ptr<const stremio::Catalogs> history() const override { return history_; }
 
     // Unfinished titles in the first row, the same in the history.
-    void watch(const std::vector<stremio::Item>& items) {
+    void watch(const std::vector<stremio::Item>& items, const char* type = stremio::kContinue) {
         auto b = std::make_shared<stremio::Catalogs>(*board_), h = std::make_shared<stremio::Catalogs>();
         stremio::Row row;
         row.progress = stremio::Progress::Ready;
-        row.type = stremio::kContinue;
+        row.type = type;
+        row.addon = "kept";  // when the others are filled
         row.items = items;
-        if (!b->rows.empty() && b->rows[0].type == stremio::kContinue) b->rows[0] = row;
+        if (!b->rows.empty() && b->rows[0].addon == "kept") b->rows[0] = row;
         else b->rows.insert(b->rows.begin(), row);
         row.type = "movie";
         h->rows = {row};
@@ -2376,7 +2378,7 @@ private:
                     row.items.push_back({"id" + std::to_string(i), i % 3 == 0 ? "movie" : i % 3 == 1 ? "series" : "tv", "Name " + std::to_string(i), "2000", i % 2 ? "https://a/" : "", "", "", 0});
             c->rows.push_back(row);
         }
-        if (!board_->rows.empty() && board_->rows[0].type == stremio::kContinue) c->rows.insert(c->rows.begin(), board_->rows[0]);
+        if (!board_->rows.empty() && board_->rows[0].addon == "kept") c->rows.insert(c->rows.begin(), board_->rows[0]);
         board_ = c;
         ++version_;
     }
@@ -2740,7 +2742,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         library.watch({{"film", "movie", "Film", "", "", "39 min left", "", 56}, {"show", "series", "Show", "", "", "2x3, next", "v12", 0}});
         settle(shell);
         shell.draw(c);
-        CHECK((c.row(484 + 58 + 295)[152 + 50] & 0xFFFFFF) == ui::kAccent);
+        CHECK((c.row(484 + 58 + 204)[152 + 50] & 0xFFFFFF) == ui::kAccent);
         shell.press(Button::Cross);
         settle(shell);
         shell.draw(c);
@@ -2959,6 +2961,86 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(shell.take_action().stream.url == "https://a/w");
     }
     {
+        // What was played is remembered without its name, and says what else could be liked.
+        const std::string file = "taste-test.json";
+        platform::remove_file(file);
+        stremio::Details film;
+        film.id = "tt1", film.name = "A Secret Name", film.genres = {"Crime", "Drama"}, film.description = "Words " + std::string(400, 'x') + " end", film.background = "https://b/1", film.year = "1999";
+        {
+            app::Taste taste(file);
+            taste.played(film);
+            film.id = "tt2", film.genres = {"Comedy"};
+            taste.played(film);
+        }
+        std::string text;
+        CHECK(platform::read_file(file, text) && text.find("Secret") == std::string::npos);
+        app::Taste taste(file);
+        const auto item = [](const char* id, std::vector<std::string> genres) {
+            stremio::Item i;
+            i.id = id, i.type = "movie", i.poster = "https://i/p", i.genres = std::move(genres);
+            return i;
+        };
+        auto one = item("tt1", {});
+        one.year = "2001";
+        taste.describe(one);
+        CHECK(one.genres.size() == 2 && one.background == "https://b/1" && one.description == "Words..." && one.year == "2001");
+        taste.forget("tt1");
+        auto gone = item("tt1", {});
+        taste.describe(gone);
+        CHECK(gone.genres.empty());
+        taste.clear();
+        CHECK(!platform::read_file(file, text));
+        CHECK(platform::write_file(file, "[1,{\"id\":3},{\"id\":\"a\",\"genres\":[4,\"Drama\"]}]"));
+        auto a = item("a", {});
+        app::Taste(file).describe(a);
+        CHECK(a.genres == std::vector<std::string>{"Drama"});
+        platform::remove_file(file);
+
+        stremio::Catalogs lists;
+        lists.rows.resize(2);
+        lists.rows[0].items = {item("x", {"Drama"}), item("tt1", {"Crime", "Drama"}), item("y", {"Crime", "Drama"}), item("z", {"War", "Sport"})};
+        lists.rows[1].items = {item("y", {"Crime", "Drama"}), item("w", {"Drama", "War"})};
+        const auto found = app::Taste::suggest({one, item("n", {"Drama"})}, lists, 9);
+        CHECK(found.genres.size() == 2 && found.genres[0] == "Drama");
+        CHECK(found.items.size() == 3 && found.items[0].id == "y" && found.items[1].id == "x" && found.items[2].id == "w");  // "z" has nothing in common
+        CHECK(app::Taste::suggest({}, lists, 9).items.empty());
+    }
+    {
+        // The row of suggestions, under the unfinished titles. The motion ends, and can be off.
+        for (const bool motion : {true, false}) {
+            FakeLibrary library;
+            app::KeptSettings settings("");
+            settings.now.motion = motion;
+            app::Shell shell(library, images, font, settings, "test");
+            shell.set_taste(std::make_unique<app::Taste>(""));
+            shell.start();
+            settle(shell);
+            shell.draw(c);
+            std::vector<stremio::Item> items(3);
+            for (int i = 0; i < 3; ++i) items[static_cast<size_t>(i)].id = "u" + std::to_string(i), items[static_cast<size_t>(i)].type = "movie", items[static_cast<size_t>(i)].name = "Unfinished", items[static_cast<size_t>(i)].progress = 40;
+            library.watch(items);
+            settle(shell);
+            shell.draw(c);
+            shell.press(Button::Right);
+            shell.update(now += 16000);
+            shell.draw(c);
+            // The frame is on its way only when there is motion.
+            const bool there = (c.row(484 + 58 + 100)[152 + 372 + 28 - 5] & 0xFFFFFF) == ui::kAccent;
+            CHECK(there == !motion);
+            settle(shell);
+            shell.draw(c);
+            CHECK((c.row(484 + 58 + 100)[152 + 372 + 28 - 5] & 0xFFFFFF) == ui::kAccent);
+            // The last setting is on the screen.
+            for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
+            for (int i = 0; i < 20; ++i) shell.press(Button::Down);
+            settle(shell);
+            shell.draw(c);
+            CHECK((c.row(128 + 16 + 10 * 78 + 30)[96 + 3] & 0xFFFFFF) == ui::kAccent);
+            shell.press(Button::Right);
+            CHECK(settings.now.motion != motion);
+        }
+    }
+    {
         // Titles like this one, of the lists that are there: most in common first.
         FakeLibrary library;
         library.genres_ = {"Crime", "Drama", "Mystery"};
@@ -2986,7 +3068,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         const auto found = stremio::similar_titles(to, lists, 9);
         CHECK(found.size() == 2 && found[0].id == "all" && found[1].id == "two");
         CHECK(stremio::similar_titles(to, lists, 1).size() == 1);
-        library.watch(items);
+        library.watch(items, "movie");  // an unfinished title would not be suggested
         settle(shell);
         shell.press(Button::Cross);
         settle(shell);
@@ -3167,7 +3249,6 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.press(Button::Square);
         shell.press(Button::Left);
         CHECK(settings.translation_key().empty() && !settings.now.translate);
-        shell.press(Button::Down);
         shell.press(Button::Down);
         shell.press(Button::Down);
         shell.press(Button::Cross);

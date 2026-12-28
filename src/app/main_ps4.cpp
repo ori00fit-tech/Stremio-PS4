@@ -239,6 +239,7 @@ int App::run() {
         shell_->set_films(std::make_unique<app::Films>(std::move(roots), in("/films.json"), log));
     }
     shell_->set_experience(std::make_unique<app::Experience>(in("/played.json")));
+    shell_->set_taste(std::make_unique<app::Taste>(in("/taste.json")));
     if (!crash_report_.empty()) shell_->show_message("The last run ended with an error. The report is in the log.");
     if (guard_->careful()) shell_->show_message("The last starts ended early. Kept pictures and lists were removed; your account and history are still there.");
     if (folder.empty()) shell_->show_message("No folder can be written to: nothing is kept.");

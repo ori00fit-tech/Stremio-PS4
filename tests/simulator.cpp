@@ -149,6 +149,7 @@ int main(int argc, char** argv) {
     if (const char* const films = std::getenv("FILMS"))  // a folder in place of a disk
         shell.set_films(std::make_unique<app::Films>(std::vector<app::Films::Root>{{films, "USB disk 1"}}, folder + "/films.json", log));
     shell.set_experience(std::make_unique<app::Experience>(folder + "/played.json"));
+    shell.set_taste(std::make_unique<app::Taste>(folder + "/taste.json"));
     shell.start();
 
     constexpr int kW = 1920, kH = 1080;
@@ -192,6 +193,9 @@ int main(int argc, char** argv) {
             for (uint64_t ms = playing_from; ms < at * 60000ull; ms += 60000) service.play_at(ms, length * 60000ull, false);
             service.play_at(at * 60000ull, length * 60000ull, false);
             service.play_ended(false);
+            app::Outcome outcome;
+            outcome.started = true;
+            shell.played(outcome);
         }
         if (step == "time") {
             const uint64_t start = platform::now_us();
