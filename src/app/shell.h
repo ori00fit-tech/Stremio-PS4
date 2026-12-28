@@ -113,6 +113,13 @@ private:
     void notice_new_rows();
     void open_title(const stremio::Item& item);
     void close_title();
+    void load_title_again();  // what did not come
+    bool title_failed() const;
+    // Rows of the home screen the network did not bring are asked for again by themselves.
+    void follow_failures(uint64_t now_us);
+    void load_rows_again();
+    void find_next_episode();
+    void draw_position(ui::Canvas& c, int top, int height, int first, int room, int count);
     bool move(double& value, double target, double step);
 
     void draw_rows(ui::Canvas& c, Rows& rows, int top);
@@ -157,6 +164,9 @@ private:
     std::vector<int> seasons_;
     size_t season_ = 0;
     int episode_at_ = 0, stream_at_ = 0;
+    bool episode_found_ = false;  // the one after the last that was seen, or the user moved
+    uint64_t again_at_us_ = 0, pressed_at_us_ = 0, now_us_ = 0;
+    int again_tries_ = 0;
     bool stream_chosen_ = false;  // by the user; until then the one played last time
 
     std::shared_ptr<const stremio::Addons> addons_;

@@ -35,6 +35,7 @@ struct Catalogs {
 struct Video {
     std::string id, title, released;
     int season = 0, episode = 0;
+    bool watched = false;
 };
 
 struct Subtitles {

@@ -44,6 +44,11 @@ constexpr Entry kWords[] = {
     {"{0} Jul {1}", "{0} يوليو {1}"}, {"{0} Aug {1}", "{0} أغسطس {1}"}, {"{0} Sep {1}", "{0} سبتمبر {1}"},
     {"{0} Oct {1}", "{0} أكتوبر {1}"}, {"{0} Nov {1}", "{0} نوفمبر {1}"}, {"{0} Dec {1}", "{0} ديسمبر {1}"},
     {"Loading...", "جارٍ التحميل..."}, {"Nothing found", "لا توجد نتائج"}, {"Could not be loaded", "تعذّر التحميل"},
+    {"No answer from the internet, or this server is away", "لا رد من الإنترنت، أو أن هذا الخادم متوقف"},
+    {"It is tried again by itself. Films from USB do not need the internet.", "تُعاد المحاولة تلقائياً. أفلام USB لا تحتاج إلى إنترنت."},
+    {"Try again", "إعادة المحاولة"}, {"Ask the add-ons again", "سؤال الإضافات من جديد"}, {"Mark as seen", "وضع علامة شوهد"}, {"Not seen", "لم يُشاهد"},
+    {"Cross again closes the application.", "زر X مرة أخرى يغلق التطبيق."},
+    {"The last starts ended early. Kept pictures and lists were removed; your account and history are still there.", "انتهت المرات السابقة مبكراً. حُذفت الصور والقوائم المحفوظة، وبقي حسابك وسجلك."},
     {"Nothing yet. What you play is listed here, on this console only.", "لا شيء بعد. ما تشغّله يظهر هنا، على هذا الجهاز فقط."},
     {"Nothing yet. What you play is listed here.", "لا شيء بعد. ما تشغّله يظهر هنا."},
     {"Empty. Triangle on the page of a film or series puts it here.", "فارغة. زر المثلث في صفحة فيلم أو مسلسل يضيفه هنا."},
@@ -226,6 +231,8 @@ constexpr Entry kWords[] = {
     {"Documentary", "وثائقي"}, {"Drama", "دراما"}, {"Family", "عائلي"}, {"Fantasy", "خيال"}, {"History", "تاريخي"}, {"Horror", "رعب"},
     {"Music", "موسيقى"}, {"Musical", "موسيقي"}, {"Mystery", "غموض"}, {"Romance", "رومانسي"}, {"Sci-Fi", "خيال علمي"}, {"Short", "قصير"},
     {"Sport", "رياضة"}, {"Thriller", "إثارة"}, {"War", "حرب"}, {"Western", "غرب أمريكي"},
+    // Last, for they fit much else
+    {"{0} seen", "شوهد منها {0}"}, {"{0} of {1}", "{0} من {1}"},
 };
 #undef RLM
 

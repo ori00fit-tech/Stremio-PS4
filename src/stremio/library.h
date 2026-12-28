@@ -20,7 +20,9 @@ public:
     // `video` for an episode; a film needs none.
     virtual void open_details(const std::string& type, const std::string& id, const std::string& video) = 0;
     virtual void close_details() = 0;
-    virtual void retry() = 0;
+    // The lists of the home screen again; `all`: also what is kept of them. Without it only
+    // what is missing comes from the network.
+    virtual void retry(bool all) = 0;
 
     // The film of the open title that is being played; `url` is that of its stream.
     // Nothing is kept of one that never showed a picture.
@@ -40,6 +42,8 @@ public:
 
     // Puts the open title into the library, or takes it out.
     virtual void save(bool saved) = 0;
+    // Marks an episode of the open series.
+    virtual void set_watched(const std::string& video, bool watched) = 0;
     // Signing in: account() has a code that the user confirms on a phone, and changes once
     // that was found out by check_sign_in().
     virtual void sign_in() = 0;

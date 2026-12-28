@@ -22,7 +22,7 @@ use stremio_core::models::ctx::{Ctx, CtxError};
 use stremio_core::models::link::Link;
 use stremio_core::models::meta_details::{MetaDetails, Selected as MetaSelected};
 use stremio_core::models::player::{Player, Selected as PlayerSelected};
-use stremio_core::runtime::msg::{Action, ActionCatalogsWithExtra, ActionCtx, ActionLink, ActionLoad, ActionPlayer, Event};
+use stremio_core::runtime::msg::{Action, ActionCatalogsWithExtra, ActionCtx, ActionLink, ActionLoad, ActionMetaDetails, ActionPlayer, Event};
 use stremio_core::runtime::{Env, Runtime, RuntimeAction, RuntimeEvent};
 use stremio_core::types::addon::{Descriptor, ExtraValue, ResourcePath};
 use stremio_core::types::api::{AuthRequest, LinkAuthKey};
@@ -90,6 +90,8 @@ enum Command {
     StandardAddons,
     /// Puts the open title into the library, or takes it out.
     Save { saved: bool },
+    /// An episode of the open series.
+    Watched { id: String, watched: bool },
     /// Asks for a code to sign in with.
     SignIn,
     /// Asks whether the code was confirmed.
@@ -622,6 +624,16 @@ fn execute(core: &Core, command: Command, session: &mut Session, server: &mut Se
             let signed_in = core.model().expect("model").ctx.profile.auth.is_some();
             for addon in standard_addons(signed_in).filter(|a| installed.iter().all(|i| i.manifest.id != a.manifest.id)) {
                 dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::InstallAddon(addon)));
+            }
+        }
+        Command::Watched { id, watched } => {
+            let video = core.model().expect("model").meta_details.meta_items.iter().find_map(|m| match &m.content {
+                Some(Loadable::Ready(meta)) => meta.videos.iter().find(|v| v.id == id).cloned(),
+                _ => None,
+            });
+            if let Some(video) = video {
+                let action = ActionMetaDetails::MarkVideoAsWatched(video, watched);
+                dispatch(core, AppField::MetaDetails, Action::MetaDetails(action));
             }
         }
         Command::Save { saved } => {

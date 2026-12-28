@@ -22,6 +22,12 @@ use url::Url;
 use crate::server::{Server, State};
 use crate::AccountState;
 
+/// Without the names stremio-core puts before it.
+fn reason(error: &impl ToString) -> String {
+    let text = error.to_string();
+    ["Env: ", "Failed to fetch: "].iter().fold(text.as_str(), |t, name| t.strip_prefix(name).unwrap_or(t)).to_owned()
+}
+
 const ITEMS_PER_ROW: usize = 60;
 /// Of the library, by type.
 const SAVED_PER_ROW: usize = 300;
@@ -109,6 +115,7 @@ struct Video<'a> {
     season: u32,
     episode: u32,
     released: Option<String>,
+    watched: bool,
 }
 
 #[derive(Serialize)]
@@ -399,7 +406,7 @@ pub fn account<'a>(ctx: &'a Ctx, link: &'a Link<LinkAuthKey>, state: &AccountSta
         _ => None,
     };
     let failed = match &link.code {
-        Some(Loadable::Err(error)) => Some(error.to_string()),
+        Some(Loadable::Err(error)) => Some(reason(error)),
         _ => None,
     };
     Account {
@@ -434,7 +441,7 @@ pub fn catalogs<'a>(model: &'a CatalogsWithExtra, ctx: &'a Ctx) -> Catalogs<'a> 
             Some(Loadable::Ready(_)) => (Progress::Ready, None),
             // The add-on answered, with nothing; the screen leaves such rows out.
             Some(Loadable::Err(ResourceError::EmptyContent)) => (Progress::Ready, None),
-            Some(Loadable::Err(error)) => (Progress::Failed, Some(error.to_string())),
+            Some(Loadable::Err(error)) => (Progress::Failed, Some(reason(error))),
         };
         let items = pages
             .iter()
@@ -518,7 +525,7 @@ pub fn details<'a>(model: &'a MetaDetails, ctx: &'a Ctx, server: &Server) -> Det
                         .meta_items
                         .iter()
                         .find_map(|m| match &m.content {
-                            Some(Loadable::Err(error)) => Some(error.to_string()),
+                            Some(Loadable::Err(error)) => Some(reason(error)),
                             _ => None,
                         })
                         .unwrap_or_else(|| "no add-on knows this title".to_owned()),
@@ -527,6 +534,9 @@ pub fn details<'a>(model: &'a MetaDetails, ctx: &'a Ctx, server: &Server) -> Det
         }
     }
 
+    if let Some(watched) = &model.watched {
+        view.videos.iter_mut().for_each(|v| v.watched = watched.get_video(v.id));
+    }
     view.saved = ctx.library.items.get(view.id).is_some_and(is_saved);
     let state = ctx.library.items.get(view.id).filter(|item| !item.removed || item.temp).map(|item| &item.state);
     if let Some(state) = state.filter(|s| s.video_id.as_deref() == view.video && s.time_offset >= WORTH_RESUMING_MS) {
@@ -583,6 +593,7 @@ fn fill<'a>(view: &mut Details<'a>, meta: &'a MetaItem) {
                 season,
                 episode,
                 released: v.released.map(|d| d.format("%Y-%m-%d").to_string()),
+                watched: false,
             }
         })
         .collect();

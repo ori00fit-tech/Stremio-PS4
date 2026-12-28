@@ -35,7 +35,7 @@ public:
     void search(const std::string& query) override;
     void open_details(const std::string& type, const std::string& id, const std::string& video) override;
     void close_details() override;
-    void retry() override;
+    void retry(bool all) override;
     void play_started(const std::string& url) override;
     void play_at(uint64_t ms, uint64_t length_ms, bool jumped) override;
     void play_ended(bool failed) override;
@@ -47,6 +47,7 @@ public:
     void remove_addon(const std::string& url) override;
     void restore_addons() override;
     void save(bool saved) override;
+    void set_watched(const std::string& video, bool watched) override;
     void sign_in() override;
     void check_sign_in() override;
     void cancel_sign_in() override;

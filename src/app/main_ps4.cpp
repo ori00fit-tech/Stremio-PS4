@@ -11,6 +11,7 @@
 #include "app/log.h"
 #include "app/player_screen_ps4.h"
 #include "app/shell.h"
+#include "app/start_guard.h"
 #include "app/test_screen_ps4.h"
 #include "input/keyboard_ps4.h"
 #include "input/pad_ps4.h"
@@ -75,6 +76,7 @@ private:
     std::string folder_;   // of the data, "" when there is none
     std::string address_;  // typed last, to correct it
     std::unique_ptr<app::KeptSettings> settings_;
+    std::unique_ptr<app::StartGuard> guard_;
     bool redraw_ = true, exit_ = false;
     uint64_t draws_ = 0, draw_us_ = 0, slowest_us_ = 0;
 };
@@ -172,7 +174,7 @@ void App::act(const app::Shell::Action& action) {
             break;
         }
         case Kind::Tests: app::run_tests(display_, font_, pad_, http_, crash_report_); break;
-        case Kind::Exit: exit_ = true; break;
+        case Kind::Exit: guard_->lasted(), exit_ = true; break;
     }
     pad_.poll();  // the button that ended it is not for the shell
     redraw_ = true;
@@ -206,6 +208,12 @@ int App::run() {
     if (!folder.empty() && last_version != APP_VERSION && !platform::replace_file(in("/version.txt"), APP_VERSION)) app::logf("data: the version cannot be written");
     const auto log = [](const std::string& line) { app::logf("%s", line.c_str()); };
     const network::WebFactory web = [this] { return std::make_unique<network::ConsoleWeb>(http_); };
+    guard_ = std::make_unique<app::StartGuard>(in("/starting"));
+    if (guard_->before() > 0) app::logf("start: %d before this one did not last", guard_->before());
+    if (guard_->careful()) {
+        const size_t gone = app::empty_folder(in("/web")) + app::empty_folder(in("/images"));
+        app::logf("start: careful, %lu kept lists and pictures removed", static_cast<unsigned long>(gone));
+    }
     settings_ = std::make_unique<app::KeptSettings>(in("/settings.json"));
     int32_t language = -1;
     const int32_t asked = sceSystemServiceParamGetInt(ORBIS_SYSTEM_SERVICE_PARAM_ID_LANG, &language);
@@ -224,6 +232,7 @@ int App::run() {
     }
     shell_->set_experience(std::make_unique<app::Experience>(in("/played.json")));
     if (!crash_report_.empty()) shell_->show_message("The last run ended with an error. The report is in the log.");
+    if (guard_->careful()) shell_->show_message("The last starts ended early. Kept pictures and lists were removed; your account and history are still there.");
     if (folder.empty()) shell_->show_message("No folder can be written to: nothing is kept.");
     if (folder.compare(0, 6, "/data/") != 0 && !folder.empty())
         shell_->set_data_note("/data cannot be written to: what you have here may go when the application is deleted");
@@ -231,6 +240,7 @@ int App::run() {
     service_->start();
     shell_->start();
 
+    const uint64_t began = platform::now_us();
     uint32_t repeating = 0;
     uint64_t repeat_at = 0;
     while (!exit_) {
@@ -251,6 +261,7 @@ int App::run() {
         for (const auto& b : kButtons)
             if (pressed & b.bit) shell_->press(b.button);
 
+        guard_->update(now - began);
         redraw_ |= images_->begin_frame();
         redraw_ |= shell_->update(now);
         if (redraw_) {

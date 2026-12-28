@@ -21,6 +21,7 @@
 #include "player/vobsub.h"
 #include "app/player_view.h"
 #include "app/shell.h"
+#include "app/start_guard.h"
 #include "network/block_cache.h"
 #include "network/disk_cache.h"
 #include "network/http_error.h"
@@ -1098,6 +1099,31 @@ void test_experience() {
     CHECK(stremio::suggested(all, 90, 100e6, {}, {0, 0, {"B / link"}}) == 0);
 }
 
+void test_start_guard() {
+    const std::string file = "test-starting";
+    platform::remove_file(file);
+    for (const int before : {0, 1, 2, 3, 1, 2, 3}) {
+        const app::StartGuard guard(file);
+        CHECK(guard.before() == before && guard.careful() == (before == 3));
+    }
+    {
+        app::StartGuard guard(file);
+        guard.update(19 * 1000 * 1000);
+        CHECK(app::StartGuard(file).before() == 2);
+        guard.update(21 * 1000 * 1000);
+    }
+    CHECK(app::StartGuard(file).before() == 0);
+    platform::write_file(file, "rubbish");
+    CHECK(app::StartGuard(file).before() == 0 && app::StartGuard("").before() == 0);
+    platform::remove_file(file);
+    const std::string folder = "test-kept";
+    std::filesystem::remove_all(folder);
+    CHECK(app::empty_folder(folder) == 0 && app::empty_folder("") == 0);
+    CHECK(platform::make_folder(folder) && platform::make_folder(folder + "/in") && platform::write_file(folder + "/1", "x") && platform::write_file(folder + "/2", "x") && platform::write_file(folder + "/in/3", "x"));
+    CHECK(app::empty_folder(folder) == 2 && platform::file_size(folder + "/in/3") == 1 && platform::file_size(folder + "/1") == 0);
+    std::filesystem::remove_all(folder);
+}
+
 void test_streams() {
     using stremio::stated_height;
     using stremio::stated_size;
@@ -1848,11 +1874,33 @@ public:
             d->streams[1].url = "https://a/second.mp4";
             d->streams[1].last = true;
         }
+        for (auto& v : d->videos) v.watched = std::find(seen.begin(), seen.end(), v.id) != seen.end();
+        details_ = d;
+        ++opened;
+        ++version_;
+    }
+    std::vector<std::string> seen;
+    int opened = 0, closed = 0;
+    void close_details() override { ++closed; }
+    // What the network does not bring.
+    void lose(const std::string& error) {
+        auto c = std::make_shared<stremio::Catalogs>(*board_);
+        for (auto& row : c->rows) row.progress = stremio::Progress::Failed, row.error = error, row.items.clear();
+        board_ = c;
+        ++version_;
+    }
+    void retry(bool all) override {
+        ++(all ? retried_all : retried);
+        load_board();
+    }
+    void set_watched(const std::string& video, bool watched) override {
+        auto d = std::make_shared<stremio::Details>(*details_);
+        for (auto& v : d->videos)
+            if (v.id == video) v.watched = watched;
         details_ = d;
         ++version_;
     }
-    void close_details() override {}
-    void retry() override { load_board(); }
+    int retried = 0, retried_all = 0;
     void play_started(const std::string&) override {}
     void play_at(uint64_t, uint64_t, bool) override {}
     void play_ended(bool) override {}
@@ -2196,7 +2244,79 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.draw(c);
         shell.press(Button::Cross);
         for (const Button b : {Button::Options, Button::Up, Button::Cross}) shell.press(b);
+        CHECK(shell.take_action().kind == Kind::None);  // asks first
+        shell.draw(c);
+        for (const Button b : {Button::Circle, Button::Options, Button::Up, Button::Cross}) shell.press(b);
+        CHECK(shell.take_action().kind == Kind::None);
+        shell.press(Button::Cross);
         CHECK(shell.take_action().kind == Kind::Exit);
+    }
+    {
+        // The network is away: the rows are asked for again, by the user and by themselves.
+        FakeLibrary library;
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        const auto wait = [&](uint64_t seconds) {
+            for (uint64_t i = 0; i < seconds * 4; ++i) shell.update(now += 250000);
+        };
+        library.lose("HTTP 404");
+        wait(600);
+        CHECK(library.retried == 0);  // that does not pass by itself
+        shell.press(Button::Cross);
+        CHECK(library.retried == 1 && library.retried_all == 0);
+        library.lose("no answer");
+        wait(15);
+        CHECK(library.retried == 1);
+        shell.draw(c);
+        wait(10);
+        CHECK(library.retried == 2);
+        library.lose("no answer");
+        wait(30);
+        CHECK(library.retried == 2);
+        for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
+        wait(600);
+        CHECK(library.retried == 2);  // another screen
+        shell.press(Button::Circle);
+        CHECK(library.retried == 2);
+        wait(5);
+        CHECK(library.retried == 3);
+    }
+    {
+        // Seen episodes, and the one to go on with.
+        FakeLibrary library;
+        library.seen = {"v0", "v9", "v10"};
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        for (const Button b : {Button::Right, Button::Cross}) shell.press(b);
+        settle(shell);
+        shell.draw(c);
+        shell.press(Button::Square);
+        settle(shell);
+        shell.draw(c);
+        CHECK(library.details()->videos[11].watched);
+        shell.press(Button::Square);
+        settle(shell);
+        CHECK(!library.details()->videos[11].watched);
+        shell.press(Button::Cross);
+        settle(shell);
+        CHECK(library.details()->video == "v11");
+        // An add-on that did not answer is asked again, by opening the page anew.
+        const int before = library.opened;
+        shell.press(Button::R1);
+        CHECK(library.opened == before + 1 && library.closed == 1);
+        settle(shell);
+        CHECK(library.details()->video == "v11");
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().title.find("2x2") != std::string::npos);
+        library.answer({}, {"Other"});
+        settle(shell);
+        shell.draw(c);
+        shell.press(Button::Cross);
+        CHECK(library.opened == before + 2 && shell.take_action().kind == Kind::None);
     }
     {
         // Unfinished titles: a film, and a series at its second episode.
@@ -2812,6 +2932,7 @@ int main(int argc, char** argv) {
     test_names();
     test_films();
     test_experience();
+    test_start_guard();
     test_streams();
     test_subtitle_pictures();
     test_drawing_in_parts();

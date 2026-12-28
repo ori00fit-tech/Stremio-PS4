@@ -229,8 +229,8 @@ void Service::open_details(const std::string& type, const std::string& id, const
     send(command);
 }
 void Service::close_details() { send({{"command", "close_details"}}); }
-void Service::retry() {
-    {
+void Service::retry(bool all) {
+    if (all) {
         const platform::Lock lock(mutex_);
         reload_at_ = static_cast<int64_t>(std::time(nullptr));
     }
@@ -247,6 +247,7 @@ void Service::check_addon(const std::string& address) { send({{"command", "check
 void Service::close_addon() { send({{"command", "close_addon"}}); }
 void Service::install_addon() { send({{"command", "install_addon"}}); }
 void Service::remove_addon(const std::string& url) { send({{"command", "remove_addon"}, {"url", url}}); }
+void Service::set_watched(const std::string& video, bool watched) { send({{"command", "watched"}, {"id", video}, {"watched", watched}}); }
 void Service::save(bool saved) { send({{"command", "save"}, {"saved", saved}}); }
 void Service::sign_in() { send({{"command", "sign_in"}}); }
 void Service::check_sign_in() { send({{"command", "check_sign_in"}}); }

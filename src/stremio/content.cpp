@@ -288,7 +288,7 @@ bool parse(const std::string& source, Details& out) {
     for (const Json& a : list(json, "streams_failed"))
         if (a.is_string()) out.streams_failed.push_back(a.get<std::string>());
     for (const Json& v : list(json, "videos"))
-        out.videos.push_back({text(v, "id"), text(v, "title"), text(v, "released"), number(v, "season"), number(v, "episode")});
+        out.videos.push_back({text(v, "id"), text(v, "title"), text(v, "released"), number(v, "season"), number(v, "episode"), flag(v, "watched")});
     for (const Json& s : list(json, "streams")) {
         Stream stream{text(s, "addon"), text(s, "name"), text(s, "description"), text(s, "url"), text(s, "reason"), {}, flag(s, "last"), text(s, "group")};
         for (const Json& t : list(s, "subtitles")) stream.subtitles.push_back({text(t, "language"), text(t, "url"), "", ""});
