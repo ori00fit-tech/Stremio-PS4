@@ -49,6 +49,13 @@ public:
     int subtitle_track() const { return subtitle_choice_; }
     // Subtitles from a separate file, shown while no track of the file is chosen.
     void set_subtitles(std::vector<Cue> cues) { file_cues_ = std::move(cues); }
+    // False: what set_subtitles() gave is shown although a track is chosen, which is only read.
+    void show_track(bool show) { show_track_ = show; }
+    // The entries of the chosen track around the present place, if there are others than at
+    // `version`, which is changed.
+    bool track_cues(uint32_t& version, std::vector<Cue>& cues) const;
+    // Reads further ahead, as far as there is room: subtitles are translated meanwhile.
+    void set_far_ahead(bool far) { far_ahead_ = far; }
     // How much later than in the file they are shown.
     void set_subtitle_delay(int ms) { subtitle_delay_us_ = int64_t{ms} * 1000; }
     // How much later than in the file the sound is heard: for televisions that are slow to
@@ -98,7 +105,9 @@ private:
     int audio_choice_ = -1, subtitle_choice_ = -1;
     std::function<int(const std::vector<Track>&, int)> choose_sound_;
     std::function<int(const std::vector<Track>&)> choose_subtitles_;
+    std::function<int(const std::vector<Track>&)> spare_subtitles_;
     std::vector<Cue> file_cues_;
+    bool show_track_ = true;
     int64_t subtitle_delay_us_ = 0;
     int64_t position_us_ = 0;
     FrameOrder order_;
@@ -127,6 +136,7 @@ private:
     int64_t seek_target_us_ = 0;
     int want_audio_ = -1, want_subtitles_ = -1;  // for the reader, with the next serial_
     std::vector<Cue> cues_;
+    uint32_t cue_version_ = 0;
     bool has_sound_ = false;  // the chosen track is being played
     bool paused_ = false, stalled_ = true, full_ = false;
     // At this process time the film was at `clock_film_us_`; 0 while stopped.
@@ -136,7 +146,7 @@ private:
     int64_t film_now(int64_t now) const { return clock_film_us_ + (now - clock_start_us_) * speed_ / 100; }
     uint32_t stalls_ = 0;
 
-    std::atomic<bool> stop_{false};
+    std::atomic<bool> stop_{false}, far_ahead_{false};
     std::atomic<uint32_t> audio_blocks_{0}, audio_errors_{0};
     std::atomic<int32_t> audio_error_{0};
     int16_t block_[3][Stretch::kStep * 2] = {};

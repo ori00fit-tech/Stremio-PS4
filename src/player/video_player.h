@@ -34,6 +34,8 @@ struct Source {
     std::function<int(const std::vector<Track>&, int usual)> choose_sound;
     // That of the subtitles, -1 for none. On another thread.
     std::function<int(const std::vector<Track>&)> choose_subtitles;
+    // One to read along if that gives none: it may be wanted later, see Engine::show_track().
+    std::function<int(const std::vector<Track>&)> spare_subtitles;
 };
 
 class VideoPlayer {

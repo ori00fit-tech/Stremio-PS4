@@ -18,7 +18,8 @@ struct SubtitleChoice {
     std::string language;  // its name
     std::string label;     // where it comes from
     int match = 0;         // File: see stremio::release_match()
-    bool machine = false;  // File: in English, and translated while it is shown
+    bool machine = false;  // in English, and translated while it is shown
+    bool text = true;      // Track: not drawn as pictures
 
     bool same(const SubtitleChoice& o) const { return kind == o.kind && track == o.track && url == o.url && machine == o.machine; }
 };
@@ -26,6 +27,9 @@ struct SubtitleChoice {
 // The first one worth taking without asking, or null: tracks for foreign parts only
 // ("forced") are not, nor what a machine translates.
 const SubtitleChoice* choice_for(const std::vector<SubtitleChoice>& choices, const std::string& language);
+
+// The English ones that a machine should translate, or null.
+const SubtitleChoice* worth_translating(const std::vector<SubtitleChoice>& choices);
 
 class SubtitleMenu {
 public:

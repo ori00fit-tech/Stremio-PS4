@@ -244,6 +244,7 @@ void test_subtitle_kinds(FileIo& io) {
     check(demuxer.open(io, "https://test/subtitles.mkv"), "subtitles: " + demuxer.error());
     const auto& tracks = demuxer.info().subtitles;
     check(tracks.size() == 3 && tracks[0].supported && tracks[1].supported && tracks[2].supported, "subtitles: tracks");
+    check(tracks[0].pictures != tracks[1].pictures && !tracks[2].pictures, "subtitles: drawn or written");
     if (tracks.size() != 3) return;
     const auto cues_of = [&](int track, int64_t from) {
         std::vector<player::Cue> cues;

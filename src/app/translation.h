@@ -24,6 +24,12 @@ public:
     // With a key Google's Gemini translates, else MyMemory. An email address in place of the
     // key goes to MyMemory, which takes more then.
     Translation(std::vector<player::Cue> cues, std::string key);
+    // For a track inside the film: its lines come with add(), some seconds before they are shown.
+    explicit Translation(std::string key);
+    // Lines may come again, after a jump. True: there was something new.
+    bool add(const std::vector<player::Cue>& cues);
+    // Whether the service takes that much without a key; the lines are not known beforehand.
+    static bool film_too_long(uint64_t film_ms, const std::string& key);
     static bool is_email(const std::string& key) { return key.find('@') != std::string::npos; }
     bool too_long() const { return key_.empty() && letters_ > (email_.empty() ? kMostWithoutKey : kMostWithEmail); }
 
@@ -39,8 +45,12 @@ public:
 
     // With the lines in Arabic that are there; the others stay as they were.
     const std::vector<player::Cue>& cues() const { return cues_; }
+    // Those of the minutes around, by time: add() takes them as they come, and drawn songs
+    // have many thousands.
+    static constexpr int64_t kAroundUs = 2 * 60 * 1000 * 1000;
+    std::vector<player::Cue> around(int64_t position_us) const;
     size_t translated() const { return translated_; }
-    bool finished() const { return open_ == 0 || !problem_.empty(); }
+    bool finished() const { return (!live_ && open_ == 0) || !problem_.empty(); }
     // Why no more lines will come, for the user; "" for none.
     const std::string& problem() const { return problem_; }
     size_t letters() const { return letters_; }
@@ -55,6 +65,9 @@ private:
         std::string english, arabic;
         State state = State::Open;
     };
+    void add_line(size_t n);
+    bool next_of_track(int64_t position_us, Request& out) const;
+    void write(Request& out) const;  // for out.lines
     void set(size_t line, const std::string& arabic);
     void leave(size_t line);
     std::map<size_t, std::string> read(const Request& request, const std::string& body) const;
@@ -64,6 +77,9 @@ private:
     std::string key_, email_, problem_;
     size_t open_ = 0, translated_ = 0, letters_ = 0;
     size_t batch_;
+    // Of a track: the same text is not asked for twice, whenever it is said. Also from the last time.
+    bool live_ = false;
+    std::map<std::string, std::string> known_;
     int failures_ = 0;    // in a row
     bool other_model_ = false;
 };

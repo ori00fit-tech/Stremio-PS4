@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "app/log.h"
@@ -46,7 +47,7 @@ std::vector<SubtitleChoice> film_subtitles(const std::vector<player::Track>& tra
     for (size_t n = 0; n < tracks.size(); ++n)
         if (tracks[n].supported)
             all.push_back({SubtitleChoice::Kind::Track, static_cast<int>(n), "", language_name(tracks[n].language),
-                           tracks[n].title.empty() ? "In the film" : "In the film: " + tracks[n].title});
+                           tracks[n].title.empty() ? "In the film" : "In the film: " + tracks[n].title, 0, false, !tracks[n].pictures});
     return all;
 }
 }  // namespace
@@ -77,7 +78,9 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
     addon_subtitles_.reset();
     menu_ = {};
     sounds_ = {};
+    translation_name_ = title;
     player_.set_subtitles({});
+    player_.show_track(false);  // until it is decided
     player_.set_subtitle_delay(0);
     app::logf("play: '%s' from %s, %lu subtitle files, from %lu ms on", title.c_str(),
               stream.local ? "a file" : stream.torrent ? "others who share it" : network::server_of(stream.url).c_str(), static_cast<unsigned long>(stream.subtitles.size()), start_ms);
@@ -172,6 +175,12 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         const SubtitleChoice* const found = choice_for(all, wanted);
         return found ? found->track : -1;
     };
+    if (settings_.translate && settings_.subtitles == "Arabic")
+        source.spare_subtitles = [](const std::vector<player::Track>& tracks) {
+            const auto all = film_subtitles(tracks);
+            const SubtitleChoice* const found = worth_translating(all);
+            return found ? found->track : -1;
+        };
     const uint64_t opened_at = platform::now_us();
     first_picture_ms_ = 0;
     player_.set_sound_delay(settings_.sound_delay);
@@ -580,6 +589,7 @@ void PlayerScreen::decide_subtitles(uint64_t now) {
         menu_dirty_ = true;
         show_subtitles(choice);
         menu_.set_chosen(subtitles_);
+        if (!subtitles_.machine) return;  // it said why
         notice_ = "No subtitles in " + wanted + " were found. A machine translates the English ones";
     } else if (use_english) {
         show_subtitles(*english);
@@ -599,7 +609,13 @@ void PlayerScreen::show_subtitles(const SubtitleChoice& choice) {
     drop_translator();
     download_at_us_ = 0;
     player_.set_subtitles({});
-    if (player_.subtitle_track() != choice.track) player_.select_tracks(player_.audio_track(), choice.track);
+    player_.set_far_ahead(false);
+    const int track = player_.subtitle_track();
+    // One of text costs nothing when it is not shown; another choice would read the film again.
+    const bool leave = choice.track < 0 && track >= 0 && !player_.info().subtitles[static_cast<size_t>(track)].pictures;
+    if (track != choice.track && !leave) player_.select_tracks(player_.audio_track(), choice.track);
+    player_.show_track(choice.kind == SubtitleChoice::Kind::Track && !choice.machine);
+    if (choice.kind == SubtitleChoice::Kind::Track && choice.machine) translate_track();
     if (choice.kind != SubtitleChoice::Kind::File) return;
     note_ = "Loading subtitles...";
     download_at_us_ = platform::now_us() + kSeekDelay;
@@ -658,7 +674,7 @@ PlayerFacts PlayerScreen::facts(const network::NetworkIo& io, const torrent::Tor
     const int track = player_.subtitle_track();
     f.subtitles = subtitles_.kind == SubtitleChoice::Kind::Off ? "off"
                 : subtitles_.kind == SubtitleChoice::Kind::File || track < 0 ? "a file, " + subtitles_.language
-                : i.subtitles[static_cast<size_t>(track)].codec + " in the film, " + subtitles_.language;
+                : i.subtitles[static_cast<size_t>(track)].codec + " in the film, " + (subtitles_.machine ? "translated" : subtitles_.language);
     f.ahead_video_ms = s.ahead_video_ms, f.ahead_sound_ms = s.ahead_sound_ms, f.ahead_bytes = s.ahead_bytes;
     f.shown = s.video_frames, f.dropped = s.dropped_frames, f.stalls = s.stalls, f.recoveries = s.recoveries;
     f.draw_ms = draw_ms_, f.copy_ms = display_.copy_ms(), f.decode_ms = s.decode_ms;
@@ -700,18 +716,32 @@ void PlayerScreen::Download::run(const std::string& url, const std::string& lang
 }
 
 PlayerScreen::Translator::Translator(network::HttpClient& http, const network::DiskCache& cache, std::vector<player::Cue> cues, const std::string& key, std::string url)
-    : web(http), kept(cache), name("ar:" + std::move(url)), work(std::move(cues), key) {
+    : live(false), web(http), kept(cache), name("ar:" + std::move(url)), work(std::move(cues), key) {
+    load();
+}
+
+PlayerScreen::Translator::Translator(network::HttpClient& http, const network::DiskCache& cache, const std::string& key, std::string track)
+    : live(true), web(http), kept(cache), name("ar:" + std::move(track)), work(key) {
+    load();
+}
+
+void PlayerScreen::Translator::load() {
     std::string saved;
     int64_t when = 0;
     if (kept.load(name, saved, when)) work.load(saved);
 }
 
 void PlayerScreen::Translator::run() {
-    const size_t before = work.translated();  // nobody else changes it
-    size_t requests = 0;
+    // Lines may be added meanwhile, but only this thread translates.
+    const size_t before = work.translated();
+    size_t requests = 0, made = 0;
+    const auto look = [this](Translation::Request& request) {
+        platform::Lock lock(mutex);
+        return work.next(position_us, request);
+    };
     while (!stopped && !work.finished()) {
         Translation::Request request;
-        if (!work.next(position_us, request)) {
+        if (!look(request)) {
             platform::sleep_us(200 * 1000);
             continue;
         }
@@ -722,15 +752,18 @@ void PlayerScreen::Translator::run() {
         int wait = 0;
         {
             platform::Lock lock(mutex);
+            const size_t had = work.translated();
             wait = work.take(request, reply);
+            made += work.translated() - had;
         }
         ++version;
         if (reply.status != 200) app::logf("translation: HTTP %d, waiting %d s", reply.status, wait);
         for (int i = 0; i < wait * 10 + 2 && !stopped; ++i) platform::sleep_us(100 * 1000);
     }
-    app::logf("translation: %lu lines in %lu requests, %lu were kept, '%s'", static_cast<unsigned long>(work.translated() - before), static_cast<unsigned long>(requests),
-              static_cast<unsigned long>(before), work.problem().c_str());
-    if (work.translated() > before) kept.store(name, work.save(), 0);
+    platform::Lock lock(mutex);
+    app::logf("translation: %lu lines in %lu requests, %lu were kept, '%s'", static_cast<unsigned long>(made), static_cast<unsigned long>(requests),
+              static_cast<unsigned long>(live ? work.translated() - made : before), work.problem().c_str());
+    if (made > 0) kept.store(name, work.save(), 0);
     done = true;
 }
 
@@ -748,21 +781,29 @@ void PlayerScreen::drop_translator() {
 
 void PlayerScreen::manage_translator(uint64_t now) {
     if (!translator_) return;
-    translator_->position_us = static_cast<int64_t>(player_.position_ms()) * 1000;
+    const int64_t position = static_cast<int64_t>(player_.position_ms()) * 1000;
+    translator_->position_us = position;
+    bool fresh = translator_->live && std::llabs(position - published_us_) > Translation::kAroundUs / 2;
+    if (std::vector<player::Cue> lines; translator_->live && player_.track_cues(track_seen_, lines)) {
+        platform::Lock lock(translator_->mutex);
+        fresh |= translator_->work.add(lines);
+    }
     const uint32_t version = translator_->version;
-    if (version == translated_) return;
+    if (version == translated_ && !fresh) return;
+    const bool news = version != translated_;
+    published_us_ = position;
     translated_ = version;
     std::vector<player::Cue> cues;
     std::string problem;
     bool none = false;
     {
         platform::Lock lock(translator_->mutex);
-        cues = translator_->work.cues();
+        cues = translator_->live ? translator_->work.around(position) : translator_->work.cues();
         problem = translator_->work.problem();
         none = translator_->work.translated() == 0;
     }
     player_.set_subtitles(std::move(cues));
-    if (problem.empty()) return;
+    if (problem.empty() || !news) return;
     if (none) show_english();
     notice_ = problem + (none ? ". These are in English" : ". The rest is in English");
     notice_until_us_ = bar_until_us_ = now + 2 * kBarTime;
@@ -770,22 +811,41 @@ void PlayerScreen::manage_translator(uint64_t now) {
 
 // Nothing was translated: they must not be called Arabic.
 void PlayerScreen::show_english() {
+    if (subtitles_.kind == SubtitleChoice::Kind::Track) {
+        drop_translator();
+        player_.set_far_ahead(false);
+        player_.show_track(true);
+    }
     subtitles_.machine = false;
     subtitles_.language = "English";
     menu_.set_chosen(subtitles_);
     menu_dirty_ = true;
 }
 
+void PlayerScreen::translate_track() {
+    const std::string key = kept_.translation_key();
+    if (Translation::film_too_long(player_.duration_ms(), key)) {
+        show_english();
+        notice_ = "Too long to translate without a key: see Settings. These are in English";
+        notice_until_us_ = bar_until_us_ = platform::now_us() + 2 * kBarTime;
+        return;
+    }
+    // The address of a film changes, its length does not.
+    const std::string name = "track:" + translation_name_ + ":" + std::to_string(player_.duration_ms()) + ":" + std::to_string(subtitles_.track);
+    auto t = std::make_unique<Translator>(http_, translations_, key, name);
+    t->position_us = static_cast<int64_t>(player_.position_ms()) * 1000;
+    app::logf("translation: a track of the film, %s", key.empty() ? "without a key" : Translation::is_email(key) ? "with an email" : "with a key");
+    if (!t->thread.start("translate", 256 * 1024, [t = t.get()] { t->run(); })) return show_english();
+    translator_ = std::move(t);
+    translated_ = track_seen_ = 0;
+    published_us_ = static_cast<int64_t>(player_.position_ms()) * 1000;
+    player_.set_far_ahead(true);
+}
+
 const SubtitleChoice* PlayerScreen::to_translate(const std::vector<SubtitleChoice>& all) const {
     if (!settings_.translate || settings_.subtitles != "Arabic") return nullptr;
     if (const auto* arabic = choice_for(all, "Arabic"); arabic && arabic->match > stremio::kWrongEpisode) return nullptr;
-    const SubtitleChoice* const english = choice_for(all, "English");
-    if (!english) return nullptr;
-    // A track in the film has the right times; a file of another release does not.
-    const int least = english->kind == SubtitleChoice::Kind::Track ? 0 : stremio::kWrongEpisode + 1;
-    for (const auto& c : all)
-        if (c.kind == SubtitleChoice::Kind::File && c.language == "English" && c.match >= least && choice_for({c}, "English")) return &c;
-    return nullptr;
+    return worth_translating(all);
 }
 
 void PlayerScreen::add_translation(std::vector<SubtitleChoice>& all) const {
@@ -908,10 +968,9 @@ void PlayerScreen::drop_download() {
 // Fetches the chosen file, a moment after the last press, and passes its text on.
 const SubtitleChoice* PlayerScreen::reference_for(const SubtitleChoice& file) const {
     if (local_ || settled_) return nullptr;
-    constexpr int kSameRelease = 50;  // the kind and those who made it
     const SubtitleChoice* best = nullptr;
     for (const auto& c : menu_.choices())
-        if (c.kind == SubtitleChoice::Kind::File && c.language == "English" && !c.machine && c.url != file.url && c.match >= kSameRelease && c.match > file.match && (!best || c.match > best->match)) best = &c;
+        if (c.kind == SubtitleChoice::Kind::File && c.language == "English" && !c.machine && c.url != file.url && c.match >= stremio::kSameRelease && c.match > file.match && (!best || c.match > best->match)) best = &c;
     return best;
 }
 

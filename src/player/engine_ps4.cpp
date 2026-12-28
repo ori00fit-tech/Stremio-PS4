@@ -16,6 +16,7 @@ constexpr int kRate = 48000, kBlock = Stretch::kStep;
 constexpr size_t kSoundRoom = 30 * kRate;            // samples
 constexpr int64_t kPicturesEndedUs = 20 * 1000 * 1000;  // so much sound and no picture: there is none
 constexpr int64_t kBufferUs = 8 * 1000 * 1000;       // read ahead of playback
+constexpr int64_t kFarBufferUs = 22 * 1000 * 1000;   // below kSoundRoom
 constexpr size_t kMaxPacketBytes = 48 * 1024 * 1024;
 // Needed to start or go on. A request can take a second on the console, and right
 // after opening there is nothing else to play meanwhile.
@@ -82,6 +83,8 @@ bool Engine::open(const Source& source) {
     seek_target_us_ = static_cast<int64_t>(source.start_ms) * 1000;
     choose_sound_ = source.choose_sound;
     choose_subtitles_ = source.choose_subtitles;
+    spare_subtitles_ = source.spare_subtitles;
+    far_ahead_ = false;
     stalls_ = logged_stalls_ = 0;
     serial_ = 0;
     audio_choice_ = subtitle_choice_ = want_audio_ = want_subtitles_ = -1;
@@ -158,6 +161,8 @@ void Engine::reader_loop() {
         if (!demuxer_.start_with(wanted)) demuxer_.start_with(usual);
     bool has_audio = demuxer_.info().has_audio;
     int audio = demuxer_.info().audio_track, subtitles = choose_subtitles_ ? choose_subtitles_(demuxer_.info().subtitles) : -1;
+    const bool shown = subtitles >= 0;
+    if (!shown && spare_subtitles_) subtitles = spare_subtitles_(demuxer_.info().subtitles);  // not worth reading again for
     if (subtitles >= 0) demuxer_.select(audio, subtitles);
     int64_t start = seek_target_us_;  // the other threads do not use it before opened_
     if (start > static_cast<int64_t>(demuxer_.info().duration_us) - kShortestRestUs) start = 0;
@@ -167,7 +172,7 @@ void Engine::reader_loop() {
         Lock lock(*this);
         return std::max<int64_t>(0, time - std::max<int64_t>(0, sound_delay_us_));
     };
-    if ((start > 0 || audio != usual || subtitles >= 0) && !demuxer_.seek(from(start))) return give_up(demuxer_.error());
+    if ((start > 0 || audio != usual || shown) && !demuxer_.seek(from(start))) return give_up(demuxer_.error());
     if (seek_target_us_ > 0) app::logf("engine: starting at %ld ms", start / 1000);
     {
         Lock lock(*this);
@@ -193,8 +198,9 @@ void Engine::reader_loop() {
                 subtitles = want_subtitles_;
             }
             const int64_t video_us = packets_.empty() ? 0 : packets_.back().time_us - packets_.front().time_us;
+            const int64_t enough = far_ahead_ ? kFarBufferUs : kBufferUs;
             full_ = packet_bytes_ > kMaxPacketBytes ||
-                    (video_us > kBufferUs && (!has_audio || samples_us(sound_count_) > kBufferUs));
+                    (video_us > enough && (!has_audio || samples_us(sound_count_) > enough));
             wait = !seek && (end_ || full_);
         }
         if (select) {
@@ -221,6 +227,7 @@ void Engine::reader_loop() {
                 Lock lock(*this);
                 if (serial != serial_) break;
                 add_cue(cues_, std::move(cue));
+                ++cue_version_;
                 break;
             }
             case Demuxer::Read::Nothing: break;
@@ -687,13 +694,21 @@ void Engine::select_tracks(int audio, int subtitles) {
 }
 
 std::string Engine::subtitle(bool top) const {
-    if (subtitle_choice_ < 0) return text_at(file_cues_, position_us_ - subtitle_delay_us_, top);
+    if (subtitle_choice_ < 0 || !show_track_) return text_at(file_cues_, position_us_ - subtitle_delay_us_, top);
     Lock lock(*this);
     return text_at(cues_, position_us_ - subtitle_delay_us_, top);
 }
 
+bool Engine::track_cues(uint32_t& version, std::vector<Cue>& cues) const {
+    Lock lock(*this);
+    if (version == cue_version_) return false;
+    version = cue_version_;
+    cues = cues_;
+    return true;
+}
+
 std::shared_ptr<const SubtitlePicture> Engine::subtitle_picture() const {
-    if (subtitle_choice_ < 0) return nullptr;
+    if (subtitle_choice_ < 0 || !show_track_) return nullptr;
     Lock lock(*this);
     return picture_at(cues_, position_us_ - subtitle_delay_us_);
 }

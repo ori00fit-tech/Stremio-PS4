@@ -10,6 +10,7 @@ namespace stremio {
 // one. `fps` is that of the film, 0: not known; `release` may end in "(23.976)".
 int release_match(const std::string& film, const std::string& release, double fps);
 constexpr int kWrongEpisode = -1000;
+constexpr int kSameRelease = 50;  // the kind and those who made it
 
 // The answer of an add-on for subtitles, where each file without a label gets the name of
 // its release, and its pictures a second, as one. stremio-core leaves these out.

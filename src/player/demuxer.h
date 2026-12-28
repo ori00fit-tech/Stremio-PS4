@@ -22,6 +22,7 @@ struct Track {
     std::string title, codec;
     uint32_t channels = 0;
     bool supported = false;
+    bool pictures = false;  // subtitles that are drawn, not written
 };
 
 struct MediaInfo {

@@ -1989,6 +1989,94 @@ void test_translation() {
         CHECK(r.url.find("mymemory") != std::string::npos && r.url.find("&de=a%2Bb%40example.org") != std::string::npos);
         CHECK(make(3000, "a@b.c").too_long() && !make(3000, "K").too_long());
     }
+    {   // A track inside the film: its lines come while it is played, not all in order.
+        const auto cue = [](double from, const std::string& text) {
+            player::Cue c;
+            c.start_us = static_cast<int64_t>(from * 1e6), c.end_us = c.start_us + 2000000, c.text = text;
+            return c;
+        };
+        const auto all = [](size_t) { return true; };
+        Translation t("K");
+        CHECK(!t.finished() && !t.next(0, r) && !t.add({}));
+        CHECK(t.add({cue(14, "One"), cue(12, "Two\nlines"), cue(16, "...")}) && !t.next(0, r));  // not near yet
+        CHECK(!t.add({cue(12, "Two\nlines")}));  // the engine tells what it has again
+        CHECK(t.next(4000000, r) && r.lines == std::vector<size_t>({1, 0}));
+        CHECK(t.around(0)[0].text == "Two\nlines");
+        // Lines that come while the answer is on its way change nothing.
+        CHECK(t.add({cue(13, "Three"), cue(1, "Gone")}));
+        CHECK(t.take(r, gemini(r, all)) == 4 && t.translated() == 2 && t.cues()[1].text == hello + " 1");
+        CHECK(t.around(0)[0].text == "Gone" && t.around(0)[1].text == hello + " 1" && t.around(0)[2].text == "Three");
+        // What was said before goes with it, but is not asked for.
+        CHECK(t.next(5000000, r) && r.lines.size() == 1 && r.lines[0] == 3);
+        const Json sent = Json::parse(Json::parse(r.body)["contents"][0]["parts"][0]["text"].get<std::string>());
+        CHECK(sent.size() == 3 && sent[0]["before"] == "Gone" && sent[1]["before"] == "Two lines" && sent[2]["t"] == "Three");
+        t.take(r, gemini(r, all));
+        CHECK(!t.next(5000000, r) && !t.finished());
+        // The same words again: known. Twice in one picture, or later: asked for once.
+        CHECK(t.add({cue(20, "Three")}) && t.translated() == 4 && !t.next(19000000, r));
+        t.add({cue(30, "Shadow"), cue(30.5, "Shadow"), cue(31, "Other")});
+        CHECK(t.next(25000000, r) && r.lines.size() == 2);
+        t.take(r, gemini(r, all));
+        CHECK(!t.next(25000000, r) && t.translated() == 7);
+        // Many lines do not wait.
+        std::vector<player::Cue> many;
+        for (int i = 0; i < 20; ++i) many.push_back(cue(120 + i * 0.1, "Line " + std::to_string(i)));
+        t.add(many);
+        CHECK(t.next(100000000, r) && r.lines.size() == 20);
+        CHECK(t.around(0).back().start_us < 120000000 && t.around(400000000).empty() && t.around(130000000).size() > 20);
+        // The next time, whatever came first then.
+        Translation again("K");
+        CHECK(again.load(t.save()) && !again.load("{}") && !again.load("x") && again.translated() == 0);
+        CHECK(again.add({cue(12, "Two\nlines"), cue(40, "New")}) && again.translated() == 1 && again.cues()[0].text == hello + " 1");
+        // Without a key: line by line, as soon as they are there.
+        Translation free("");
+        free.add({cue(18, "One"), cue(19, "Two")});
+        CHECK(free.next(0, r) && r.method == "GET" && r.lines == std::vector<size_t>{0});
+        free.take(r, failed(429, "YOU USED ALL AVAILABLE FREE TRANSLATIONS"));
+        CHECK(free.finished() && free.add({cue(21, "Three")}) && !free.next(20000000, r) && free.around(0).size() == 3);
+        CHECK(Translation::film_too_long(90 * 60000, "") && !Translation::film_too_long(11 * 60000, "") && Translation::film_too_long(0, ""));
+        CHECK(!Translation::film_too_long(90 * 60000, "a@b.c") && Translation::film_too_long(200 * 60000, "a@b.c") && !Translation::film_too_long(200 * 60000, "K"));
+    }
+    {   // A film of two hours, read 22 seconds ahead, by a service that needs 3 seconds: how many
+        // requests, and how many lines are shown in English.
+        Translation t("K");
+        constexpr double kStep = 0.2;
+        size_t requests = 0, late = 0, lines = 0, shown = 0;
+        double asked_at = 0, free_at = 0;
+        bool waiting = false;
+        std::vector<player::Cue> film;
+        for (double at = 5; at < 7200; at += lines % 7 == 6 ? 15 : 2.8, ++lines) {
+            player::Cue c;
+            c.start_us = static_cast<int64_t>(at * 1e6), c.end_us = c.start_us + 2500000, c.text = "Line " + std::to_string(lines);
+            film.push_back(c);
+        }
+        size_t read = 0;
+        for (double now = 0; now < 7200; now += kStep) {
+            const auto us = static_cast<int64_t>(now * 1e6);
+            std::vector<player::Cue> fresh;
+            while (read < film.size() && film[read].start_us < us + 22000000) fresh.push_back(film[read++]);
+            t.add(fresh);
+            if (waiting && now >= asked_at + 3) free_at = now + t.take(r, gemini(r, [](size_t) { return true; })), waiting = false;
+            if (!waiting && now >= free_at && t.next(us, r)) waiting = true, asked_at = now, ++requests;
+            for (; shown < film.size() && film[shown].start_us <= us; ++shown) late += t.cues()[shown].text.find(hello) != 0;
+        }
+        std::printf("a track of %zu lines: %zu requests, %zu lines late\n", lines, requests, late);
+        CHECK(requests < 600 && late <= 2);
+    }
+    {   // Which English ones a machine gets.
+        using Choice = app::SubtitleChoice;
+        const auto track = [](const char* label, bool text) { return Choice{Choice::Kind::Track, 1, "", "English", label, 0, false, text}; };
+        const auto file = [](int match) { return Choice{Choice::Kind::File, -1, "https://s/" + std::to_string(match), "English", "x", match, false}; };
+        const auto is = [](const std::vector<Choice>& all, const Choice* wanted) {
+            const Choice* const got = app::worth_translating(all);
+            return wanted ? got && got->same(*wanted) : !got;
+        };
+        const Choice text = track("In the film", true), drawn = track("In the film", false), forced = track("In the film: Forced", true);
+        const Choice same = file(60), other = file(3), unlike = file(-20), wrong = file(-1000);
+        CHECK(is({}, nullptr) && is({wrong}, nullptr) && is({forced}, nullptr) && is({drawn}, nullptr));
+        CHECK(is({text, other}, &text) && is({text, other, same}, &same) && is({drawn, text}, &text) && is({forced, text}, &text));
+        CHECK(is({drawn, other}, &other) && is({drawn, unlike}, nullptr) && is({unlike}, &unlike) && is({other, same}, &same));
+    }
     {   // Not the film.
         CHECK(app::far_too_short(60000, 120, false) && app::far_too_short(29 * 60000, 120, false) && !app::far_too_short(31 * 60000, 120, false));
         CHECK(app::far_too_short(60000, 330, true) && !app::far_too_short(22 * 60000, 330, true));

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdio>
 
+#include "stremio/release.h"
 #include "ui/theme.h"
 #include "ui/words.h"
 
@@ -24,6 +25,24 @@ const SubtitleChoice* choice_for(const std::vector<SubtitleChoice>& choices, con
     for (const auto& c : choices)
         if (c.language == language && !c.machine && !is_forced(c.label)) return &c;
     return nullptr;
+}
+
+const SubtitleChoice* worth_translating(const std::vector<SubtitleChoice>& choices) {
+    // A file of this very release: its lines are all known at once, for few requests.
+    // A track has the right times, but its lines come with the film.
+    const SubtitleChoice *track = nullptr, *file = nullptr;
+    bool drawn = false;
+    for (const auto& c : choices) {
+        if (!choice_for({c}, "English")) continue;
+        if (c.kind == SubtitleChoice::Kind::Track) {
+            if (c.text && !track) track = &c;
+            drawn |= !c.text;
+        }
+        if (c.kind == SubtitleChoice::Kind::File && c.match > stremio::kWrongEpisode && (!file || c.match > file->match)) file = &c;
+    }
+    if (file && file->match >= stremio::kSameRelease) return file;
+    if (track) return track;
+    return file && (!drawn || file->match >= 0) ? file : nullptr;
 }
 
 void SubtitleMenu::sort_languages() {

@@ -100,10 +100,14 @@ private:
 
     // Has subtitles translated a little ahead of the film.
     struct Translator {
+        // For a file, or for a track, whose lines come later.
+        Translator(network::HttpClient& http, const network::DiskCache& cache, const std::string& key, std::string name);
         Translator(network::HttpClient& http, const network::DiskCache& cache, std::vector<player::Cue> cues, const std::string& key, std::string name);
         void run();
         void stop();  // does not wait for the end
+        void load();
 
+        const bool live;
         network::ConsoleWeb web;
         const network::DiskCache kept;
         const std::string name;  // in there
@@ -117,7 +121,8 @@ private:
     void drop_translator();
     void manage_translator(uint64_t now);
     void show_english();
-    // The English file to translate, or null when that is not wanted or not needed.
+    void translate_track();
+    // The English ones to translate, or null when that is not wanted or not needed.
     const SubtitleChoice* to_translate(const std::vector<SubtitleChoice>& all) const;
     void add_translation(std::vector<SubtitleChoice>& all) const;
 
@@ -177,6 +182,9 @@ private:
     std::unique_ptr<Translator> translator_;
     std::vector<std::unique_ptr<Translator>> translators_;  // still ending
     uint32_t translated_ = 0;  // the version that is shown
+    int64_t published_us_ = 0;  // where the film was then
+    uint32_t track_seen_ = 0;  // of the lines of a track
+    std::string translation_name_;  // of the film, for the next time
     network::DiskCache translations_{"", 1};
     std::unique_ptr<ServerWatch> watch_;
     std::vector<std::unique_ptr<ServerWatch>> watched_;
