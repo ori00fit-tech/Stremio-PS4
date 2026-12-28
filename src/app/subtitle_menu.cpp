@@ -22,7 +22,7 @@ bool is_forced(const std::string& label) {
 const SubtitleChoice* choice_for(const std::vector<SubtitleChoice>& choices, const std::string& language) {
     if (language.empty()) return nullptr;
     for (const auto& c : choices)
-        if (c.language == language && !is_forced(c.label)) return &c;
+        if (c.language == language && !c.machine && !is_forced(c.label)) return &c;
     return nullptr;
 }
 

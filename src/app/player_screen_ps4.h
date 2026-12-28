@@ -10,6 +10,8 @@
 #include "app/settings.h"
 #include "app/sound_menu.h"
 #include "app/source_watch.h"
+#include "app/translation.h"
+#include "network/disk_cache.h"
 #include "app/subtitle_menu.h"
 #include "input/pad_ps4.h"
 #include "network/http_ps4.h"
@@ -44,6 +46,9 @@ public:
         // Of the add-ons, never null. They come some time after started().
         virtual std::shared_ptr<const stremio::AddonSubtitles> subtitles() = 0;
     };
+
+    // Where translated subtitles stay for the next time.
+    void keep_translations(const std::string& folder) { translations_ = network::DiskCache(folder, 64); }
 
     // Returns when the user stops it or it ends; true when it was seen to its end.
     struct Sources {
@@ -88,6 +93,29 @@ private:
         std::string said;
         platform::Thread thread;  // last
     };
+
+    // Has subtitles translated a little ahead of the film.
+    struct Translator {
+        Translator(network::HttpClient& http, const network::DiskCache& cache, std::vector<player::Cue> cues, const std::string& key, std::string name);
+        void run();
+        void stop();  // does not wait for the end
+
+        network::ConsoleWeb web;
+        const network::DiskCache kept;
+        const std::string name;  // in there
+        std::atomic<bool> stopped{false}, done{false};
+        std::atomic<int64_t> position_us{0};
+        std::atomic<uint32_t> version{1};  // grows with every change
+        platform::Mutex mutex{"translation"};
+        Translation work;
+        platform::Thread thread;  // last
+    };
+    void drop_translator();
+    void manage_translator(uint64_t now);
+    void show_english();
+    // The English file to translate, or null when that is not wanted or not needed.
+    const SubtitleChoice* to_translate(const std::vector<SubtitleChoice>& all) const;
+    void add_translation(std::vector<SubtitleChoice>& all) const;
 
     // Whether it is the network that is away, and not the source.
     struct LineCheck {
@@ -135,6 +163,10 @@ private:
     // minute to end a request. It is put aside until it is done.
     std::unique_ptr<Download> download_;
     std::vector<std::unique_ptr<Download>> dropped_;
+    std::unique_ptr<Translator> translator_;
+    std::vector<std::unique_ptr<Translator>> translators_;  // still ending
+    uint32_t translated_ = 0;  // the version that is shown
+    network::DiskCache translations_{"", 1};
     std::unique_ptr<ServerWatch> watch_;
     std::vector<std::unique_ptr<ServerWatch>> watched_;
     std::vector<std::unique_ptr<torrent::Torrent>> left_;  // still ending

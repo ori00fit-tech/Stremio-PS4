@@ -132,6 +132,13 @@ void App::act(const app::Shell::Action& action) {
             if (result == input::KeyboardResult::Failed) shell_->show_message(error);
             break;
         }
+        case Kind::AskKey: {
+            std::string text, error;
+            const auto result = input::edit_text(ui::tr("Gemini key, from aistudio.google.com"), true, text, error, [this] { draw(); });
+            if (result == input::KeyboardResult::Done && !text.empty()) shell_->set_translation_key(text);
+            if (result == input::KeyboardResult::Failed) shell_->show_message(error);
+            break;
+        }
         case Kind::ReadAddress: {
             std::string text;
             if (!folder_.empty()) platform::read_file(folder_ + "/addon.txt", text);
@@ -214,13 +221,14 @@ int App::run() {
         const size_t gone = app::empty_folder(in("/web")) + app::empty_folder(in("/images"));
         app::logf("start: careful, %lu kept lists and pictures removed", static_cast<unsigned long>(gone));
     }
-    settings_ = std::make_unique<app::KeptSettings>(in("/settings.json"));
+    settings_ = std::make_unique<app::KeptSettings>(in("/settings.json"), in("/gemini-key.txt"));
     int32_t language = -1;
     const int32_t asked = sceSystemServiceParamGetInt(ORBIS_SYSTEM_SERVICE_PARAM_ID_LANG, &language);
     app::logf("language: the console has %d (0x%08X), chosen '%s'", language, static_cast<unsigned>(asked), settings_->now.language.c_str());
     ui::set_console_arabic(asked == 0 && language == ORBIS_SYSTEM_PARAM_LANG_ARABIC);
     ui::set_language(settings_->now.language);
     player_ = std::make_unique<app::PlayerScreen>(display_, font_, pad_, http_, *settings_);
+    if (!folder.empty() && platform::make_folder(folder + "/translated")) player_->keep_translations(folder + "/translated");
     images_ = std::make_unique<ui::ImageLoader>(web, in("/images"), log);
     service_ = std::make_unique<stremio::Service>(stremio::Service::Options{web, in("/core"), in("/web"), log});
     shell_ = std::make_unique<app::Shell>(*service_, *images_, font_, *settings_, APP_VERSION);

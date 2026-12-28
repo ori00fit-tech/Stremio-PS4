@@ -22,7 +22,7 @@ class Shell {
 public:
     // What the shell cannot do itself.
     struct Action {
-        enum class Kind { None, AskSearch, AskAddress, ReadAddress, AskServer, AskFilm, Play, Tests, Exit } kind = Kind::None;
+        enum class Kind { None, AskSearch, AskAddress, ReadAddress, AskServer, AskKey, AskFilm, Play, Tests, Exit } kind = Kind::None;
         stremio::Stream stream;  // Play
         std::string title;       // Play: for the player's screen
         uint64_t start_ms = 0;   // Play
@@ -64,6 +64,8 @@ public:
     void check_addon(const std::string& address);
     // The address of the streaming server, typed for AskServer; "" for none.
     void set_server(const std::string& address);
+    // The key for the translation, typed for AskKey; "" for none.
+    void set_translation_key(const std::string& key);
     // A line at the bottom until the next button.
     void show_message(const std::string& text);
 

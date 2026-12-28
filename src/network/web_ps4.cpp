@@ -110,6 +110,7 @@ HttpResult ConsoleWeb::send(int connection, const std::string& method, const std
     if (id < 0) return done("sceHttpCreateRequestWithURL", id);
     if (!canceller_.begin(id)) return done("cancelled", 0);
     int rc = get ? 0 : sceHttpAddRequestHeader(id, "Content-Type", "application/json", 0);
+    if (rc >= 0 && !header_.name.empty() && server_of(url) == header_.server) rc = sceHttpAddRequestHeader(id, header_.name.c_str(), header_.value.c_str(), 0);
     if (rc < 0) return done("sceHttpAddRequestHeader", rc);
     rc = sceHttpSendRequest(id, get ? nullptr : body.data(), get ? 0 : body.size());
     if (rc < 0) {

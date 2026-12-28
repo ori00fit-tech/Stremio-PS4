@@ -15,6 +15,8 @@ public:
 
     Reply request(const std::string& method, const std::string& url, const std::string& body,
                   size_t max_bytes) override;
+    // Sent to this server only, wherever a redirect may lead. Never written to the log.
+    void set_header(const std::string& server, const std::string& name, const std::string& value) { header_ = {server, name, value}; }
     // From any thread, for good: ends a running request and refuses later ones.
     void cancel() { canceller_.cancel(); }
 
@@ -30,7 +32,11 @@ private:
     HttpResult send(int connection, const std::string& method, const std::string& url, const std::string& body,
                     size_t max_bytes);
 
+    struct Header {
+        std::string server, name, value;
+    };
     HttpClient& client_;
+    Header header_;
     Canceller canceller_;
     int template_ = -1;
     std::vector<Connection> connections_;  // the last one was used last

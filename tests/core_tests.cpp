@@ -21,7 +21,9 @@
 #include "player/vobsub.h"
 #include "app/player_view.h"
 #include "app/shell.h"
+#include "nlohmann/json.hpp"
 #include "app/source_watch.h"
+#include "app/translation.h"
 #include "stremio/release.h"
 #include "app/start_guard.h"
 #include "network/block_cache.h"
@@ -1622,7 +1624,7 @@ void test_words() {
             files.push_back("src/app/" + name);
     CHECK(files.size() >= 18);
     // Names, and texts for the log or for other programs.
-    const std::vector<std::string> not_shown{"Stremio", "Options", "English", "System Volume Information", "BitTorrent protocol", "Content-Type", "Local Files", "Open Films", "OpenSubtitles v3",
+    const std::vector<std::string> not_shown{"PerDay", "Stremio", "Options", "English", "System Volume Information", "BitTorrent protocol", "Content-Type", "Local Files", "Open Films", "OpenSubtitles v3",
                                              "Playback", "YouTube", "Videodec2 functions", "Videodec2 handle"};
     int seen = 0, missing = 0;
     for (const std::string& name : files) {
@@ -1793,6 +1795,120 @@ void test_images() {
     }
     ui::Image image;
     CHECK(!ui::decode_image("", 5, 5, image) && !ui::decode_image("<html>", 5, 5, image));
+}
+
+void test_translation() {
+    using app::Translation;
+    using Json = nlohmann::json;
+    const std::string hello = "\u0645\u0631\u062d\u0628\u0627";
+    const auto make = [](size_t n, const std::string& key) {
+        std::vector<player::Cue> cues;
+        for (size_t i = 0; i < n; ++i) {
+            player::Cue c;
+            c.start_us = static_cast<int64_t>(i) * 5000000, c.end_us = c.start_us + 2000000;
+            c.text = i % 10 == 9 ? "..." : "Where are you\ngoing, \"Bob\" " + std::to_string(i) + "?";
+            cues.push_back(c);
+        }
+        return Translation(cues, key);
+    };
+    // As Gemini answers, for those lines of a request that `keep` wants.
+    const auto gemini = [&](const Translation::Request& r, const std::function<bool(size_t)>& keep) {
+        Json lines = Json::array();
+        for (const size_t n : r.lines)
+            if (keep(n)) lines.push_back({{"i", n}, {"t", hello + " " + std::to_string(n)}});
+        network::Reply reply;
+        reply.status = 200;
+        reply.body = Json{{"candidates", {{{"content", {{"parts", {{{"text", lines.dump()}}}}}}}}}}.dump();
+        return reply;
+    };
+    const auto failed = [](int status, const std::string& body) {
+        network::Reply r;
+        r.status = status, r.body = body;
+        return r;
+    };
+    Translation::Request r;
+    {
+        Translation t = make(400, "SECRET");
+        CHECK(t.next(0, r) && r.method == "POST" && r.lines.size() == 60 && r.lines[0] == 0 && r.header == "x-goog-api-key" && r.value == "SECRET");
+        CHECK(r.url.find("SECRET") == std::string::npos && r.body.find("SECRET") == std::string::npos);
+        CHECK(Json::parse(r.body)["contents"][0]["parts"][0]["text"].get<std::string>().find("Where are you going, ") != std::string::npos);
+        // One is missing: asked for again, with those that follow.
+        CHECK(t.take(r, gemini(r, [](size_t n) { return n != 5; })) == 0 && t.translated() == 59);
+        CHECK(t.cues()[0].text == hello + " 0" && t.cues()[5].text.find("Where") == 0 && t.cues()[9].text == "...");
+        CHECK(t.next(0, r) && r.lines[0] == 5);
+        t.take(r, gemini(r, [](size_t) { return true; }));
+        // 5 minutes ahead, then nothing until the film gets there; a jump goes there at once.
+        while (t.next(0, r)) t.take(r, gemini(r, [](size_t) { return true; }));
+        CHECK(!t.finished() && t.translated() < 200);
+        CHECK(t.next(1500 * 1000000ll, r) && r.lines[0] >= 298 && r.lines[0] <= 300);
+        // The next time, but only for the same lines.
+        Translation again = make(400, "SECRET"), other = make(399, "SECRET");
+        CHECK(again.load(t.save()) && again.translated() == t.translated() && again.cues()[5].text == t.cues()[5].text);
+        CHECK(!other.load(t.save()) && !other.load("x") && !other.load("{}") && other.translated() == 0);
+        for (int64_t at = 0; at < 2000; at += 60)
+            while (t.next(at * 1000000, r)) t.take(r, gemini(r, [](size_t) { return true; }));
+        CHECK(t.finished() && t.problem().empty() && t.translated() == 360);
+    }
+    {   // One line is refused, with all that stand beside it.
+        Translation t = make(60, "K");
+        for (int i = 0; i < 60 && t.next(0, r); ++i) {
+            const bool there = std::find(r.lines.begin(), r.lines.end(), 20u) != r.lines.end();
+            t.take(r, there ? failed(200, R"({"promptFeedback":{"blockReason":"OTHER"}})") : gemini(r, [](size_t) { return true; }));
+        }
+        CHECK(t.finished() && t.problem().empty() && t.translated() >= 46 && t.cues()[20].text.find("Where") == 0);
+    }
+    {   // English back is no translation, nor are lines nobody asked for.
+        Translation t = make(5, "K");
+        t.next(0, r);
+        t.take(r, failed(200, R"({"candidates":[{"content":{"parts":[{"text":"[{\"i\":0,\"t\":\"Hello\"},{\"i\":77,\"t\":\"\u0645\"},{\"i\":-1,\"t\":\"\u0645\"},4]"}]}}]})"));
+        CHECK(t.translated() == 0);
+    }
+    {
+        Translation t = make(50, "K");
+        t.next(0, r);
+        CHECK(t.take(r, failed(429, R"({"error":{"details":[{"quotaId":"PerMinute"},{"retryDelay": "34s"}]}})")) == 34 && !t.finished());
+        CHECK(t.take(r, failed(0, "")) >= 5 && !t.finished());
+        t.take(r, failed(404, ""));
+        CHECK(t.next(0, r) && r.url.find("latest") != std::string::npos);
+        t.take(r, failed(429, R"({"quotaId":"GenerateRequestsPerDayPerProject"})"));
+        CHECK(t.finished() && !t.problem().empty() && !t.next(0, r));
+        Translation wrong = make(50, "K"), away = make(50, "K");
+        wrong.next(0, r);
+        wrong.take(r, failed(400, "API key not valid"));
+        CHECK(wrong.finished());
+        for (int i = 0; i < 6; ++i) {
+            CHECK(!away.finished());
+            away.take(r, failed(503, ""));
+        }
+        CHECK(away.finished());
+    }
+    {   // Without a key.
+        Translation t = make(20, "");
+        CHECK(t.letters() < Translation::kMostWithoutKey && t.next(0, r) && r.method == "GET" && r.lines.size() == 1 && r.header.empty());
+        CHECK(r.url.find("q=Where%20are%20you%20going%2C%20%22Bob%22%200%3F") != std::string::npos);
+        const Json reply = {{"responseData", {{"translatedText", "junk"}}}, {"matches", {{{"created-by", "someone"}, {"translation", "x"}}, {{"created-by", "MT!"}, {"translation", hello + " &quot;B&quot;"}}}}};
+        t.take(r, failed(200, reply.dump()));
+        CHECK(t.cues()[0].text == hello + " \"B\"");
+        t.next(0, r);
+        t.take(r, failed(429, R"({"responseData":{"translatedText":"MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY."}})"));
+        CHECK(t.finished() && t.translated() == 1 && t.cues()[1].text.find("Where") == 0);
+    }
+    {   // The key stays out of the settings.
+        app::KeptSettings kept("key-settings.json", "key-file.txt");
+        kept.now.translate = false;
+        CHECK(kept.keep_translation_key("  AB-c_9.x\r\n") && kept.translation_key() == "AB-c_9.x" && kept.save());
+        std::string text;
+        CHECK(platform::read_file("key-settings.json", text) && text.find("AB-c_9") == std::string::npos);
+        app::KeptSettings again("key-settings.json", "key-file.txt");
+        CHECK(again.translation_key() == "AB-c_9.x" && !again.now.translate);
+        platform::remove_file("key-settings.json");
+        CHECK(again.keep_translation_key("") && platform::file_size("key-file.txt") == 0 && app::KeptSettings("", "key-file.txt").translation_key().empty());
+    }
+    {   // By itself nobody gets what a machine made while there is something else.
+        app::SubtitleChoice machine{app::SubtitleChoice::Kind::File, -1, "https://s/1", "Arabic", "", 0, true}, real = machine;
+        real.machine = false;
+        CHECK(!app::choice_for({machine}, "Arabic") && !app::choice_for({machine, real}, "Arabic")->machine && !machine.same(real));
+    }
 }
 
 void test_source_watch() {
@@ -2679,13 +2795,27 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.start();
         settle(shell);
         for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross}) shell.press(b);
-        for (int i = 0; i < 7; ++i) shell.press(Button::Down);
+        for (int i = 0; i < 8; ++i) shell.press(Button::Down);
         CHECK(!settings.now.torrents);
         shell.press(Button::Cross);
         CHECK(library.torrents && app::load_settings("server-settings.json").torrents);
         settle(shell);
         shell.draw(c);
         if (preview_dir) write_ppm(std::string(preview_dir) + "/torrents.ppm", c);
+        // The key for the translation, one line above.
+        shell.press(Button::Up);
+        shell.press(Button::Cross);
+        CHECK(shell.take_action().kind == app::Shell::Action::Kind::AskKey && settings.now.translate);
+        shell.set_translation_key("K-1");
+        CHECK(settings.translation_key() == "K-1");
+        ui::set_language("ar");
+        shell.draw(c);
+        if (preview_dir) write_ppm(std::string(preview_dir) + "/key.ppm", c);
+        ui::set_language("");
+        shell.press(Button::Square);
+        shell.press(Button::Left);
+        CHECK(settings.translation_key().empty() && !settings.now.translate);
+        shell.press(Button::Down);
         shell.press(Button::Down);
         shell.press(Button::Down);
         shell.press(Button::Cross);
@@ -3044,6 +3174,7 @@ int main(int argc, char** argv) {
     test_image_loader();
     test_troubled();
     test_source_watch();
+    test_translation();
     test_release_match();
     test_shade();
     test_manifest();

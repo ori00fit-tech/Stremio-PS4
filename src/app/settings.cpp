@@ -36,6 +36,7 @@ Settings load_settings(const std::string& path) {
         s.subtitle_size = static_cast<int>(std::clamp<int64_t>(at->get<int64_t>(), kSmallestSubtitles, kLargestSubtitles));
     if (const auto at = json.find("next_episode"); at != json.end() && at->is_boolean()) s.next_episode = at->get<bool>();
     if (const auto at = json.find("change_source"); at != json.end() && at->is_boolean()) s.change_source = at->get<bool>();
+    if (const auto at = json.find("translate"); at != json.end() && at->is_boolean()) s.translate = at->get<bool>();
     if (const auto at = json.find("torrents"); at != json.end() && at->is_boolean()) s.torrents = at->get<bool>();
     if (const auto at = json.find("sound_delay"); at != json.end() && at->is_number_integer())
         s.sound_delay = static_cast<int>(std::clamp<int64_t>(at->get<int64_t>(), -SoundMenu::kMostDelay, SoundMenu::kMostDelay));
@@ -49,9 +50,32 @@ Settings load_settings(const std::string& path) {
 
 bool save_settings(const std::string& path, const Settings& s) {
     if (path.empty()) return false;
-    const Json json = {{"language", s.language}, {"subtitles", s.subtitles}, {"subtitle_size", s.subtitle_size}, {"sound", s.sound}, {"next_episode", s.next_episode}, {"change_source", s.change_source},
+    const Json json = {{"language", s.language}, {"subtitles", s.subtitles}, {"subtitle_size", s.subtitle_size}, {"sound", s.sound}, {"next_episode", s.next_episode}, {"change_source", s.change_source}, {"translate", s.translate},
                        {"sound_delay", s.sound_delay}, {"streams", kOrders[static_cast<int>(s.streams)]}, {"torrents", s.torrents}, {"line_kb", s.line_kb}, {"server", s.server}};
     return platform::replace_file(path, json.dump(-1, ' ', false, Json::error_handler_t::replace));
+}
+
+namespace {
+// Only what may stand in a header, however it was typed.
+std::string clean_key(const std::string& text) {
+    std::string key;
+    for (const char c : text)
+        if (c > ' ' && c < 0x7F) key += c;
+    return key.size() > 256 ? "" : key;
+}
+}  // namespace
+
+KeptSettings::KeptSettings(std::string file, std::string key_file) : path(std::move(file)), now(load_settings(path)), key_path_(std::move(key_file)) {
+    std::string text;
+    if (!key_path_.empty() && platform::file_size(key_path_) < 1024 && platform::read_file(key_path_, text)) key_ = clean_key(text);
+}
+
+bool KeptSettings::keep_translation_key(const std::string& typed) {
+    key_ = clean_key(typed);
+    if (key_path_.empty()) return false;
+    if (!key_.empty()) return platform::replace_file(key_path_, key_, true);
+    platform::remove_file(key_path_);
+    return true;
 }
 
 }  // namespace app

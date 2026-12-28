@@ -21,7 +21,7 @@ constexpr int kRowsTop = 128, kFooter = 72;
 constexpr int kListRow = 84, kListGap = 8, kListRows = 5;
 const char* const kMenu[] = {"Library", "Watch history", "Add-ons", "Account", "Settings", "Films from USB", "Load everything again", "Test screens", "Close the application"};
 constexpr int kMenuCount = 9;
-enum Setting { kLanguage, kSubtitles, kSubtitleSize, kSound, kNextEpisode, kStreamOrder, kChangeSource, kTorrents, kServerSetting, kSettingCount };
+enum Setting { kLanguage, kSubtitles, kSubtitleSize, kSound, kNextEpisode, kStreamOrder, kChangeSource, kTranslate, kTorrents, kServerSetting, kSettingCount };
 constexpr int kFilmRows = 7, kAddonRows = 7;  // on the screen
 constexpr uint64_t kSecondUs = 1000 * 1000, kNextEpisodeUs = 10 * kSecondUs;
 constexpr uint64_t kFirstAgainUs = 20 * kSecondUs;  // then twice as long, up to eight times
@@ -386,6 +386,11 @@ void Shell::press_settings(Button button) {
         if (button == Button::Square && !settings_.now.server.empty()) set_server("");
         return;
     }
+    if (setting_at_ == kTranslate && button == Button::Cross) {
+        action_.kind = Action::Kind::AskKey;
+        return;
+    }
+    if (setting_at_ == kTranslate && button == Button::Square && !settings_.translation_key().empty()) set_translation_key("");
     const int step = button == Button::Left ? -1 : button == Button::Right || button == Button::Cross ? 1 : 0;
     if (step == 0) return;
     Settings& s = settings_.now;
@@ -401,6 +406,7 @@ void Shell::press_settings(Button button) {
     if (setting_at_ == kNextEpisode) s.next_episode = !s.next_episode;
     if (setting_at_ == kStreamOrder) s.streams = static_cast<stremio::StreamOrder>((static_cast<int>(s.streams) + step + 3) % 3);
     if (setting_at_ == kChangeSource) s.change_source = !s.change_source;
+    if (setting_at_ == kTranslate) s.translate = !s.translate;
     if (setting_at_ == kTorrents) {
         s.torrents = !s.torrents;
         library_.set_torrents(s.torrents);
@@ -414,6 +420,11 @@ void Shell::set_server(const std::string& address) {
     library_.set_server(settings_.now.server);
     dirty_ = true;
     if (!settings_.save()) show_message("This cannot be written: it is only for now.");
+}
+
+void Shell::set_translation_key(const std::string& key) {
+    if (!settings_.keep_translation_key(key)) show_message("This cannot be written: it is only for now.");
+    dirty_ = true;
 }
 
 void Shell::load_rows_again() {
@@ -1326,6 +1337,7 @@ void Shell::draw_settings(Canvas& c) {
     using State = stremio::Server::State;
     const std::string about = server->state == State::None || server->error.empty() ? "Stremio on your computer, in the same network: it plays torrents" : server->error;
     const std::string state = s.server.empty() ? "None" : joined({s.server, tr(server->state == State::Ready ? "ready" : server->state == State::Checking ? "asking..." : server->state == State::Failed ? "not ready" : "")}, comma());
+    const bool has_key = !settings_.translation_key().empty();
     const std::string lines[kSettingCount][3] = {
         {arabic() ? "اللغة / Language" : "Language / اللغة", "Language of the screens",
          s.language == "ar" ? "العربية" : s.language == "en" ? "English" : arabic() ? "As the console: Arabic" : "As the console: English"},
@@ -1336,13 +1348,15 @@ void Shell::draw_settings(Canvas& c) {
         {"Order of the streams", "By what the add-ons say about them",
          s.streams == stremio::StreamOrder::Best ? "Best picture first" : s.streams == stremio::StreamOrder::Smallest ? "Smallest file first" : "As the add-ons list them"},
         {"Changing the source", "When the recommended one is too slow or stops, at the same place", s.change_source ? "By itself" : "Asks first"},
+        {"Machine translation", has_key ? "Only without Arabic subtitles. Google sees the English lines and your internet address" : "Only without Arabic subtitles. MyMemory sees the English lines and your internet address",
+         !s.translate ? "Off" : has_key ? "On, with your key" : "On, short episodes only"},
         {"Torrents on this console",
          s.server.empty() ? "Without a computer. Those who share a film see your internet address" : "Not used while there is a streaming server", s.torrents ? "On" : "Off"},
         {"Streaming server", about, state}};
     const int right = c.width() - kMargin - 32;
     for (int i = 0; i < kSettingCount; ++i) {
         const bool here = i == setting_at_;
-        const int y = draw_line(c, i, here, 92);
+        const int y = draw_line(c, i, here, 84);
         const std::string text = i == kLanguage && !s.language.empty() ? lines[i][2] : tr(lines[i][2]);
         const std::string value = here && i != kServerSetting ? "<   " + text + "   >" : text;
         c.text(font_, right - Canvas::measure(font_, 30, value), y + 16, 30, i == kServerSetting && server->state == State::Failed ? kBad : i == kServerSetting && server->state == State::Ready ? kGood : here ? kText : kMuted, value);
@@ -1351,6 +1365,8 @@ void Shell::draw_settings(Canvas& c) {
     }
     if (setting_at_ == kServerSetting && !s.server.empty()) draw_hints(c, {{"Cross", "Address"}, {"Square", "Remove"}, {"Circle", "Back"}});
     else if (setting_at_ == kServerSetting) draw_hints(c, {{"Cross", "Address"}, {"Circle", "Back"}});
+    else if (setting_at_ == kTranslate && has_key) draw_hints(c, {{"Left/Right", "Change"}, {"Cross", "Key"}, {"Square", "Remove the key"}, {"Circle", "Back"}});
+    else if (setting_at_ == kTranslate) draw_hints(c, {{"Left/Right", "Change"}, {"Cross", "Key"}, {"Circle", "Back"}});
     else draw_hints(c, {{"Left/Right", "Change"}, {"Circle", "Back"}});
 }
 

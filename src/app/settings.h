@@ -18,6 +18,7 @@ struct Settings {
     std::string sound;         // name of the language, "": as in the film
     bool next_episode = true;  // plays by itself
     bool change_source = true;  // when the suggested one does not carry the film, without asking
+    bool translate = true;     // English subtitles by machine, only when there are no Arabic ones
     int sound_delay = 0;       // ms
     stremio::StreamOrder streams = stremio::StreamOrder::Best;
     // This console gets torrents itself. Only when the user wants it: the others see its
@@ -37,11 +38,21 @@ bool save_settings(const std::string& path, const Settings& settings);
 
 // The ones in use, shared by the screens, with their file.
 struct KeptSettings {
-    explicit KeptSettings(std::string file) : path(std::move(file)), now(load_settings(path)) {}
+    explicit KeptSettings(std::string file, std::string key_file = "");
     bool save() const { return save_settings(path, now); }
 
     const std::string path;  // "" for none
     Settings now;
+
+    // Of the user, for the translation, "": none. In a file of its own that can also be put
+    // there from a computer; never among the settings nor in the log.
+    const std::string& translation_key() const { return key_; }
+    // False when it cannot be written. "" removes it.
+    bool keep_translation_key(const std::string& typed);
+
+private:
+    const std::string key_path_;
+    std::string key_;
 };
 
 }  // namespace app
