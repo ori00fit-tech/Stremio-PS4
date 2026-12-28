@@ -17,6 +17,7 @@ constexpr size_t kBatch = 60, kSmallBatch = 8;
 constexpr int64_t kUrgentUs = 9 * 1000 * 1000;
 constexpr size_t kMany = 20, kBefore = 4;
 constexpr int kTrackPause = 4;  // seconds
+constexpr uint64_t kSaveUs = 60 * 1000 * 1000;
 constexpr uint64_t kLongestWithoutKey = 15 * 60 * 1000, kLongestWithEmail = 150 * 60 * 1000;  // ms, by what is usually said
 constexpr size_t kMostBytes = 480;  // MyMemory takes 500 at once
 constexpr int kPatience = 6;        // answers in a row that help nobody
@@ -248,6 +249,7 @@ int Translation::take(const Request& request, const network::Reply& reply) {
         for (const auto& [n, arabic] : read(request, reply.body))
             if (has_arabic(arabic)) set(n, arabic), ++good;
         if (good > 0) {
+            unsaved_ = true;
             failures_ = 0;
             return live_ && !key_.empty() ? kTrackPause : 0;  // what is missing is asked for again
         }
@@ -275,6 +277,13 @@ int Translation::take(const Request& request, const network::Reply& reply) {
         return 0;
     }
     return std::max(status == 429 ? 15 : 5 * failures_, asked_to_wait(reply.body));
+}
+
+bool Translation::worth_saving(uint64_t now_us, bool last) {
+    if (!unsaved_ || (!last && now_us - saved_at_us_ < kSaveUs)) return false;
+    unsaved_ = false;
+    saved_at_us_ = now_us;
+    return true;
 }
 
 std::string Translation::save() const {

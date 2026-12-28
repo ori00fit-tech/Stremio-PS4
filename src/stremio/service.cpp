@@ -53,12 +53,13 @@ struct Service::Callbacks {
     static Service& self(void* user) { return *static_cast<Service*>(user); }
 
     static void fetch(void* user, uint64_t id, const char* method, size_t method_size, const char* url,
-                      size_t url_size, const char* body, size_t body_size) {
+                      size_t url_size, const char* body, size_t body_size, bool ahead) {
         Service& s = self(user);
         const platform::Lock lock(s.mutex_);
-        Request r{id, {method, method_size}, {url, url_size}, {body, body_size}};
-        r.list = r.url.find("/catalog/") != std::string::npos;
-        s.requests_.push_back(std::move(r));
+        Request r{id, {method, method_size}, {url, url_size}, {body, body_size}, Request::Kind::Now, {}};
+        if (r.url.find("/catalog/") != std::string::npos) r.kind = Request::Kind::List;
+        if (ahead) r.kind = Request::Kind::Ahead;
+        s.requests_.push(std::move(r));
         s.arrived_.wake_one();
     }
 
@@ -145,18 +146,6 @@ void Service::start() {
 
 std::string Service::storage_path(const std::string& key) const { return options_.storage + "/" + key + ".json"; }
 
-// With mutex_ held. The lists of the home screen never take all workers: the page of a
-// film that is opened meanwhile would have to wait for them.
-bool Service::next(Request& request) {
-    auto at = std::find_if(requests_.begin(), requests_.end(), [](const Request& r) { return !r.list; });
-    if (at == requests_.end() && lists_ < kWorkers - 1) at = requests_.begin();
-    if (at == requests_.end()) return false;
-    request = std::move(*at);
-    requests_.erase(at);
-    lists_ += request.list;
-    return true;
-}
-
 void Service::work() {
     const auto web = options_.web();
     for (;;) {
@@ -164,15 +153,15 @@ void Service::work() {
         size_t waiting = 0;
         {
             const platform::Lock lock(mutex_);
-            while (!stop_ && !next(request)) arrived_.wait(mutex_);
+            while (!stop_ && !requests_.next(request)) arrived_.wait(mutex_);
             if (stop_) return;
             waiting = requests_.size();
         }
         if (waiting >= kLongQueue) options_.log("web: " + std::to_string(waiting) + " requests are waiting");
         answer(*web, request);
-        if (!request.list) continue;
+        if (request.kind == Request::Kind::Now) continue;
         const platform::Lock lock(mutex_);
-        --lists_;
+        requests_.done(request);
         arrived_.wake_one();
     }
 }
@@ -199,20 +188,22 @@ void Service::answer(network::Web& web, const Request& request) {
             reply.body = at->second.body;
         } else if (const auto other = asking_.find(request.url); other != asking_.end()) {
             other->second.push_back(request.id);  // gets the same answer
+            other->second.insert(other->second.end(), request.others.begin(), request.others.end());
             return;
         } else {
             asking_[request.url];
         }
     }
     const int64_t age = now - kept_at;
-    bool good = have && age >= 0 && request.id != 0 && age < (request.list ? kShownSeconds : kFreshSeconds);
+    bool good = have && age >= 0 && request.id != 0 && age < (request.kind == Request::Kind::List ? kShownSeconds : kFreshSeconds);
     if (good) {
         const platform::Lock lock(mutex_);
         good = kept_at >= reload_at_;
         if (good && age >= kFreshSeconds) {
             Request later = request;
             later.id = 0;  // nobody waits for it
-            requests_.push_back(std::move(later));
+            later.others.clear();
+            requests_.push(std::move(later));
             arrived_.wake_one();
         }
     }
@@ -260,7 +251,8 @@ void Service::answer(network::Web& web, const Request& request) {
     if (!secret || request.method != "GET" || reply.status != 200) options_.log("web: " + where + " -> " + std::to_string(reply.status) + " " + source + ", " +
                  std::to_string(reply.body.size() / 1024) + " KB, " +
                  std::to_string((platform::now_us() - start) / 1000) + " ms" + (reply.status ? "" : ", " + reply.error));
-    std::vector<uint64_t> waiting{request.id};
+    std::vector<uint64_t> waiting = request.others;
+    waiting.push_back(request.id);
     if (streams) {
         const platform::Lock lock(mutex_);
         if (const auto others = asking_.find(request.url); others != asking_.end()) {

@@ -29,6 +29,7 @@ constexpr double kEnter = 56, kMenuWide = 520;  // pixels a screen and the menu 
 constexpr uint64_t kPictureFadeUs = 220 * 1000;
 constexpr size_t kMostSuggested = 20;
 constexpr uint64_t kAheadMs = 3 * 60 * 1000;  // before the end; the answers are kept for five minutes
+constexpr uint64_t kSlidesUs = 600 * 1000;  // longer than a held button needs to repeat
 constexpr uint64_t kAheadRestUs = 700 * 1000, kAheadAgainUs = 10ull * 60 * 1000 * 1000;
 constexpr int kRowsTop = 484, kFooter = 72;
 constexpr int kListTop = 128;  // of the screens with lines instead of pictures
@@ -1229,6 +1230,8 @@ bool Shell::update(uint64_t now) {
     follow_episode(now);
     look_ahead(now);
     look_for_subtitles();
+    if (std::exchange(setting_slides_, false)) save_at_us_ = now + kSlidesUs;
+    if (save_at_us_ != 0 && now >= save_at_us_) write_settings();
     const double seconds = std::min(0.05, static_cast<double>(now - moved_at_us_) / 1e6);
     moved_at_us_ = now;
     const double step = settings_.now.motion ? 1 - std::exp(-14 * seconds) : 1;

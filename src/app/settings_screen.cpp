@@ -178,6 +178,13 @@ void Shell::set_setting(int which, int to) {
         }
         default: return;
     }
+    // A slider goes through many values while the button is held: only the last is written.
+    setting_slides_ = which == kSubtitleSize || which == kSoundDelay;
+    if (!setting_slides_) write_settings();
+}
+
+void Shell::write_settings() {
+    save_at_us_ = 0;
     if (!settings_.save()) show_message("This cannot be written: it is only for now.");
 }
 

@@ -159,6 +159,7 @@ private:
     int setting() const;  // with the focus
     SettingLine setting_line(int which) const;
     void set_setting(int which, int to);
+    void write_settings();
     void press_settings(Button button);
     void press_account(Button button);
     void press_films(Button button);
@@ -262,6 +263,8 @@ private:
     int addon_at_ = 0;
     int setting_page_ = 0, setting_at_ = 0;
     int choosing_ = -1;  // in the list of what this setting can be, -1: not there
+    bool setting_slides_ = false;  // changed since the last update()
+    uint64_t save_at_us_ = 0;      // 0: everything is written
     bool installing_ = false;
 
     int changes_ = 0;            // of the source, without a button

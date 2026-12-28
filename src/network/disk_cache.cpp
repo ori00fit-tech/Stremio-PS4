@@ -44,7 +44,7 @@ bool DiskCache::load(const std::string& url, std::string& body, int64_t& stored_
     return true;
 }
 
-bool DiskCache::store(const std::string& url, const std::string& body, int64_t now) const {
+bool DiskCache::store(const std::string& url, const std::string& body, int64_t now, bool safely) const {
     if (folder_.empty() || body.size() > kMaxBody) return false;
     Header h = {};
     std::memcpy(h.magic, kMagic, sizeof kMagic);
@@ -52,7 +52,8 @@ bool DiskCache::store(const std::string& url, const std::string& body, int64_t n
     h.body_size = static_cast<uint32_t>(body.size());
     h.checksum = hash(body);
     h.stored_at = now;
-    return platform::write_file(path(url), std::string(reinterpret_cast<const char*>(&h), sizeof h) + url + body);
+    const std::string file = std::string(reinterpret_cast<const char*>(&h), sizeof h) + url + body;
+    return safely ? platform::replace_file(path(url), file) : platform::write_file(path(url), file);
 }
 
 }  // namespace network

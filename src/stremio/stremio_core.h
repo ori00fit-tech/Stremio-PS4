@@ -11,9 +11,9 @@ extern "C" {
 struct CoreHost {
     void* user;
     // Starts a request; core_fetch_done() has to follow, from any thread, also before
-    // this returns. `body` is JSON, or empty for GET.
+    // this returns. `body` is JSON, or empty for GET. `ahead`: no screen waits for it.
     void (*fetch)(void* user, uint64_t id, const char* method, size_t method_size, const char* url, size_t url_size,
-                  const char* body, size_t body_size);
+                  const char* body, size_t body_size, bool ahead);
     // Hands the stored text to `sink`, or does not call it when there is none.
     void (*load)(void* user, const char* key, size_t key_size, void* sink,
                  void (*take)(void* sink, const char* data, size_t size));

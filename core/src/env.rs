@@ -1,5 +1,5 @@
 //! The console as stremio-core sees it: requests, storage and tasks.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::future::Future;
@@ -23,7 +23,7 @@ use stremio_core::types::remote_config::ClientInfo;
 #[derive(Clone, Copy)]
 pub struct Host {
     pub user: *mut c_void,
-    pub fetch: extern "C" fn(*mut c_void, u64, *const u8, usize, *const u8, usize, *const u8, usize),
+    pub fetch: extern "C" fn(*mut c_void, u64, *const u8, usize, *const u8, usize, *const u8, usize, bool),
     pub load: extern "C" fn(*mut c_void, *const u8, usize, *mut c_void, extern "C" fn(*mut c_void, *const u8, usize)),
     pub store: extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize) -> bool,
     pub state: extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize),
@@ -41,6 +41,22 @@ static WAITING: Mutex<Option<(u64, HashMap<u64, oneshot::Sender<Answer>>)>> = Mu
 type Task = futures::future::LocalBoxFuture<'static, ()>;
 thread_local! {
     static SPAWNER: RefCell<Option<(LocalSpawner, mpsc::UnboundedSender<Task>)>> = const { RefCell::new(None) };
+}
+
+thread_local! {
+    static AHEAD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What `future` asks for is not wanted yet: everything else goes first.
+pub async fn ahead<F: Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    future::poll_fn(|context| {
+        AHEAD.set(true);
+        let result = future.as_mut().poll(context);
+        AHEAD.set(false);
+        result
+    })
+    .await
 }
 
 fn host() -> &'static Host {
@@ -160,7 +176,7 @@ impl Env for Console {
         let private = [&*API_URL, &*LINK_API_URL].iter().any(|server| url.starts_with(server.as_str()));
         let host = host();
         (host.fetch)(
-            host.user, id, method.as_ptr(), method.len(), url.as_ptr(), url.len(), body.as_ptr(), body.len(),
+            host.user, id, method.as_ptr(), method.len(), url.as_ptr(), url.len(), body.as_ptr(), body.len(), AHEAD.get(),
         );
         async move {
             let (status, body) = receiver.await.map_err(|_| EnvError::Fetch("dropped".to_owned()))?;

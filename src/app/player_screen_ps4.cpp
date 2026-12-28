@@ -739,7 +739,17 @@ void PlayerScreen::Translator::run() {
         platform::Lock lock(mutex);
         return work.next(position_us, request);
     };
+    // The disk may be slow: the screen does not wait for it.
+    const auto keep = [this](bool last) {
+        std::string text;
+        {
+            platform::Lock lock(mutex);
+            if (work.worth_saving(platform::now_us(), last)) text = work.save();
+        }
+        if (!text.empty() && !kept.store(name, text, 0, true)) app::logf("translation: cannot be kept");
+    };
     while (!stopped && !work.finished()) {
+        keep(false);
         Translation::Request request;
         if (!look(request)) {
             platform::sleep_us(200 * 1000);
@@ -758,12 +768,13 @@ void PlayerScreen::Translator::run() {
         }
         ++version;
         if (reply.status != 200) app::logf("translation: HTTP %d, waiting %d s", reply.status, wait);
+        if (wait >= 10) keep(true);
         for (int i = 0; i < wait * 10 + 2 && !stopped; ++i) platform::sleep_us(100 * 1000);
     }
+    keep(true);
     platform::Lock lock(mutex);
     app::logf("translation: %lu lines in %lu requests, %lu were kept, '%s'", static_cast<unsigned long>(made), static_cast<unsigned long>(requests),
               static_cast<unsigned long>(live ? work.translated() - made : before), work.problem().c_str());
-    if (made > 0) kept.store(name, work.save(), 0);
     done = true;
 }
 

@@ -643,10 +643,10 @@ fn execute(core: &Core, command: Command, session: &mut Session, server: &mut Se
             let addons = core.model().expect("model").ctx.profile.addons.clone();
             for path in &paths {
                 for addon in addons.iter().filter(|a| a.manifest.is_resource_supported(path)) {
-                    let answer = Console::addon_transport(&addon.transport_url).resource(path);
-                    Console::exec_concurrent(async move {
-                        let _ = answer.await;
-                    });
+                    let (transport, path) = (Console::addon_transport(&addon.transport_url), path.clone());
+                    Console::exec_concurrent(env::ahead(async move {
+                        let _ = transport.resource(&path).await;
+                    }));
                 }
             }
         }
@@ -1097,9 +1097,11 @@ mod tests {
         Some(serde_json::json!({ "result": result }).to_string())
     }
 
-    extern "C" fn fetch(user: *mut c_void, id: u64, _: *const u8, _: usize, url: *const u8, n: usize, sent: *const u8, sent_size: usize) {
+    extern "C" fn fetch(user: *mut c_void, id: u64, _: *const u8, _: usize, url: *const u8, n: usize, sent: *const u8, sent_size: usize, ahead: bool) {
         let (console, url, sent) = unsafe { (console(user), text(url, n), text(sent, sent_size)) };
         console.requests.push((url.to_owned(), sent.to_owned()));
+        // Of what is asked for ahead, and only of that.
+        assert_eq!(ahead, url.contains("tt9"), "{url}");
         if url.ends_with("/logout") && console.step == 20 {
             core_stop();
         }

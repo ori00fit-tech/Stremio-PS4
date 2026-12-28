@@ -58,6 +58,9 @@ public:
     // For the next time. `load` refuses what was made from other lines.
     std::string save() const;
     bool load(const std::string& saved);
+    // Whether there is something to save() by now: the power may fail during a film, and
+    // the service gives only so much a day. True only once for the same.
+    bool worth_saving(uint64_t now_us, bool last);
 
 private:
     enum class State : uint8_t { Open, Done, Left };  // Left: the service does not take it
@@ -81,6 +84,8 @@ private:
     bool live_ = false;
     std::map<std::string, std::string> known_;
     int failures_ = 0;    // in a row
+    bool unsaved_ = false;
+    uint64_t saved_at_us_ = 0;
     bool other_model_ = false;
 };
 

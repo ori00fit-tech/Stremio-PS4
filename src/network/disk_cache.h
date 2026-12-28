@@ -14,7 +14,8 @@ public:
 
     // `stored_at` is in seconds since 1970.
     bool load(const std::string& url, std::string& body, int64_t& stored_at) const;
-    bool store(const std::string& url, const std::string& body, int64_t now) const;
+    // `safely`: the old one stays until the new one is complete, for what cannot be fetched again.
+    bool store(const std::string& url, const std::string& body, int64_t now, bool safely = false) const;
 
 private:
     std::string path(const std::string& url) const;

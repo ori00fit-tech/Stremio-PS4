@@ -2,7 +2,6 @@
 #pragma once
 
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -15,6 +14,7 @@
 #include "platform/threads.h"
 #include "stremio/content.h"
 #include "stremio/library.h"
+#include "stremio/request_queue.h"
 
 namespace stremio {
 
@@ -78,16 +78,11 @@ public:
     uint32_t version() const override;
 
 private:
-    struct Request {
-        uint64_t id = 0;
-        std::string method, url, body;
-        bool list = false;  // one of many, the others go first
-    };
+    using Request = WebRequest;
     struct Callbacks;
     static constexpr int kWorkers = 6;
 
     void work();
-    bool next(Request& request);
     void answer(network::Web& web, const Request& request);
     std::string storage_path(const std::string& key) const;
 
@@ -98,14 +93,13 @@ private:
 
     mutable platform::Mutex mutex_{"stremio"};  // guards everything below
     platform::Condition arrived_{"stremio"};
-    std::deque<Request> requests_;
+    RequestQueue requests_{kWorkers};
     struct Streams {
         std::string body;
         uint64_t at_us = 0;
     };
     std::map<std::string, Streams> streams_;  // of the last minutes, by address
     std::map<std::string, std::vector<uint64_t>> asking_;  // for streams right now, and who else waits for them
-    int lists_ = 0;  // being fetched
     int64_t reload_at_ = 0;  // what was kept before is not good enough
     bool stop_ = false;
     std::shared_ptr<const Catalogs> board_, search_, history_, library_;

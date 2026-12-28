@@ -26,6 +26,7 @@
 #include "app/translation.h"
 #include "player/timing.h"
 #include "stremio/release.h"
+#include "stremio/request_queue.h"
 #include "app/start_guard.h"
 #include "network/block_cache.h"
 #include "network/disk_cache.h"
@@ -1799,6 +1800,7 @@ void test_files() {
     int64_t at = 0;
     CHECK(cache.store("https://a", "one", 7) && cache.load("https://a", text, at) && text == "one" && at == 7);
     CHECK(!cache.load("https://b", text, at));
+    CHECK(cache.store("https://a", "safe", 9, true) && cache.load("https://a", text, at) && text == "safe" && at == 9 && platform::file_size(path + "/00000.new") <= 0);
     CHECK(cache.store("https://b", "", 8) && cache.load("https://b", text, at) && text.empty());
     CHECK(!cache.load("https://a", text, at));
     // Damaged or cut off files count as missing.
@@ -1929,6 +1931,14 @@ void test_translation() {
         CHECK(!t.finished() && t.translated() < 200);
         CHECK(t.next(1500 * 1000000ll, r) && r.lines[0] >= 298 && r.lines[0] <= 300);
         // The next time, but only for the same lines.
+        // Kept at once, then once a minute at most, and at the end; only when there is more.
+        CHECK(t.worth_saving(90000000, false) && !t.worth_saving(200000000, false) && !t.worth_saving(200000000, true));
+        CHECK(t.next(0, r) || t.next(600 * 1000000ll, r));
+        t.take(r, gemini(r, [](size_t) { return true; }));
+        CHECK(!t.worth_saving(149000000, false) && t.worth_saving(151000000, false));
+        CHECK(t.next(900 * 1000000ll, r));
+        t.take(r, gemini(r, [](size_t) { return true; }));
+        CHECK(!t.worth_saving(152000000, false) && t.worth_saving(152000000, true) && !t.worth_saving(999000000, true));
         Translation again = make(400, "SECRET"), other = make(399, "SECRET");
         CHECK(again.load(t.save()) && again.translated() == t.translated() && again.cues()[5].text == t.cues()[5].text);
         CHECK(!other.load(t.save()) && !other.load("x") && !other.load("{}") && other.translated() == 0);
@@ -3092,7 +3102,21 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         CHECK(settings.now.subtitle_size == app::kLargestSubtitles);
         press({Button::R1, Button::Left, Button::Down, Button::Left});
         CHECK(settings.now.sound > settings.now.subtitles && settings.now.sound_delay == -20);
-        {
+        {   // A slider is written once it rests, whatever is shown by then.
+            constexpr uint64_t kLater = 1ull << 40;
+            shell.update(kLater);
+            CHECK(app::load_settings("shell-settings.json").sound_delay == -20);
+            shell.press(Button::Left);
+            shell.update(kLater);
+            shell.press(Button::Left);
+            shell.update(kLater + 400 * 1000);  // held: the time begins anew
+            shell.update(kLater + 900 * 1000);
+            CHECK(settings.now.sound_delay == -60 && app::load_settings("shell-settings.json").sound_delay == -20);
+            shell.update(kLater + 1000 * 1000);
+            CHECK(app::load_settings("shell-settings.json").sound_delay == -60);
+            shell.press(Button::Right), shell.press(Button::Right);
+            shell.update(kLater + 1100 * 1000);
+            shell.update(kLater + 1800 * 1000);
             const app::Settings kept = app::load_settings("shell-settings.json");
             CHECK(kept.sound == settings.now.sound && kept.subtitle_yellow && kept.subtitle_box && kept.sound_delay == -20);
         }
@@ -3900,6 +3924,33 @@ void test_screens(const char* preview_dir) {
 
 }  // namespace
 
+void test_request_queue() {
+    using stremio::WebRequest;
+    using Kind = WebRequest::Kind;
+    stremio::RequestQueue queue(6);
+    WebRequest r;
+    CHECK(!queue.next(r));
+    const auto push = [&](uint64_t id, Kind kind) { queue.push({id, "GET", "https://a/" + std::to_string(id), "", kind, {}}); };
+    for (uint64_t id = 1; id <= 40; ++id) push(id, Kind::Ahead);
+    // Half of the workers at most, so that who comes now does not wait.
+    std::vector<WebRequest> ahead(3);
+    for (auto& a : ahead) CHECK(queue.next(a) && a.kind == Kind::Ahead);
+    CHECK(ahead[0].id == 1 && ahead[2].id == 3 && !queue.next(r));
+    push(100, Kind::List), push(101, Kind::List), push(102, Kind::List), push(200, Kind::Now), push(201, Kind::Now);
+    CHECK(queue.next(r) && r.id == 200 && queue.next(r) && r.id == 201);
+    CHECK(queue.next(r) && r.id == 100 && queue.next(r) && r.id == 101 && !queue.next(r));  // one is left for the page of a film
+    queue.done(ahead[0]);
+    CHECK(queue.next(r) && r.id == 102 && !queue.next(r));
+    for (int i = 0; i < 3; ++i) queue.done(r);  // the lists
+    CHECK(queue.next(r) && r.id == 4 && r.kind == Kind::Ahead);
+    // Wanted now after all: one request, both get the answer.
+    const size_t before = queue.size();
+    queue.push({300, "GET", "https://a/30", "", Kind::Now, {}});
+    CHECK(queue.size() == before && queue.next(r) && r.id == 300 && r.others == std::vector<uint64_t>{30});
+    push(29, Kind::Ahead);  // twice ahead stays as it is
+    CHECK(queue.size() == before);
+}
+
 int main(int argc, char** argv) {
     test_image_loader();
     test_troubled();
@@ -3941,6 +3992,7 @@ int main(int argc, char** argv) {
     test_words();
     test_web();
     test_patience();
+    test_request_queue();
     test_files();
     test_images();
     test_screens(argc > 1 ? argv[1] : nullptr);
