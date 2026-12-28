@@ -67,6 +67,10 @@ private:
     Patience lost_;        // of all fetchers together
     bool probing_ = false;  // one asks a busy server, the others wait
     uint64_t ask_at_ms_ = 0;
+    // For a while after a busy server answers again only one asks: all at once would be
+    // too many once more.
+    uint64_t calm_until_ms_ = 0;
+    int asking_ = 0;
     int running_ = 0;      // fetchers that have not given up
     bool failed_ = false;  // all have
 };

@@ -36,6 +36,15 @@ bool is_arabic_script(const std::string& language) {
     const std::string name = language_name(language);
     return name == "Arabic" || name == "Persian" || name == "Urdu";
 }
+
+std::vector<SubtitleChoice> film_subtitles(const std::vector<player::Track>& tracks) {
+    std::vector<SubtitleChoice> all;
+    for (size_t n = 0; n < tracks.size(); ++n)
+        if (tracks[n].supported)
+            all.push_back({SubtitleChoice::Kind::Track, static_cast<int>(n), "", language_name(tracks[n].language),
+                           tracks[n].title.empty() ? "In the film" : "In the film: " + tracks[n].title});
+    return all;
+}
 }  // namespace
 
 bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms,
@@ -139,6 +148,11 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         for (int n = 0; n < static_cast<int>(tracks.size()); ++n)
             if (fits(n)) return n;
         return usual;
+    };
+    source.choose_subtitles = [wanted = settings_.subtitles](const std::vector<player::Track>& tracks) {
+        const auto all = film_subtitles(tracks);
+        const SubtitleChoice* const found = choice_for(all, wanted);
+        return found ? found->track : -1;
     };
     const uint64_t opened_at = platform::now_us();
     first_picture_ms_ = 0;
@@ -444,12 +458,7 @@ void PlayerScreen::collect_subtitles(const stremio::Stream& stream, Listener& li
     auto fresh = listener.subtitles();
     if (fresh == addon_subtitles_) return;
     addon_subtitles_ = std::move(fresh);
-    std::vector<SubtitleChoice> all;
-    const auto& tracks = player_.info().subtitles;
-    for (size_t n = 0; n < tracks.size(); ++n)
-        if (tracks[n].supported)
-            all.push_back({SubtitleChoice::Kind::Track, static_cast<int>(n), "", language_name(tracks[n].language),
-                           tracks[n].title.empty() ? "In the film" : "In the film: " + tracks[n].title});
+    std::vector<SubtitleChoice> all = film_subtitles(player_.info().subtitles);
     const auto add = [&](const stremio::Subtitles& s) {
         const SubtitleChoice c{SubtitleChoice::Kind::File, -1, s.url, language_name(s.language),
                                (s.addon.empty() ? "With the stream" : s.addon) + (s.label.empty() ? "" : ": " + s.label)};

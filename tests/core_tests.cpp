@@ -52,6 +52,7 @@
 #include "ui/canvas.h"
 #include "ui/image.h"
 #include "ui/image_loader.h"
+#include "network/troubled.h"
 #include "ui/utf8.h"
 #include "ui/words.h"
 
@@ -1792,6 +1793,34 @@ void test_images() {
     CHECK(!ui::decode_image("", 5, 5, image) && !ui::decode_image("<html>", 5, 5, image));
 }
 
+void test_troubled() {
+    using network::Reply;
+    constexpr uint64_t s = 1000 * 1000;
+    network::Troubled t;
+    Reply said;
+    const std::string dead = "https://dead.example/a.json", good = "https://good.example/a.json", mine = "https://api.strem.io/api/x";
+    // Without a network all fail: nobody is to blame.
+    t.answered(dead, {0, "", "DNS"}, 1 * s, 3 * s);
+    t.answered(good, {0, "", "DNS"}, 1 * s, 3 * s);
+    CHECK(!t.known(dead, said, 4 * s) && !t.known(good, said, 4 * s));
+    t.answered(good, {200, "x", ""}, 5 * s, 6 * s);
+    CHECK(!t.known(good, said, 7 * s));
+    CHECK(t.known("https://dead.example/other", said, 7 * s) && said.status == 0 && said.error == "DNS" && said.body.empty());
+    CHECK(t.known(dead, said, 3 * s + t.kSilentUs - 1) && !t.known(dead, said, 3 * s + t.kSilentUs));
+    t.forgive();
+    CHECK(!t.known(dead, said, 7 * s));
+    // Out of order for a shorter time; other answers say nothing about the server.
+    t.answered(dead, {503, "x", ""}, 8 * s, 9 * s);
+    CHECK(t.known(dead, said, 10 * s) && said.status == 503 && !t.known(dead, said, 9 * s + t.kOutOfOrderUs));
+    for (const int status : {200, 403, 404, 429, 500}) {
+        t.answered(dead, {status, "", ""}, 8 * s, 9 * s);
+        CHECK(!t.known(dead, said, 10 * s));
+    }
+    // The account is always asked for.
+    t.answered(mine, {0, "", "timed out"}, 1 * s, 2 * s);
+    CHECK(!t.known(mine, said, 10 * s));
+}
+
 // Answers at once, with content of every kind.
 void test_image_loader() {
     // Every address fails twice; "gone" is not there, "broken" is no picture.
@@ -1882,6 +1911,8 @@ public:
     std::vector<std::string> seen;
     int opened = 0, closed = 0;
     void close_details() override { ++closed; }
+    void ask_all() override { ++asked_all; }
+    int asked_all = 0;
     // What the network does not bring.
     void lose(const std::string& error) {
         auto c = std::make_shared<stremio::Catalogs>(*board_);
@@ -2307,7 +2338,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         // An add-on that did not answer is asked again, by opening the page anew.
         const int before = library.opened;
         shell.press(Button::R1);
-        CHECK(library.opened == before + 1 && library.closed == 1);
+        CHECK(library.opened == before + 1 && library.closed == 1 && library.asked_all == 1);
         settle(shell);
         CHECK(library.details()->video == "v11");
         shell.press(Button::Cross);
@@ -2913,6 +2944,7 @@ void test_screens(const char* preview_dir) {
 
 int main(int argc, char** argv) {
     test_image_loader();
+    test_troubled();
     test_shade();
     test_manifest();
     test_yuv();

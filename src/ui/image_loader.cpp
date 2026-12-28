@@ -122,10 +122,16 @@ void ImageLoader::work() {
         bool may_work_later = false;
         const bool kept = !secret && cache_.load(url, file, stored_at);
         if (!kept) {
-            network::Reply reply = web->get(url, kMaxFile);
+            network::Reply reply;
+            const uint64_t began = platform::now_us();
+            const bool asked = !troubled_.known(url, reply, began);
+            if (asked) {
+                reply = web->get(url, kMaxFile);
+                troubled_.answered(url, reply, began, platform::now_us());
+            }
             if (reply.status == 200) file = std::move(reply.body);
             may_work_later = reply.status == 0 || reply.status == 429 || reply.status >= 500;
-            if (reply.status != 200) log_("image: " + shown + ": " + (reply.status ? "HTTP " + std::to_string(reply.status) : reply.error));
+            if (asked && reply.status != 200) log_("image: " + shown + ": " + (reply.status ? "HTTP " + std::to_string(reply.status) : reply.error));
         }
         const uint64_t start = platform::now_us();
         auto image = std::make_shared<Image>();

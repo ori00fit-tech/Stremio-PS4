@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stremio-ps4 VERSION 1.9.0 LANGUAGES C CXX)
+project(stremio-ps4 VERSION 1.9.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,6 +26,7 @@ set(CORE_SOURCES
   src/network/block_cache.cpp
   src/network/disk_cache.cpp
   src/network/http_error.cpp
+  src/network/troubled.cpp
   src/network/web.cpp
   src/platform/files.cpp
   src/server/capacity.cpp

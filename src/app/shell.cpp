@@ -447,6 +447,7 @@ void Shell::load_title_again() {
     const std::string video = details_->video;
     details_.reset();
     library_.close_details();  // or stremio-core would keep the answers it has
+    library_.ask_all();
     library_.open_details(title_.type, title_.id, title_.type == "movie" ? "" : video);
 }
 

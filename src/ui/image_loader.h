@@ -10,6 +10,7 @@
 #include <tuple>
 
 #include "network/disk_cache.h"
+#include "network/troubled.h"
 #include "network/web.h"
 #include "platform/threads.h"
 #include "ui/image.h"
@@ -59,6 +60,7 @@ private:
     void tidy();
 
     const network::WebFactory web_;
+    network::Troubled troubled_;
     const network::DiskCache cache_;
     const std::function<void(const std::string&)> log_;  // failures, from any thread
     platform::Thread workers_[kWorkers];

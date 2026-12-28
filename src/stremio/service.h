@@ -4,10 +4,12 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 
 #include "network/disk_cache.h"
+#include "network/troubled.h"
 #include "network/web.h"
 #include "platform/threads.h"
 #include "stremio/content.h"
@@ -36,6 +38,7 @@ public:
     void open_details(const std::string& type, const std::string& id, const std::string& video) override;
     void close_details() override;
     void retry(bool all) override;
+    void ask_all() override;
     void play_started(const std::string& url) override;
     void play_at(uint64_t ms, uint64_t length_ms, bool jumped) override;
     void play_ended(bool failed) override;
@@ -74,7 +77,7 @@ private:
         bool list = false;  // one of many, the others go first
     };
     struct Callbacks;
-    static constexpr int kWorkers = 4;
+    static constexpr int kWorkers = 6;
 
     void work();
     bool next(Request& request);
@@ -83,11 +86,17 @@ private:
 
     const Options options_;
     network::DiskCache cache_;
+    network::Troubled troubled_;
     platform::Thread core_, workers_[kWorkers];
 
     mutable platform::Mutex mutex_{"stremio"};  // guards everything below
     platform::Condition arrived_{"stremio"};
     std::deque<Request> requests_;
+    struct Streams {
+        std::string body;
+        uint64_t at_us = 0;
+    };
+    std::map<std::string, Streams> streams_;  // of the last minutes, by address
     int lists_ = 0;  // being fetched
     int64_t reload_at_ = 0;  // what was kept before is not good enough
     bool stop_ = false;

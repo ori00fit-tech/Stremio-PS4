@@ -10,6 +10,7 @@ constexpr uint32_t kBlock = 256 * 1024, kSlots = 48, kReadAhead = 32;
 constexpr int kAttempts = 3;
 constexpr size_t kStack = 512 * 1024;  // libSceHttp needs more than the default
 constexpr uint32_t kPollUs = 100 * 1000;
+constexpr uint64_t kCalmMs = 60 * 1000;  // servers count the requests of a minute
 
 uint64_t now_ms() { return sceKernelGetProcessTime() / 1000; }
 }  // namespace
@@ -166,7 +167,7 @@ void RemoteFile::run(RangeConnection& connection) {
     while (!stop_ && !failed_) {
         uint64_t block = 0;
         uint32_t count = 0;
-        if ((busy_ && (probing_ || now_ms() < ask_at_ms_)) || !cache_.next(block, count)) {
+        if ((busy_ && (probing_ || now_ms() < ask_at_ms_)) || (asking_ > 0 && now_ms() < calm_until_ms_) || !cache_.next(block, count)) {
             scePthreadCondTimedwait(&changed_, &mutex_, kPollUs);
             continue;
         }
@@ -183,6 +184,7 @@ void RemoteFile::run(RangeConnection& connection) {
         }
         const bool probe = busy_;
         if (probe) probing_ = true;
+        ++asking_;
         const uint64_t first = block * kBlock, end = first + (count - 1) * uint64_t{kBlock} + cache_.length(block + count - 1);
         scePthreadMutexUnlock(&mutex_);
 
@@ -213,6 +215,7 @@ void RemoteFile::run(RangeConnection& connection) {
             scePthreadCondBroadcast(&changed_);
         }
         if (probe) probing_ = false;
+        --asking_;
         ++stats_.requests;
         stats_.bytes += received;
         stats_.busy_ms += r.milliseconds;
@@ -233,6 +236,7 @@ void RemoteFile::run(RangeConnection& connection) {
             if (is_busy(r.status)) {
                 busy_ = true;
                 ask_at_ms_ = now_ms() + busy_pause_ms(r.retry_after);
+                calm_until_ms_ = ask_at_ms_ + kCalmMs;
                 wait = 0;
             }
             // A server may allow fewer connections; the others go on.

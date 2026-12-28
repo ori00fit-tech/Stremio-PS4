@@ -32,6 +32,8 @@ struct Source {
     uint64_t start_ms = 0;  // from the beginning when the film is not that long
     // Number of the sound track to start with, given the usual one. On another thread.
     std::function<int(const std::vector<Track>&, int usual)> choose_sound;
+    // That of the subtitles, -1 for none. On another thread.
+    std::function<int(const std::vector<Track>&)> choose_subtitles;
 };
 
 class VideoPlayer {

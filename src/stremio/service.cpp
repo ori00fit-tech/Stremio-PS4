@@ -12,7 +12,11 @@ namespace {
 using Json = nlohmann::json;
 constexpr size_t kMaxAnswer = 16 * 1024 * 1024;  // long series have several MB
 constexpr uint32_t kCachePlaces = 512;
-constexpr size_t kLongQueue = 8;
+constexpr size_t kLongQueue = 16;
+// Going back to a page does not ask all add-ons again; addresses of films last longer.
+constexpr uint64_t kStreamsUs = 5ull * 60 * 1000 * 1000;
+constexpr size_t kStreamPlaces = 64, kLargestStreams = 512 * 1024;
+constexpr uint64_t kSlowUs = 5 * 1000 * 1000;  // who took that long is not asked twice
 constexpr int64_t kFreshSeconds = 3 * 60 * 60;  // what Cinemeta itself asks for
 // Older lists are shown at once and fetched for the next time.
 constexpr int64_t kShownSeconds = 3 * 24 * 60 * 60;
@@ -23,11 +27,16 @@ void send(const Json& command) {
 }
 
 // For the log, which people send around: the address of an add-on may contain the
-// settings and keys of its user.
+// settings and keys of its user. What comes after the title may be a search, a list of
+// what is in the library, or the name of a file.
 std::string brief(const std::string& url) {
     const std::string path = url.substr(0, url.find('?'));
     for (const char* kind : {"/catalog/", "/meta/", "/stream/", "/subtitles/", "/manifest.json"})
-        if (const size_t at = path.rfind(kind); at != std::string::npos) return network::server_of(url) + " " + path.substr(at + 1);
+        if (const size_t at = path.rfind(kind); at != std::string::npos) {
+            size_t end = at;
+            for (int parts = 0; parts < 3 && end != std::string::npos; ++parts) end = path.find('/', end + 1);
+            return network::server_of(url) + " " + (end == std::string::npos ? path.substr(at + 1) : path.substr(at + 1, end - at) + "...");
+        }
     return network::server_of(url);
 }
 
@@ -177,6 +186,14 @@ void Service::answer(network::Web& web, const Request& request) {
     const bool have = keep && cache_.load(request.url, kept, kept_at);
     const char* source = "kept";
     network::Reply reply;
+    const bool streams = request.method == "GET" && request.url.compare(0, 17, "http://127.0.0.1:") != 0 && request.url.find("/stream/") != std::string::npos;
+    if (streams) {
+        const platform::Lock lock(mutex_);
+        if (const auto at = streams_.find(request.url); at != streams_.end() && start - at->second.at_us < kStreamsUs) {
+            reply.status = 200;
+            reply.body = at->second.body;
+        }
+    }
     const int64_t age = now - kept_at;
     bool good = have && age >= 0 && request.id != 0 && age < (request.list ? kShownSeconds : kFreshSeconds);
     if (good) {
@@ -189,22 +206,37 @@ void Service::answer(network::Web& web, const Request& request) {
             arrived_.wake_one();
         }
     }
-    if (good) {
+    if (reply.status == 200) {
+        // from the last minutes
+    } else if (good) {
         reply.status = 200;
         reply.body = std::move(kept);
     } else {
         source = "web";
+        bool asked = false;
         // stremio-server on this machine: there is none.
         if (request.url.compare(0, 17, "http://127.0.0.1:") == 0) reply.error = "no local server";
-        else reply = web.request(request.method, request.url, request.body, kMaxAnswer);
+        else if (troubled_.known(request.url, reply, start)) source = "not asked";
+        else {
+            reply = web.request(request.method, request.url, request.body, kMaxAnswer);
+            asked = true;
+        }
         // Busy servers and lost connections often work a moment later.
-        if (only_reads(request.method, request.url) && reply.error != "no local server" &&
-            (reply.status == 0 || reply.status == 429 || reply.status >= 500)) {
+        if (asked && only_reads(request.method, request.url) && platform::now_us() - start < kSlowUs &&
+            reply.error.compare(0, 3, "CA:") != 0 && (reply.status == 0 || reply.status == 429 || reply.status >= 500)) {
             platform::sleep_us(1500 * 1000);
             reply = web.request(request.method, request.url, request.body, kMaxAnswer);
         }
+        const auto has = [&](const char* name) { return reply.body.find(name) != std::string::npos; };
+        if (asked) troubled_.answered(request.url, reply, start, platform::now_us());
         if (reply.status == 200) {
             if (keep) cache_.store(request.url, reply.body, now);
+            if (streams && reply.body.size() <= kLargestStreams && (has("\"url\"") || has("\"infoHash\""))) {
+                const platform::Lock lock(mutex_);
+                streams_[request.url] = {reply.body, platform::now_us()};
+                if (streams_.size() > kStreamPlaces)
+                    streams_.erase(std::min_element(streams_.begin(), streams_.end(), [](const auto& a, const auto& b) { return a.second.at_us < b.second.at_us; }));
+            }
         } else if (have) {
             options_.log("web: " + where + ": " + (reply.status ? "HTTP " + std::to_string(reply.status) : reply.error));
             source = "old";
@@ -229,7 +261,13 @@ void Service::open_details(const std::string& type, const std::string& id, const
     send(command);
 }
 void Service::close_details() { send({{"command", "close_details"}}); }
+void Service::ask_all() {
+    troubled_.forgive();
+    const platform::Lock lock(mutex_);
+    streams_.clear();
+}
 void Service::retry(bool all) {
+    troubled_.forgive();
     if (all) {
         const platform::Lock lock(mutex_);
         reload_at_ = static_cast<int64_t>(std::time(nullptr));

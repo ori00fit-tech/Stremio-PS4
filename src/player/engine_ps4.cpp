@@ -79,6 +79,7 @@ bool Engine::open(const Source& source) {
     speed_ = kNormalSpeed;
     seek_target_us_ = static_cast<int64_t>(source.start_ms) * 1000;
     choose_sound_ = source.choose_sound;
+    choose_subtitles_ = source.choose_subtitles;
     stalls_ = logged_stalls_ = 0;
     serial_ = 0;
     audio_choice_ = subtitle_choice_ = want_audio_ = want_subtitles_ = -1;
@@ -154,7 +155,8 @@ void Engine::reader_loop() {
     if (const int wanted = choose_sound_ ? choose_sound_(demuxer_.info().audio, usual) : usual; wanted != usual)
         if (!demuxer_.start_with(wanted)) demuxer_.start_with(usual);
     bool has_audio = demuxer_.info().has_audio;
-    int audio = demuxer_.info().audio_track, subtitles = -1;
+    int audio = demuxer_.info().audio_track, subtitles = choose_subtitles_ ? choose_subtitles_(demuxer_.info().subtitles) : -1;
+    if (subtitles >= 0) demuxer_.select(audio, subtitles);
     int64_t start = seek_target_us_;  // the other threads do not use it before opened_
     if (start > static_cast<int64_t>(demuxer_.info().duration_us) - kShortestRestUs) start = 0;
     // What was read while opening does not have the sound of another track.
@@ -163,11 +165,12 @@ void Engine::reader_loop() {
         Lock lock(*this);
         return std::max<int64_t>(0, time - std::max<int64_t>(0, sound_delay_us_));
     };
-    if ((start > 0 || audio != usual) && !demuxer_.seek(from(start))) return give_up(demuxer_.error());
+    if ((start > 0 || audio != usual || subtitles >= 0) && !demuxer_.seek(from(start))) return give_up(demuxer_.error());
     if (seek_target_us_ > 0) app::logf("engine: starting at %ld ms", start / 1000);
     {
         Lock lock(*this);
         seek_target_us_ = start;
+        want_subtitles_ = subtitles;
         opened_ = true;
     }
     uint32_t serial = 0;
@@ -398,6 +401,7 @@ bool Engine::start_playing() {
     {
         Lock lock(*this);
         want_audio_ = audio_choice_;
+        subtitle_choice_ = want_subtitles_;
         has_sound_ = info_.has_audio;
     }
     for (const Track& t : info_.audio)
