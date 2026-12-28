@@ -147,6 +147,9 @@ constexpr Entry kWords[] = {
     {"No folder can be written to: nothing is kept.", "تعذّرت الكتابة في أي مجلد: لن يُحفظ شيء."},
     {"The last run ended with an error. The report is in the log.", "انتهى التشغيل السابق بخطأ. التقرير في السجل."},
     // Films from USB
+    {"Search the films", "بحث في الأفلام"}, {"In all folders of the disks", "في كل مجلدات الأقراص"}, {"All films", "كل الأفلام"}, {"Searching...", "جارٍ البحث..."}, {"Seen", "شوهد"},
+    {"No film with these words was found.", "لم يُعثر على فيلم بهذه الكلمات."}, {"A word of the film's name, or nothing for all", "كلمة من اسم الفيلم، أو اتركه فارغاً لعرض الكل"},
+    {"There are more films than can be listed. Look for a word of the name.", "الأفلام أكثر مما يتسع له العرض. ابحث بكلمة من الاسم."},
     {"USB disk {0}", "قرص USB رقم {0}"}, {"This console", "هذا الجهاز"}, {"Folder", "مجلد"}, {"Cannot be read", "تتعذّر قراءته"},
     {"left at {0} of {1}", "توقفت عند {0} من {1}"}, {"No USB disk with files was found.", "لا يوجد قرص USB فيه ملفات."},
     {"There is no film in this folder.", "لا يوجد فيلم في هذا المجلد."},

@@ -80,6 +80,7 @@ std::unique_ptr<torrent::Torrent> PlayerScreen::start_torrent(const std::string&
 
 bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title, uint64_t start_ms,
                         Listener& listener) {
+    outcome_ = {};
     auto canvas = display_.canvas();
     draw_player_page(canvas, font_, title, "Opening...", "", false);
     display_.present();
@@ -152,6 +153,8 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     int hdr_pictures = 0, hdr_speed = player::kNormalSpeed;
     bool hdr_told = false, hdr_too_slow = false;
     bool started = false, bar_shown = false, jumped = false;
+    double rates = 0;  // megabits a second, one each second
+    int rates_seen = 0;
     uint64_t facts_at = 0, logged_at = 0;
     uint64_t told_at = 0, awake_at = 0, picture_at = 0, bar_drawn_at = 0;
     while (!stop_ && (player_.state() == State::Opening || player_.state() == State::Playing)) {
@@ -204,6 +207,11 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
                 listener.at(player_.position_ms(), player_.duration_ms(), jumped);
                 told_at = now;
                 jumped = false;
+                ++outcome_.watched_s;
+                if (const auto s = player_.stats(); s.ahead_video_ms > 500) {
+                    rates += static_cast<double>(s.ahead_bytes) * 8 / 1000 / static_cast<double>(s.ahead_video_ms);
+                    ++rates_seen;
+                }
             }
             picture_at = now;
             const player::Rect to = player::fit(static_cast<int>(image.width * player_.info().pixel_shape + 0.5), image.height, canvas.width(), canvas.height());
@@ -297,6 +305,10 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     }
     player_.close();
     const auto s = player_.stats();
+    outcome_.started = started;
+    outcome_.gave_up = !started && (failed || another_);
+    outcome_.mbit_a_second = rates_seen ? rates / rates_seen : 0;
+    outcome_.shown = s.video_frames, outcome_.dropped = s.dropped_frames, outcome_.stalls = s.stalls;
     const auto net = io.stats();
     app::logf("play: ended at %lu ms%s, %u pictures, %u dropped, %u stalls, sound errors %u, %u requests (%u failed), %.1f MB",
               position, stop_ ? " by the user" : failed ? " with an error" : "", s.video_frames, s.dropped_frames, s.stalls,

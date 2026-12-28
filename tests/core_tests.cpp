@@ -950,11 +950,20 @@ void test_films() {
     std::vector<std::string> told;
     const std::vector<app::Films::Root> roots{{"no-such-folder", "USB disk 1"}, {root, "USB disk 2"}, {root + "/Series/.hidden", "USB disk 3"}};
     const auto log = [&](const std::string& line) { told.push_back(line); };
+    const auto look = [](app::Films& films, const std::string& words) {
+        films.search(words);
+        for (int i = 0; i < 2000 && films.searching(); ++i) {
+            films.update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(!films.searching() && !films.at_roots() && !films.in_folder());
+        return films.lines().size();
+    };
     {
         app::Films films(roots, "test-films.json", log);
         films.refresh();
         films.refresh();
-        CHECK(told.size() == 1 && films.lines().size() == 1 && films.lines()[0].name == "USB disk 2" && films.where().empty() && !films.leave());
+        CHECK(told.size() == 1 && films.lines().size() == 2 && films.lines()[0].name == "USB disk 2" && films.lines()[1].search && films.where().empty() && !films.leave());
         films.enter(films.lines()[0]);
         CHECK(films.lines().size() == 2 && films.lines()[0].folder && films.lines()[1].name == "Film.mkv" && films.lines()[1].size == 100);
         CHECK(told.size() == 2 && told[1] == "films: a folder with 7 entries: 1 folders, 1 films, 0 of them cannot be read, 3 subtitle files");
@@ -969,45 +978,124 @@ void test_films() {
         films.at(root + "/Film.mkv", 660000, 1000000, false);  // written beside the pictures
         films.at(root + "/Film.mkv", 600000, 1000000, false);
         CHECK(films.lines()[1].left_ms == 600000);
+        // The search: words in any order, also of the folder, nothing hidden.
+        CHECK(look(films, "") == 3 && films.lines()[0].name == "E2.mp4" && films.lines()[1].name == "E10.MP4" && films.where() == "All films");
+        CHECK(films.lines()[0].note == "USB disk 2 / Series" && films.lines()[2].note == "USB disk 2" && films.lines()[2].left_ms == 600000);
+        CHECK(look(films, " mkv  FILM ") == 1 && films.lines()[0].name == "Film.mkv");
+        CHECK(films.stream(films.lines()[0]).subtitles.size() == 2);
+        CHECK(look(films, "series") == 2 && look(films, "nothing") == 0 && look(films, "test-films") == 0);
+        CHECK(films.leave() && films.at_roots() && films.lines()[static_cast<size_t>(films.focus())].search);
+        films.search("x");  // left before it ends
+        CHECK(films.leave() && !films.searching() && !films.update());
+        CHECK(films.show(root + "/Series/E2.mp4") && films.focus() == 0 && films.where() == "USB disk 2 / Series" && films.leave() && films.leave() && films.at_roots());
+        CHECK(!films.show("elsewhere/E2.mp4") && !films.show(root + "/Series/gone.mkv"));
     }
     {
         app::Films films(roots, "test-films.json");
         films.refresh();
-        films.enter(films.lines()[0]);
-        CHECK(films.lines()[1].left_ms == 600000 && films.lines()[1].length_ms == 1000000);
-        films.at(root + "/Film.mkv", 990000, 1000000, true);  // seen
-        CHECK(films.lines()[1].left_ms == 0);
+        // What was left stands above the disks.
+        CHECK(films.lines().size() == 3 && films.lines()[0].name == "Film.mkv" && films.lines()[0].note == "USB disk 2" && films.lines()[0].left_ms == 600000 && !films.lines()[0].folder);
+        CHECK(films.stream(films.lines()[0]).subtitles.size() == 2);
+        films.at(root + "/Film.mkv", 700000, 1000000, true);
+        CHECK(films.show(root + "/Film.mkv") && films.focus() == 1);
+        CHECK(films.lines()[1].left_ms == 700000 && films.lines()[1].length_ms == 1000000);
+        films.at(root + "/Film.mkv", 990000, 1000000, true);
+        CHECK(films.lines()[1].left_ms == 0 && films.lines()[1].seen);
+        films.at(root + "/Film.mkv", 5000, 1000000, true);  // only looked into again
+        CHECK(films.lines()[1].seen && films.leave() && films.lines().size() == 2);
         // The same name and the same size in another folder, or the same disk in another place.
         CHECK(platform::make_folder(root + "/Other"));
         put("Other/E2.mp4", "x");
         put("Series/Film.mkv", std::string(100, 'x'));
-        const auto left = [](app::Films& of, const char* folder, const char* film) {
-            while (!of.where().empty()) of.leave();
-            of.refresh();
-            of.enter(of.lines()[0]);
-            for (const char* const name : {folder, film})
-                for (const auto& l : std::vector<app::Films::Line>(of.lines()))
-                    if (l.name == name && l.folder) of.enter(l);
-                    else if (l.name == name) return l.left_ms;
-            return uint64_t{99};
+        const auto line = [](app::Films& of, const std::string& film) {
+            CHECK(of.show(film));
+            return of.lines()[static_cast<size_t>(of.focus())];
         };
-        CHECK(left(films, "Series", "E2.mp4") == 0);
+        CHECK(line(films, root + "/Series/E2.mp4").left_ms == 0);
         films.at(root + "/Series/E2.mp4", 500000, 1000000, true);
-        CHECK(left(films, "Series", "E2.mp4") == 500000 && left(films, "Other", "E2.mp4") == 0);
-        CHECK(left(films, "Series", "Film.mkv") == 0);
+        CHECK(line(films, root + "/Series/E2.mp4").left_ms == 500000 && line(films, root + "/Other/E2.mp4").left_ms == 0);
+        CHECK(!line(films, root + "/Series/Film.mkv").seen && line(films, root + "/Film.mkv").seen);
         std::filesystem::rename(root, root + "-moved");
         app::Films moved({{root + "-moved", "USB disk 1"}}, "test-films.json");
-        CHECK(left(moved, "Series", "E2.mp4") == 500000 && left(moved, "Other", "E2.mp4") == 0);
+        moved.refresh();
+        CHECK(moved.lines()[0].note == "USB disk 1 / Series");
+        CHECK(line(moved, root + "-moved/Series/E2.mp4").left_ms == 500000 && line(moved, root + "-moved/Other/E2.mp4").left_ms == 0);
         std::filesystem::rename(root + "-moved", root);
-        platform::write_file("test-films.json", "[1,{\"film\":3},{\"film\":\"a\",\"ms\":-1,\"length_ms\":2}]");
+        platform::write_file("test-films.json", "[1,{\"film\":3},{\"film\":\"a\",\"ms\":-1,\"length_ms\":2},{\"film\":\"none\",\"ms\":1,\"length_ms\":2},{\"film\":\"/9\",\"ms\":1,\"length_ms\":2}]");
         app::Films odd(roots, "test-films.json");
         odd.refresh();
-        CHECK(odd.lines().size() == 1);
+        CHECK(odd.lines().size() == 2);
+        CHECK(films.show(root + "/Film.mkv"));
         std::filesystem::remove_all(root);
         films.refresh();
-        CHECK(!films.trouble().empty() && films.lines().empty() && films.where().empty());
+        CHECK(!films.trouble().empty() && films.lines().empty() && films.at_roots());
+        CHECK(look(films, "") == 0);
     }
     platform::remove_file("test-films.json");
+}
+
+void test_experience() {
+    const char* const file = "test-played.json";
+    platform::remove_file(file);
+    stremio::Stream good, bad;
+    good.addon = "A", good.torrent = true;
+    bad.addon = "B";
+    app::Outcome smooth, rough, failed;
+    smooth.started = true, smooth.watched_s = 1200, smooth.mbit_a_second = 14.5, smooth.shown = 28800, smooth.stalls = 1;
+    rough.started = true, rough.watched_s = 300, rough.mbit_a_second = 20, rough.shown = 7000, rough.stalls = 6;
+    failed.gave_up = true;
+    {
+        app::Experience e(file);
+        CHECK(e.lessons().smooth == 0 && e.lessons().rough == 0 && e.lessons().poor.empty());
+        e.add(good, app::Outcome{});  // the user went back
+        e.add(good, smooth);
+        e.add(good, rough);
+        CHECK(e.lessons().smooth == 14.5 && e.lessons().rough == 0);  // one is not enough
+        rough.mbit_a_second = 18;
+        e.add(good, rough);
+        CHECK(e.lessons().rough == 18);
+        app::Outcome glance = smooth;
+        glance.watched_s = 20, glance.mbit_a_second = 50;
+        e.add(good, glance);  // says nothing about the line
+        rough.mbit_a_second = 5;  // less than what played well: the fault of that source
+        e.add(good, rough), e.add(good, rough);
+        CHECK(e.lessons().smooth == 14.5 && e.lessons().rough == 18);
+        stremio::Stream local;
+        local.local = true;
+        for (int i = 0; i < 5; ++i) e.add(local, failed);
+        e.add(bad, failed), e.add(bad, failed);
+        CHECK(e.lessons().poor.empty());
+        e.add(bad, failed);
+        CHECK(e.lessons().poor == std::vector<std::string>{"B / link"});
+    }
+    {
+        app::Experience e(file);
+        CHECK(e.lessons().smooth == 14.5 && e.lessons().poor.size() == 1);
+        for (int i = 0; i < 3; ++i) e.add(bad, smooth);
+        CHECK(e.lessons().poor.empty());  // as many worked
+        app::Outcome light = smooth;
+        light.mbit_a_second = 3;
+        for (int i = 0; i < 200; ++i) e.add(good, light);
+        CHECK(e.lessons().smooth == 3 && e.lessons().rough == 0);  // old ones are forgotten
+    }
+    platform::write_file(file, "[3,{\"source\":1},{\"source\":\"x\",\"started\":true,\"kbit\":-5,\"smooth\":true}]");
+    CHECK(app::Experience(file).lessons().smooth == 0);
+    platform::remove_file(file);
+
+    // What it changes.
+    std::vector<stremio::Stream> all(3);
+    for (size_t i = 0; i < 3; ++i) all[i].url = "u" + std::to_string(i), all[i].addon = "A", all[i].height = 1080;
+    all[0].size = 6750000000, all[1].size = 9000000000, all[2].size = 3000000000;  // 10, 13.3 and 4.4 Mbit/s in 90 minutes
+    all[0].height = all[1].height = 1080, all[2].height = 720;
+    CHECK(stremio::suggested(all, 90, 100e6) == 0 && stremio::suggested(all, 90, 0) == 2);
+    CHECK(stremio::suggested({all[1], all[2]}, 90, 100e6) == 1 && stremio::suggested({all[1], all[2]}, 90, 100e6, {}, {14, 0, {}}) == 0);
+    CHECK(stremio::suggested(all, 90, 100e6, {}, {0, 10, {}}) == 2 && stremio::suggested(all, 90, 0, {}, {11, 0, {}}) == 0);
+    all[0].addon = "B";
+    all[2].size = 6000000000, all[2].height = 1080;
+    CHECK(stremio::suggested(all, 90, 100e6) == 2);
+    CHECK(stremio::suggested(all, 90, 100e6, {}, {0, 0, {"A / link"}}) == 0);
+    all[0].last = true;
+    CHECK(stremio::suggested(all, 90, 100e6, {}, {0, 0, {"B / link"}}) == 0);
 }
 
 void test_streams() {
@@ -2723,6 +2811,7 @@ int main(int argc, char** argv) {
     test_subtitle_files();
     test_names();
     test_films();
+    test_experience();
     test_streams();
     test_subtitle_pictures();
     test_drawing_in_parts();

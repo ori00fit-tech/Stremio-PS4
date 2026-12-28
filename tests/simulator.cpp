@@ -146,6 +146,9 @@ int main(int argc, char** argv) {
     ui::set_console_arabic(std::getenv("ARABIC") != nullptr);
     ui::set_language(settings.now.language);
     app::Shell shell(service, images, font, settings, "simulator");
+    if (const char* const films = std::getenv("FILMS"))  // a folder in place of a disk
+        shell.set_films(std::make_unique<app::Films>(std::vector<app::Films::Root>{{films, "USB disk 1"}}, folder + "/films.json", log));
+    shell.set_experience(std::make_unique<app::Experience>(folder + "/played.json"));
     shell.start();
 
     constexpr int kW = 1920, kH = 1080;
@@ -226,7 +229,16 @@ int main(int argc, char** argv) {
                 usleep(4000);
                 const auto action = shell.take_action();
                 if (action.kind == app::Shell::Action::Kind::AskSearch) shell.search(std::rand() % 2 ? "sintel" : "\u0641\u064a\u0644\u0645");
-                if (action.kind == app::Shell::Action::Kind::Play) {
+                if (action.kind == app::Shell::Action::Kind::AskFilm) shell.search_films(std::rand() % 2 ? "" : "e1");
+                if (action.kind == app::Shell::Action::Kind::Play && action.stream.local) {
+                    const uint64_t to = static_cast<uint64_t>(std::rand() % 1000) * 1000;
+                    shell.film_at(action.stream.url, to, 1000000, true);
+                    if (to > 950000) shell.finished();
+                } else if (action.kind == app::Shell::Action::Kind::Play) {
+                    app::Outcome outcome;
+                    outcome.started = std::rand() % 3 != 0, outcome.gave_up = !outcome.started, outcome.watched_s = 1200, outcome.mbit_a_second = std::rand() % 20;
+                    outcome.stalls = static_cast<uint32_t>(std::rand() % 12), outcome.shown = 28000;
+                    shell.played(outcome);
                     service.play_started(action.stream.url);
                     for (uint64_t ms = 0; ms < 600000; ms += 60000) service.play_at(ms, 700000, false);
                     service.play_ended(std::rand() % 4 == 0);
@@ -265,7 +277,8 @@ int main(int argc, char** argv) {
             std::printf("PLAY '%s' %s, %zu subtitles, from %lu ms on\n", action.title.c_str(), playing.c_str(),
                         action.stream.subtitles.size(), static_cast<unsigned long>(playing_from));
         }
-        if (action.kind == Kind::AskSearch) std::puts("KEYBOARD");
+        if (action.kind == Kind::AskSearch || action.kind == Kind::AskFilm) std::puts("KEYBOARD");
+        if (step.compare(0, 6, "films=") == 0) shell.search_films(step.substr(6));
         if (action.kind == Kind::Tests) std::puts("TESTS");
         if (action.kind == Kind::Exit) std::puts("EXIT");
     }

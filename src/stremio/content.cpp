@@ -193,11 +193,15 @@ double needed_rate(const Stream& s, int minutes) {
     return rate <= 60 ? rate : 0;
 }
 
-int suggested(const std::vector<Stream>& streams, int minutes, double line, const std::vector<std::string>& tried) {
+std::string source_of(const Stream& s) { return s.addon + (s.server ? " / server" : s.torrent ? " / torrent" : " / link"); }
+
+int suggested(const std::vector<Stream>& streams, int minutes, double line, const std::vector<std::string>& tried, const Lessons& lessons) {
     // Until it is measured, what a console has shown to work. Above the second one nothing
-    // has been: heavier films are not suggested, whatever the line.
+    // has been, unless it played well here: heavier films are not suggested, whatever the line.
     constexpr double kUnmeasured = 8, kProven = 12;
-    const double most = line > 0 ? std::min(line * 8 / 1e6 * 0.6, kProven) : kUnmeasured;
+    double most = line > 0 ? std::min(line * 8 / 1e6 * 0.6, std::max(kProven, lessons.smooth)) : std::max(kUnmeasured, lessons.smooth);
+    if (lessons.rough > 0) most = std::min(most, lessons.rough * 0.9);
+    const auto poor = [&](const Stream& s) { return std::find(lessons.poor.begin(), lessons.poor.end(), source_of(s)) != lessons.poor.end(); };
     const auto fits = [&](const Stream& s) {
         const double rate = needed_rate(s, minutes);
         return rate <= 0 ? 1 : rate <= most ? 2 : 0;
@@ -210,6 +214,7 @@ int suggested(const std::vector<Stream>& streams, int minutes, double line, cons
     const auto better = [&](const Stream& a, const Stream& b) {
         if (a.last != b.last) return a.last;
         if (fits(a) != fits(b)) return fits(a) > fits(b);
+        if (poor(a) != poor(b)) return poor(b);
         if (a.height != b.height) return a.height > b.height;
         const bool shared_a = a.server || a.torrent, shared_b = b.server || b.torrent;
         if (shared_a != shared_b) return shared_b;

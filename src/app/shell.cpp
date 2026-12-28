@@ -345,6 +345,10 @@ void Shell::press_films(Button button) {
     if (button == Button::R1) film_at_ = std::min(std::max(0, count - 1), film_at_ + kFilmRows);
     if (film_at_ >= count || (button != Button::Cross && button != Button::Square)) return;
     const Films::Line line = lines[static_cast<size_t>(film_at_)];
+    if (line.search) {
+        if (button == Button::Cross) action_.kind = Action::Kind::AskFilm;
+        return;
+    }
     if (line.folder) {
         if (button == Button::Square) return;
         films_->enter(line);
@@ -356,6 +360,13 @@ void Shell::press_films(Button button) {
     action_.stream = films_->stream(line);
     action_.title = line.name;
     action_.start_ms = button == Button::Square ? 0 : line.left_ms;
+}
+
+void Shell::search_films(const std::string& query) {
+    if (!films_) return;
+    films_->search(query);
+    film_at_ = 0;
+    dirty_ = true;
 }
 
 void Shell::press_settings(Button button) {
@@ -485,7 +496,11 @@ void Shell::play(bool from_start) {
 }
 
 int Shell::suggestion(const stremio::Details& of, const std::vector<std::string>& tried) const {
-    return stremio::suggested(of.streams, stremio::stated_minutes(of.runtime), settings_.now.line_kb * 1000.0, tried);
+    return stremio::suggested(of.streams, stremio::stated_minutes(of.runtime), settings_.now.line_kb * 1000.0, tried, experience_ ? experience_->lessons() : stremio::Lessons{});
+}
+
+void Shell::played(const Outcome& outcome) {
+    if (experience_) experience_->add(played_, outcome);
 }
 
 void Shell::play_another() {
@@ -506,8 +521,13 @@ void Shell::film_at(const std::string& path, uint64_t ms, uint64_t length_ms, bo
 
 void Shell::finished() {
     if (screen_ == Screen::Films) {
+        if (!films_ || film_at_ >= static_cast<int>(films_->lines().size())) return;
+        // From another list to the folder: there is what comes next.
+        const std::string film = films_->lines()[static_cast<size_t>(film_at_)].path;
+        const bool there = films_->show(film);
+        film_at_ = films_->focus();
         const int next = film_at_ + 1;
-        if (!films_ || next >= static_cast<int>(films_->lines().size())) return;
+        if (!there || next >= static_cast<int>(films_->lines().size())) return;
         film_at_ = next;
         return show_message("The next film of this folder. Cross plays it.");
     }
@@ -747,6 +767,11 @@ bool Shell::update(uint64_t now) {
     if (const uint32_t version = library_.version(); version != version_seen_) {
         version_seen_ = version;
         take_content();
+        dirty_ = true;
+    }
+    if (films_ && films_->update()) {
+        film_at_ = 0;
+        if (!films_->trouble().empty() && screen_ == Screen::Films) show_message(films_->trouble());
         dirty_ = true;
     }
     ask_for_rows();
@@ -1195,13 +1220,32 @@ void Shell::draw_settings(Canvas& c) {
     else draw_hints(c, {{"Left/Right", "Change"}, {"Circle", "Back"}});
 }
 
+// "USB disk 1 / Series": each part by itself, for names in another script.
+static std::string folder_text(const std::string& path) {
+    std::string out;
+    for (size_t at = 0; at <= path.size();) {
+        const size_t end = std::min(path.find(" / ", at), path.size());
+        out += line_start() + (at ? " / " : "") + line_start() + isolated(at ? path.substr(at, end - at) : tr(path.substr(0, end)));
+        at = end + 3;
+    }
+    return out;
+}
+
 void Shell::draw_films(Canvas& c) {
-    draw_heading(c, "Films from USB", films_ ? films_->where() : "");
+    draw_heading(c, "Films from USB", !films_ ? "" : films_->in_folder() ? folder_text(films_->where()) : films_->where());
     const int right = c.width() - kMargin - 28;
     const std::vector<Films::Line> none;
     const auto& lines = films_ ? films_->lines() : none;
     if (lines.empty()) {
-        const bool roots = !films_ || films_->where().empty();
+        if (films_ && films_->searching()) {
+            c.text(font_, kMargin, kRowsTop + 60, 34, kMuted, tr("Searching..."));
+            return draw_hints(c, {{"Circle", "Back"}});
+        }
+        const bool roots = !films_ || films_->at_roots();
+        if (!roots && !films_->in_folder()) {
+            c.text(font_, kMargin, kRowsTop + 60, 34, kMuted, tr("No film with these words was found."));
+            return draw_hints(c, {{"Triangle", "Look again"}, {"Circle", "Back"}});
+        }
         c.text(font_, kMargin, kRowsTop + 60, 34, kMuted, tr(roots ? "No USB disk with files was found." : "There is no film in this folder."));
         const char* const help = roots ? "Use exFAT or FAT32: the console does not read NTFS. Films can also be copied into /data/stremio-ps4/films, for example with FTP."
                                        : "MKV, MP4, MOV and TS files are listed. The console cannot play AVI and WebM.";
@@ -1212,19 +1256,22 @@ void Shell::draw_films(Canvas& c) {
     for (int i = first; i < std::min(count, first + kFilmRows); ++i) {
         const Films::Line& l = lines[static_cast<size_t>(i)];
         const int y = draw_line(c, i - first, i == film_at_);
-        c.text(font_, kMargin + 32, y, 30, kText, one_line(font_, films_->where().empty() ? tr(l.name) : l.name), right);
-        std::string more = tr("Folder");
-        if (!l.folder) {
+        c.text(font_, kMargin + 32, y, 30, kText, one_line(font_, films_->at_roots() && (l.folder || l.search) ? tr(l.name) : l.name), right);
+        std::string more = tr(l.search ? "In all folders of the disks" : "Folder");
+        if (!l.folder && !l.search) {
             char size[32];
             if (l.size >= 1000000000) std::snprintf(size, sizeof size, "%.1f GB", static_cast<double>(l.size) / 1e9);
             else std::snprintf(size, sizeof size, "%.0f MB", static_cast<double>(l.size) / 1e6);
-            more = l.size == 0 ? tr("Cannot be read") : size;
+            more = l.size == 0 ? tr("Cannot be read") : isolated(size);
             if (l.left_ms > 0) more = line_start() + more + dot() + tr("left at " + clock_text(l.left_ms) + " of " + clock_text(l.length_ms));
+            if (l.seen) more = line_start() + more + dot() + tr("Seen");
+            if (!l.note.empty()) more = line_start() + more + dot() + folder_text(l.note);
         }
         c.text(font_, kMargin + 32, y + 38, 22, kMuted, more, right);
     }
     const Films::Line& here = lines[static_cast<size_t>(std::min(film_at_, count - 1))];
-    if (here.folder) draw_hints(c, {{"Cross", "Open"}, {"Triangle", "Look again"}, {"Circle", "Back"}});
+    if (here.search) draw_hints(c, {{"Cross", "Search"}, {"Circle", "Back"}});
+    else if (here.folder) draw_hints(c, {{"Cross", "Open"}, {"Triangle", "Look again"}, {"Circle", "Back"}});
     else if (here.left_ms > 0) draw_hints(c, {{"Cross", "Continue from " + clock_text(here.left_ms)}, {"Square", "From the beginning"}, {"Circle", "Back"}});
     else draw_hints(c, {{"Cross", "Play"}, {"Triangle", "Look again"}, {"Circle", "Back"}});
 }

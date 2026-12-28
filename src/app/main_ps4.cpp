@@ -109,6 +109,13 @@ void App::act(const app::Shell::Action& action) {
             if (result == input::KeyboardResult::Failed) shell_->show_message(error);
             break;
         }
+        case Kind::AskFilm: {
+            std::string text, error;
+            const auto result = input::edit_text(ui::tr("A word of the film's name, or nothing for all"), false, text, error, [this] { draw(); });
+            if (result == input::KeyboardResult::Done) shell_->search_films(text);
+            if (result == input::KeyboardResult::Failed) shell_->show_message(error);
+            break;
+        }
         case Kind::AskAddress: {
             std::string error;
             const auto result = input::edit_text(ui::tr("Address of the add-on"), false, address_, error, [this] { draw(); });
@@ -156,7 +163,11 @@ void App::act(const app::Shell::Action& action) {
                 void ended(bool failed) override { library.play_ended(failed); }
                 std::shared_ptr<const stremio::AddonSubtitles> subtitles() override { return library.subtitles(); }
             } keeper(*service_, action.stream.url);
-            if (player_->play(action.stream, action.title, action.start_ms, keeper, action.others)) shell_->finished();
+            const bool seen = player_->play(action.stream, action.title, action.start_ms, keeper, action.others);
+            const app::Outcome& o = player_->outcome();
+            app::logf("play: %s, %lu s watched, %.1f Mbit/s, %u stalls", o.started ? "started" : o.gave_up ? "did not start" : "left", o.watched_s, o.mbit_a_second, o.stalls);
+            shell_->played(o);
+            if (seen) shell_->finished();
             else if (player_->wants_another()) shell_->play_another();
             break;
         }
@@ -211,6 +222,7 @@ int App::run() {
         if (!folder.empty() && platform::make_folder(folder + "/films")) roots.push_back({folder + "/films", "This console"});
         shell_->set_films(std::make_unique<app::Films>(std::move(roots), in("/films.json"), log));
     }
+    shell_->set_experience(std::make_unique<app::Experience>(in("/played.json")));
     if (!crash_report_.empty()) shell_->show_message("The last run ended with an error. The report is in the log.");
     if (folder.empty()) shell_->show_message("No folder can be written to: nothing is kept.");
     if (folder.compare(0, 6, "/data/") != 0 && !folder.empty())

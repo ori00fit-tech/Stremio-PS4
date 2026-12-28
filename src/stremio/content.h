@@ -84,11 +84,22 @@ int stated_minutes(const std::string& runtime);  // "24 min", "1h 32min"; 0: not
 // do not fit each other: the size is that of a whole season then.
 double needed_rate(const Stream& stream, int minutes);
 
+// An add-on and the way its films come: one add-on can have good links and poor torrents.
+std::string source_of(const Stream& stream);
+
+// What films that were played before have shown, in megabits a second; 0: nothing.
+struct Lessons {
+    double smooth = 0;  // the most that played well
+    double rough = 0;   // from here on films stopped again and again
+    std::vector<std::string> poor;  // source_of() those that mostly did not start
+};
+
 // The one to begin with, -1 when too little is known. Only by rules, in this order: the one
-// of last time; what the line can carry; the larger picture; no torrent; more who share it;
+// of last time; what the line can carry; not one of a poor source; the larger picture; no torrent; more who share it;
 // the smaller file. `line` is what torrents brought before, in bytes a second, 0: not known.
 // `tried` are addresses that are not wanted again.
-int suggested(const std::vector<Stream>& streams, int minutes, double line, const std::vector<std::string>& tried = {});
+int suggested(const std::vector<Stream>& streams, int minutes, double line, const std::vector<std::string>& tried = {},
+              const Lessons& lessons = {});
 
 enum class StreamOrder { Best, Smallest, AsListed };
 // Those that cannot be played come last, and just before them the pictures that are too

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "app/button.h"
+#include "app/experience.h"
 #include "app/films.h"
 #include "app/settings.h"
 #include "stremio/library.h"
@@ -20,7 +21,7 @@ class Shell {
 public:
     // What the shell cannot do itself.
     struct Action {
-        enum class Kind { None, AskSearch, AskAddress, ReadAddress, AskServer, Play, Tests, Exit } kind = Kind::None;
+        enum class Kind { None, AskSearch, AskAddress, ReadAddress, AskServer, AskFilm, Play, Tests, Exit } kind = Kind::None;
         stremio::Stream stream;  // Play
         std::string title;       // Play: for the player's screen
         uint64_t start_ms = 0;   // Play
@@ -41,6 +42,9 @@ public:
     void finished();
     // The last Play did not start, and the user wants the next best source.
     void play_another();
+    // What became of the last Play: for the next suggestion.
+    void played(const Outcome& outcome);
+    void set_experience(std::unique_ptr<Experience> experience) { experience_ = std::move(experience); }
     // Where films that are files may be. Without it there is no such screen content.
     void set_films(std::unique_ptr<Films> films) { films_ = std::move(films); }
     // Of the file that is being played.
@@ -49,6 +53,8 @@ public:
     void set_data_note(const std::string& text) { data_note_ = text; }
     // The text the user typed for AskSearch.
     void search(const std::string& query);
+    // The same for AskFilm; "" for all films.
+    void search_films(const std::string& query);
     // The address of an add-on: typed for AskAddress, or from the file for ReadAddress.
     void check_addon(const std::string& address);
     // The address of the streaming server, typed for AskServer; "" for none.
@@ -162,6 +168,7 @@ private:
     std::vector<std::string> tried_;  // addresses of this title that did not start
     bool from_start_ = false;    // the last Play
     std::string data_note_;
+    std::unique_ptr<Experience> experience_;
     std::unique_ptr<Films> films_;
     int film_at_ = 0;
     stremio::Stream played_;     // last

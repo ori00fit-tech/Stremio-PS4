@@ -17,6 +17,7 @@
 #include "player/converter_ps4.h"
 #include "player/engine_ps4.h"
 #include "stremio/content.h"
+#include "app/experience.h"
 #include "torrent/torrent.h"
 #include "ui/display_ps4.h"
 
@@ -46,6 +47,8 @@ public:
     // Returns when the user stops it or it ends; true when it was seen to its end.
     // `others`: there are more sources to offer when this one does not start.
     bool play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms, Listener& listener, bool others = false);
+    // What became of the last one.
+    const Outcome& outcome() const { return outcome_; }
     // The user left the last one for another source.
     bool wants_another() const { return another_; }
 
@@ -132,6 +135,7 @@ private:
     bool facts_open_ = false, facts_drawn_ = false;
     std::vector<uint32_t> facts_pixels_, under_facts_;
     uint64_t first_picture_ms_ = 0;
+    Outcome outcome_;
     double draw_ms_ = 0;     // for the colours of a picture, of late
     bool tone_mapped_ = false;
     uint64_t download_at_us_ = 0;  // when the chosen file is to be fetched, 0: no more
