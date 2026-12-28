@@ -20,6 +20,8 @@ struct PlayerBar {
     std::string sound, subtitles;          // names of what is chosen
     int speed = 100;                       // percent
     bool sources = false;                  // there may be others
+    std::string chapter;                   // "2/12: Name"
+    std::vector<uint64_t> marks;           // ms, where chapters begin
 };
 constexpr int kPlayerBar = 190;
 
@@ -59,6 +61,9 @@ std::vector<std::pair<std::string, std::string>> facts_lines(const PlayerFacts& 
 std::string speed_text(int percent);
 // Fills a canvas of the size above.
 void draw_player_facts(ui::Canvas& c, const ui::Font& font, const PlayerFacts& facts);
+
+// Over the picture, above the place of subtitles: "Up  Skip the opening".
+void draw_skip(ui::Canvas& c, const ui::Font& font, const std::string& what);
 
 // Covers the lowest kPlayerBar rows completely.
 void draw_player_bar(ui::Canvas& c, const ui::Font& font, const PlayerBar& bar);

@@ -25,6 +25,12 @@ struct Track {
     bool pictures = false;  // subtitles that are drawn, not written
 };
 
+// A part of the film, as the file names it.
+struct Chapter {
+    int64_t start_us = 0, end_us = 0;  // end 0: not said
+    std::string title;
+};
+
 struct MediaInfo {
     uint64_t duration_us = 0;  // 0 when unknown
     VideoCodec codec = VideoCodec::H264;
@@ -39,6 +45,7 @@ struct MediaInfo {
     int64_t picture_us = 0;  // how long one lasts, 0 when unknown
     bool hdr = false;
     bool hlg = false;  // that kind of HDR, otherwise PQ
+    std::vector<Chapter> chapters;  // not checked
 };
 
 // One compressed picture: Annex B, starting with an access unit delimiter.

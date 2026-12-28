@@ -28,6 +28,7 @@ using State = player::VideoPlayer::State;
 constexpr uint64_t kSecond = 1000 * 1000;
 constexpr uint64_t kBarTime = 4 * kSecond;
 constexpr uint64_t kFirstSubtitles = 2 * kSecond, kBetterSubtitles = 4 * kSecond, kLateSubtitles = 15 * kSecond;
+constexpr uint64_t kSkipShown = 12 * 1000;  // ms
 constexpr uint64_t kPauseScreen = 600 * 1000;
 constexpr uint64_t kLineCheck = 10 * kSecond;
 constexpr uint64_t kSeekDelay = 400 * 1000;  // also before fetching subtitles
@@ -80,6 +81,7 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
     sounds_ = {};
     sources_ = {};
     playing_ = stream.url;
+    chapters_ = {};
     picked_.clear();
     listener_ = &listener;
     translation_name_ = title;
@@ -251,6 +253,8 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
                 app::logf("play: first picture after %lu ms, %s, %ux%u%s, %lu sound, %lu subtitle tracks",
                           (now - opened_at) / 1000, i.format.c_str(), i.width, i.height, i.hdr ? " HDR" : "",
                           static_cast<unsigned long>(i.audio.size()), static_cast<unsigned long>(i.subtitles.size()));
+                chapters_ = Chapters(i.chapters, player_.duration_ms());
+                if (!i.chapters.empty()) app::logf("play: %lu chapters, %lu of use", static_cast<unsigned long>(i.chapters.size()), static_cast<unsigned long>(chapters_.marks().size()));
                 canvas.rect(0, 0, canvas.width(), canvas.height(), 0);
                 about_.background.reset();  // some megabytes, not needed any more
                 wrong_ = !stream.local && far_too_short(player_.duration_ms(), about_.minutes, !about_.episode.empty());
@@ -314,6 +318,9 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             const std::string text = player_.subtitle();
             if (!text.empty()) draw_subtitle(canvas, font_, text, ui::kMargin, 0, canvas.width() - 2 * ui::kMargin, bottom,
                                               settings_.subtitle_size, false, subtitle_color(settings_), settings_.subtitle_box);
+            // For its first seconds, and later with the bar.
+            const auto skip = chapters_.skip_at(player_.position_ms());
+            if (*skip.what && target_ms_ < 0 && !menu_open() && (bar || player_.position_ms() < skip.from_ms + kSkipShown)) draw_skip(canvas, font_, skip.what);
         }
         // A moment later: many pauses are short, and a jump brings another picture.
         if (!started || !player_.paused()) paused_at_us_ = 0;
@@ -340,6 +347,8 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             b.subtitles = subtitles_name();
             b.speed = player_.speed();
             b.sources = !local_;
+            b.chapter = chapters_.name_at(b.position_ms);
+            b.marks = chapters_.marks();
             b.note = wrong_ ? (others_ ? "This is much shorter than the film. R3: another source" : "This is much shorter than the film") : line_away_ ? "Waiting for the network..." : verdict_ != SourceWatch::Verdict::Fine ? "This source is too slow for the film. R3: another source" : now < notice_until_us_ ? notice_ : !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : !latest.empty() ? latest : local_ ? "Waiting for the disk..." : "Waiting for the network...";
             draw_player_bar(canvas, font_, b);
             bar_drawn_at = now;
@@ -469,6 +478,12 @@ void PlayerScreen::press(uint32_t pressed) {
     if (pressed & ORBIS_PAD_BUTTON_CROSS) player_.set_paused(!player_.paused());
     if (pressed & ORBIS_PAD_BUTTON_LEFT) jump(-10000);
     if (pressed & ORBIS_PAD_BUTTON_RIGHT) jump(10000);
+    if (pressed & (ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN)) {
+        const auto from = target_ms_ >= 0 ? static_cast<uint64_t>(target_ms_) : player_.position_ms();
+        const auto skip = chapters_.skip_at(from);
+        const int64_t to = pressed & ORBIS_PAD_BUTTON_DOWN ? chapters_.previous(from) : *skip.what ? static_cast<int64_t>(skip.to_ms) : chapters_.next(from);
+        if (to >= 0) jump_to(to);
+    }
     if (pressed & ORBIS_PAD_BUTTON_L1) jump(-60000);
     if (pressed & ORBIS_PAD_BUTTON_R1) jump(60000);
     if (pressed & (ORBIS_PAD_BUTTON_L2 | ORBIS_PAD_BUTTON_R2)) {
@@ -483,10 +498,13 @@ void PlayerScreen::press(uint32_t pressed) {
 
 // Several presses add up to one jump: each one costs a request.
 void PlayerScreen::jump(int64_t ms) {
+    jump_to((target_ms_ >= 0 ? target_ms_ : static_cast<int64_t>(player_.position_ms())) + ms);
+}
+
+void PlayerScreen::jump_to(int64_t ms) {
     const auto length = static_cast<int64_t>(player_.duration_ms());
     if (length == 0) return;
-    const int64_t from = target_ms_ >= 0 ? target_ms_ : static_cast<int64_t>(player_.position_ms());
-    target_ms_ = std::clamp<int64_t>(from + ms, 0, std::max<int64_t>(0, length - 5000));
+    target_ms_ = std::clamp<int64_t>(ms, 0, std::max<int64_t>(0, length - 5000));
     target_set_us_ = platform::now_us();
 }
 

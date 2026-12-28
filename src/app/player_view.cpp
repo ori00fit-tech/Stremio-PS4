@@ -107,6 +107,8 @@ void draw_player_bar(Canvas& c, const Font& font, const PlayerBar& bar) {
         const auto at = static_cast<int>(static_cast<uint64_t>(track) * std::min(bar.position_ms, bar.duration_ms) /
                                          bar.duration_ms);
         c.rect(kMargin, top + 72, at, 8, kAccent);
+        for (const uint64_t mark : bar.marks)
+            if (mark < bar.duration_ms) c.rect(kMargin + static_cast<int>(static_cast<uint64_t>(track) * mark / bar.duration_ms) - 1, top + 72, 3, 8, kBackground);
         c.rect(kMargin + at - 4, top + 64, 8, 24, bar.seeking ? kBusy : kText);
     }
     if (arabic()) c.mirror(0, width);
@@ -124,7 +126,26 @@ void draw_player_bar(Canvas& c, const Font& font, const PlayerBar& bar) {
     if (bar.sources) hint("R3", "Sources", 100);
     hint("Options", "Details", 100);
     hint("Circle", "Stop", 100);
-    if (!bar.note.empty()) c.text(font, kMargin, top + 164, 24, kBusy, tr(bar.note), right);
+    if (!bar.note.empty()) {
+        c.text(font, kMargin, top + 164, 24, kBusy, tr(bar.note), right);
+    } else if (!bar.chapter.empty()) {
+        x = c.text(font, kMargin, top + 164, 24, kText, tr("Up/Down"));
+        c.text(font, x + 10, top + 164, 24, kMuted, line_start() + tr("Chapter") + " " + isolated(bar.chapter), right);
+    }
+    c.no_mirror();
+}
+
+void draw_skip(Canvas& c, const Font& font, const std::string& what) {
+    constexpr int kHigh = 60, kPad = 28, kAboveBar = 220;  // room for three lines of subtitles
+    const std::string button = tr("Up"), text = tr(what);
+    const int wide = Canvas::measure(font, 26, button) + 14 + Canvas::measure(font, 26, text) + 2 * kPad;
+    const int y = c.height() - kPlayerBar - kAboveBar - kHigh;
+    if (arabic()) c.mirror(0, c.width());
+    int x = c.width() - kMargin - wide;
+    c.rect(x, y, wide, kHigh, kBackground);
+    c.rect(x, y + kHigh - 4, wide, 4, kAccent);
+    x = c.text(font, x + kPad, y + 39, 26, kText, button);
+    c.text(font, x + 14, y + 39, 26, kText, text);
     c.no_mirror();
 }
 

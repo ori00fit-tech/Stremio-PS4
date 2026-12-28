@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "app/chapters.h"
 #include "app/player_view.h"
 #include "app/settings.h"
 #include "app/sound_menu.h"
@@ -154,6 +155,7 @@ private:
     void press(uint32_t pressed);
     void press_menu(uint32_t pressed);
     void jump(int64_t ms);
+    void jump_to(int64_t ms);
     void open_sounds();
     void open_sources();
     bool menu_open() const { return menu_.is_open() || sounds_.is_open() || sources_.is_open(); }
@@ -217,6 +219,7 @@ private:
     SoundMenu sounds_;  // never two of them
     SourceMenu sources_;
     std::string playing_, picked_;  // addresses
+    Chapters chapters_;
     Listener* listener_ = nullptr;  // while something plays
     SubtitleChoice subtitles_;       // what is shown
     bool subtitles_decided_ = false; // by the user, or found in the language of last time

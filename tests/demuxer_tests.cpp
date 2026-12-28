@@ -197,6 +197,11 @@ void test_tracks(FileIo& io) {
               info.audio[1].supported && info.subtitles[0].language == "eng" && info.subtitles[1].supported,
           "tracks: description");
 
+    check(info.chapters.size() == 3, "tracks: chapters");
+    if (info.chapters.size() == 3)
+        check(std::llabs(info.chapters[0].start_us) < 30000 && info.chapters[1].title == "Opening" && std::llabs(info.chapters[1].start_us - 4000000) < 30000 && std::llabs(info.chapters[1].end_us - 16000000) < 30000,
+              "tracks: the second chapter");
+
     // Swings through zero during one beep of 0.1 s, and the subtitles.
     const auto run = [&](int audio, int subtitles, int64_t from, std::vector<player::Cue>& cues) {
         check(demuxer.select(audio, subtitles) && demuxer.seek(from), "tracks: select");

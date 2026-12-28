@@ -16,6 +16,7 @@
 #include "app/films.h"
 #include "app/m0_screen.h"
 #include "app/log_text.h"
+#include "app/chapters.h"
 #include "app/sound_menu.h"
 #include "app/source_menu.h"
 #include "player/stretch.h"
@@ -3863,6 +3864,36 @@ void test_sound_menu(const ui::Font& font, const char* preview_dir) {
     CHECK(menu.chosen() == -1);
 }
 
+void test_chapters() {
+    using app::Chapters;
+    const auto chapter = [](int from_s, int to_s, const char* title) { return player::Chapter{from_s * 1000000ll, to_s * 1000000ll, title}; };
+    const std::string none;
+    CHECK(Chapters().empty() && Chapters().next(5) == -1 && Chapters().previous(5) == -1 && Chapters().name_at(5).empty() && Chapters().skip_at(5).what == none);
+    CHECK(Chapters({chapter(0, 1400, "Film")}, 1400000).empty());  // the whole
+    const Chapters c({chapter(120, 210, "Opening"), chapter(0, 120, "Part A"), chapter(210, 1200, ""), chapter(1200, 1290, "[ED]"), chapter(1290, 1400, "Preview\n2")}, 1400000);
+    CHECK(c.marks() == (std::vector<uint64_t>{120000, 210000, 1200000, 1290000}));
+    CHECK(c.name_at(0) == "1/5: Part A" && c.name_at(120000) == "2/5: Opening" && c.name_at(500000) == "3/5" && c.name_at(1399000) == "5/5: Preview 2");
+    CHECK(c.next(0) == 120000 && c.next(120000) == 210000 && c.next(1300000) == -1);
+    CHECK(c.previous(130000) == 120000 && c.previous(121000) == 0 && c.previous(50000) == 0 && c.previous(0) == 0);
+    CHECK(c.skip_at(119999).what == none && c.skip_at(120000).what == std::string("Skip the opening") && c.skip_at(120000).to_ms == 210000 && c.skip_at(130000).from_ms == 120000);
+    CHECK(c.skip_at(207000).what == none && c.skip_at(210000).what == none && c.skip_at(1200000).what == std::string("Skip the credits") && c.skip_at(1300000).what == none);
+    // By the whole name only, and only what can be one.
+    const auto offers = [&](const char* name, int seconds) { return Chapters({chapter(0, 60, "A"), chapter(60, 60 + seconds, name), chapter(60 + seconds, 1400, "B")}, 1400000).skip_at(61000).what != none; };
+    for (const char* name : {"OP", "Intro", "Opening 1", "- opening credits -", "Recap", "End Credits", "G\u00e9n\u00e9rique", "\u0627\u0644\u0645\u0642\u062f\u0645\u0629"}) CHECK(offers(name, 90));
+    for (const char* name : {"Chapter 2", "Introduction", "The Opening of the Door", "Operation", "Education", "", "12"}) CHECK(!offers(name, 90));
+    CHECK(!offers("Intro", 5) && !offers("Intro", 900));
+    // Files with nonsense in them.
+    const Chapters odd({chapter(-5, 10, "x"), chapter(0, 0, "y"), chapter(600, 500, "z"), chapter(9000, 9100, "after the end"), chapter(300, 900, "over the next")}, 1400000);
+    CHECK(odd.marks() == (std::vector<uint64_t>{300000, 600000}) && odd.name_at(10) == "1/3: y" && odd.next(700000) == -1);
+    std::vector<player::Chapter> many;
+    for (int i = 0; i < 5000; ++i) many.push_back(chapter(i * 2, i * 2 + 2, "n"));
+    CHECK(Chapters(many, 0).marks().size() == 299);
+    const Chapters late({player::Chapter{21000, 4021000, "A"}, player::Chapter{4021000, 60021000, "B"}}, 60000);
+    CHECK(late.marks() == std::vector<uint64_t>{4021} && late.name_at(0) == "1/2: A");
+    // The credits are the last: to the end.
+    CHECK(Chapters({chapter(0, 1300, "A"), chapter(1300, 0, "Credits")}, 1400000).skip_at(1310000).to_ms == 1400000);
+}
+
 void test_source_menu(const ui::Font& font, const char* preview_dir) {
     using app::Button;
     app::SourceMenu menu;
@@ -3988,9 +4019,11 @@ void test_screens(const char* preview_dir) {
         app::PlayerBar bar;
         bar.title = "Film", bar.position_ms = 65000, bar.duration_ms = 7200000;
         bar.sound = "Japanese, [Group-name]_AAC (1/3) and more", bar.subtitles = "Chinese (traditional)", bar.speed = 125, bar.sources = true;
+        bar.chapter = "2/5: Opening", bar.marks = {600000, 690000, 3000000};
         for (const char* language : {"en", "ar"}) {
             ui::set_language(language);
             app::draw_player_bar(c, both, bar);
+            app::draw_skip(c, both, "Skip the opening");
             if (preview_dir) write_ppm(std::string(preview_dir) + "/bar-" + language + ".ppm", c);
         }
         ui::set_language("");
@@ -4123,6 +4156,7 @@ int main(int argc, char** argv) {
     test_web();
     test_patience();
     test_request_queue();
+    test_chapters();
     test_files();
     test_images();
     test_screens(argc > 1 ? argv[1] : nullptr);

@@ -238,6 +238,14 @@ bool Demuxer::Impl::open(MediaIo& media_io, const std::string& address) {
     if (audio < 0 && std::strncmp(format->iformat->name, "matroska", 8) == 0) start_us = 0;
     info.duration_us = format->duration > 0 ? static_cast<uint64_t>(format->duration) : 0;
     info.format = format->iformat->name;
+    info.chapters.clear();
+    for (unsigned i = 0; i < format->nb_chapters; ++i) {
+        const AVChapter& c = *format->chapters[i];
+        if (c.start == AV_NOPTS_VALUE || c.time_base.num <= 0 || c.time_base.den <= 0) continue;
+        const AVDictionaryEntry* const title = av_dict_get(c.metadata, "title", nullptr, 0);
+        info.chapters.push_back({av_rescale_q(c.start, c.time_base, kMicroseconds) - start_us,
+                                 c.end == AV_NOPTS_VALUE ? 0 : av_rescale_q(c.end, c.time_base, kMicroseconds) - start_us, title ? title->value : ""});
+    }
     return open_video() && open_audio();
 }
 
