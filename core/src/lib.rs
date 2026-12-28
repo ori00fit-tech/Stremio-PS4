@@ -927,7 +927,7 @@ mod tests {
         }
         if url.ends_with("/meta/movie/tt2285752.json") {
             return (200, r#"{"meta":{"id":"tt2285752","type":"movie","name":"A film","description":"Text","runtime":"90 min",
-                "links":[{"name":"7.5","category":"imdb","url":"https://imdb.com/"},{"name":"Drama","category":"Genres","url":"stremio:///x"}]}}"#);
+                "links":[{"name":"7.5","category":"imdb","url":"https://imdb.com/"},{"name":"Drama","category":"Genres","url":"stremio:///x"},{"name":"An actor","category":"Cast","url":"stremio:///y"}]}}"#);
         }
         if url.contains("cdn.jsdelivr.net") && url.ends_with("/stream/movie/tt2285752.json") {
             return (200, r#"{"streams":[{"infoHash":"0123456789012345678901234567890123456789","name":"T"},
@@ -1218,6 +1218,7 @@ mod tests {
         let details = earlier("details");
         assert_eq!(details["resume_ms"], 0);
         assert_eq!((&details["rating"], &details["genres"][0]), (&"7.5".into(), &"Drama".into()));
+        assert_eq!(details["cast"], serde_json::json!(["An actor"]));
         let streams = details["streams"].as_array().unwrap();
         assert_eq!(streams.len(), 4);
         // The playable ones come first. The torrent comes from the server at home.

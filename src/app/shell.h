@@ -123,6 +123,7 @@ private:
     // What add-ons there are decides which rows the home screen has.
     void notice_new_rows();
     void open_title(const stremio::Item& item);
+    void show_title(const stremio::Item& item, const std::string& video);
     void close_title();
     void load_title_again();  // what did not come
     bool title_failed() const;
@@ -138,6 +139,17 @@ private:
     void draw_title(ui::Canvas& c);
     std::shared_ptr<const ui::Image> backdrop();
     std::string title_facts() const;  // year, length, rating, genres
+    std::string backdrop_url() const;
+    // The page of a film or a chosen episode: buttons, and titles like it. The list of
+    // sources is one of the buttons.
+    enum class Choice { Play, FromStart, Sources, Keep };
+    std::vector<Choice> choices() const;
+    void press_front(Button button);
+    void press_streams(Button button);
+    void keep_title();  // in the library, or not
+    void to_front();    // with the focus on "Play"
+    void find_similar();
+    void draw_front(ui::Canvas& c);
     void draw_streams(ui::Canvas& c, int y);
     void draw_episodes(ui::Canvas& c, int y);
     void draw_menu(ui::Canvas& c);
@@ -178,6 +190,13 @@ private:
     std::shared_ptr<const stremio::Details> details_;
     std::string episode_;         // id of the chosen one
     std::string episode_name_;
+    std::vector<stremio::Item> before_;  // titles that led to this one
+    bool sources_open_ = false, on_similar_ = false;
+    int choice_at_ = 0, similar_at_ = 0;
+    double similar_shift_ = 0;
+    std::vector<stremio::Item> similar_;
+    std::shared_ptr<const stremio::Catalogs> similar_from_;
+    std::string similar_to_;
     std::vector<int> seasons_;
     size_t season_ = 0;
     int episode_at_ = 0, stream_at_ = 0;

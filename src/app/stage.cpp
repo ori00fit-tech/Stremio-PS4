@@ -51,7 +51,7 @@ void Stage::prepare(int width, int height) {
     made_rows_ += kRowsAtOnce;
     if (from_right_) c.mirror(0, width);
     c.image(0, 0, *made_from_);
-    c.shade(0, 0, width * 3 / 4, height, ui::kBackground, 235, 0, true);
+    c.shade(0, 0, width * 9 / 10, height, ui::kBackground, 235, 0, true);
     c.shade(0, 0, width, height / 2, ui::kBackground, 70, 90);
     c.shade(0, height / 2, width, height - height / 2, ui::kBackground, 90, 245);
     changed_ = true;

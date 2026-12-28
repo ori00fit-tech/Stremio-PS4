@@ -1636,7 +1636,7 @@ void test_words() {
             files.push_back("src/app/" + name);
     CHECK(files.size() >= 18);
     // Names, and texts for the log or for other programs.
-    const std::vector<std::string> not_shown{"PerDay", "Stremio", "Options", "English", "System Volume Information", "BitTorrent protocol", "Content-Type", "Local Files", "Open Films", "OpenSubtitles v3",
+    const std::vector<std::string> not_shown{"PerDay", "Cast", "Stremio", "Options", "English", "System Volume Information", "BitTorrent protocol", "Content-Type", "Local Files", "Open Films", "OpenSubtitles v3",
                                              "Playback", "YouTube", "Videodec2 functions", "Videodec2 handle"};
     int seen = 0, missing = 0;
     for (const std::string& name : files) {
@@ -2156,6 +2156,7 @@ public:
         auto d = std::make_shared<stremio::Details>();
         d->id = id;
         d->type = type;
+        d->genres = genres_;
         d->video = type == "movie" ? id : video;
         d->name = "\u0641\u064A\u0644\u0645 " + id;
         d->runtime = "1h 40min";
@@ -2232,6 +2233,7 @@ public:
         details_ = d;
         ++version_;
     }
+    std::vector<std::string> genres_;
     std::string poster_, background_;
     uint64_t resume = 0;
     std::shared_ptr<const stremio::Catalogs> board() const override { return board_; }
@@ -2594,10 +2596,13 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         auto action = shell.take_action();
         CHECK(action.kind == Kind::Play && action.stream.url == "https://a/film.mp4");
         CHECK(shell.take_action().kind == Kind::None);
-        shell.press(Button::Down);
+        // The list of sources is behind the second button.
+        for (const Button b : {Button::Right, Button::Cross, Button::Down}) shell.press(b);
+        shell.draw(c);
         shell.press(Button::Cross);  // a torrent
         CHECK(shell.take_action().kind == Kind::None);
         // The series next to it, second season, third episode.
+        shell.press(Button::Circle);
         shell.press(Button::Circle);
         for (const Button b : {Button::Right, Button::Cross}) shell.press(b);
         settle(shell);
@@ -2714,10 +2719,10 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.press(Button::Square);
         action = shell.take_action();
         CHECK(action.kind == Kind::Play && action.start_ms == 0);
-        for (const Button b : {Button::Down, Button::Cross}) shell.press(b);  // that of last time is the first
+        for (const Button b : {Button::Right, Button::Right, Button::Cross, Button::Down, Button::Cross}) shell.press(b);  // that of last time is the first
         CHECK(shell.take_action().stream.url == "https://a/film.mp4");
         // The series opens at its episode; Circle leads to the list of episodes, there.
-        for (const Button b : {Button::Circle, Button::Right, Button::Cross}) shell.press(b);
+        for (const Button b : {Button::Circle, Button::Circle, Button::Right, Button::Cross}) shell.press(b);
         settle(shell);
         CHECK(library.details()->video == "v12");
         shell.press(Button::Cross);
@@ -2900,12 +2905,13 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
             other.press(Button::Cross);
             library.answer(streams);
             settle(other);
+            for (const Button b : {Button::Right, Button::Cross}) other.press(b);
             other.draw(c);
             if (preview_dir) write_ppm(std::string(preview_dir) + "/tested.ppm", c);
             other.press(Button::Cross);
             CHECK(other.take_action().stream.url == "https://a/720");
         }
-        shell.press(Button::Down);  // the 720p one
+        for (const Button b : {Button::Right, Button::Cross, Button::Down}) shell.press(b);  // the 720p one
         streams.push_back(stream("1080p, large", "https://b/1080", 1080, 5000000000));
         library.answer(streams);
         settle(shell);
@@ -2919,6 +2925,61 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         shell.press(Button::Up);
         shell.press(Button::Cross);
         CHECK(shell.take_action().stream.url == "https://a/w");
+    }
+    {
+        // Titles like this one, of the lists that are there: most in common first.
+        FakeLibrary library;
+        library.genres_ = {"Crime", "Drama", "Mystery"};
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        std::vector<stremio::Item> items;
+        const auto add = [&](const char* id, const char* type, std::vector<std::string> genres, const char* poster = "https://i/p") {
+            stremio::Item item;
+            item.id = id, item.type = type, item.name = id, item.poster = poster, item.genres = std::move(genres);
+            items.push_back(item);
+        };
+        add("this", "movie", {"Crime", "Drama", "Mystery"});
+        add("two", "movie", {"Drama", "Crime"});
+        add("one", "movie", {"Drama"});
+        add("show", "series", {"Crime", "Drama"});
+        add("all", "movie", {"Mystery", "Crime", "Drama"});
+        add("all", "movie", {"Mystery", "Crime", "Drama"});
+        add("bare", "movie", {"Mystery", "Crime"}, "");
+        stremio::Catalogs lists;
+        lists.rows.resize(1);
+        lists.rows[0].items = items;
+        stremio::Details to;
+        to.id = "this", to.type = "movie", to.genres = library.genres_;
+        const auto found = stremio::similar_titles(to, lists, 9);
+        CHECK(found.size() == 2 && found[0].id == "all" && found[1].id == "two");
+        CHECK(stremio::similar_titles(to, lists, 1).size() == 1);
+        library.watch(items);
+        settle(shell);
+        shell.press(Button::Cross);
+        settle(shell);
+        shell.draw(c);
+        // To one of them and on to another, and back the same way.
+        for (const Button b : {Button::Down, Button::Right, Button::Right, Button::Cross}) shell.press(b);
+        settle(shell);
+        shell.draw(c);
+        CHECK(library.details()->id == "two");
+        for (const Button b : {Button::Down, Button::Cross}) shell.press(b);
+        settle(shell);
+        CHECK(library.details()->id == "this");
+        for (const char* id : {"two", "this"}) {
+            shell.press(Button::Circle);
+            settle(shell);
+            CHECK(library.details()->id == id);
+        }
+        // The play button takes the recommended one, also after a look at the list.
+        for (const Button b : {Button::Right, Button::Cross, Button::Circle, Button::Left, Button::Cross}) shell.press(b);
+        CHECK(shell.take_action().stream.url == "https://a/film.mp4");
+        // And out of the page.
+        shell.press(Button::Circle);
+        const int closed = library.closed;
+        shell.press(Button::Circle);  // on the lists already
+        CHECK(library.closed == closed);
     }
     {
         // Films from USB.

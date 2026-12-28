@@ -82,7 +82,7 @@ struct Item<'a> {
     runtime: Option<&'a str>,
     rating: Option<&'a str>,
     /// Its beginning: there are thousands of these.
-    description: Option<&'a str>,
+    description: Option<Cow<'a, str>>,
     genres: Vec<&'a str>,
 }
 
@@ -99,6 +99,7 @@ pub struct Details<'a> {
     runtime: Option<&'a str>,
     rating: Option<&'a str>,
     genres: Vec<&'a str>,
+    cast: Vec<&'a str>,
     description: Option<&'a str>,
     poster: Option<&'a Url>,
     background: Option<&'a Url>,
@@ -122,6 +123,10 @@ struct Video<'a> {
     episode: u32,
     released: Option<String>,
     watched: bool,
+    /// Only while episodes are chosen, or of the chosen one: with the streams this is told
+    /// again for every add-on that answers.
+    overview: Option<Cow<'a, str>>,
+    thumbnail: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -280,9 +285,14 @@ fn links<'a>(meta: &'a MetaItemPreview, category: &'a str) -> impl Iterator<Item
     meta.links.iter().filter(move |l| l.category == category).map(|l| l.name.as_str())
 }
 
-/// At most `most` characters.
-fn beginning(text: &str, most: usize) -> &str {
-    text.char_indices().nth(most).map_or(text, |(end, _)| &text[..end])
+/// About `most` characters, whole words.
+fn beginning(text: &str, most: usize) -> Cow<'_, str> {
+    let Some((end, _)) = text.char_indices().nth(most) else {
+        return text.into();
+    };
+    let cut = &text[..end];
+    let cut = cut.rfind(char::is_whitespace).map_or(cut, |space| cut[..space].trim_end());
+    format!("{cut}...").into()
 }
 
 impl<'a> Item<'a> {
@@ -596,7 +606,9 @@ fn fill<'a>(view: &mut Details<'a>, meta: &'a MetaItem) {
     view.runtime = preview.runtime.as_deref();
     view.rating = links(preview, IMDB_LINK_CATEGORY).next();
     view.genres = links(preview, GENRES_LINK_CATEGORY).collect();
+    view.cast = links(preview, "Cast").take(4).collect();
     view.description = preview.description.as_deref();
+    let chosen = view.video;
     view.poster = preview.poster.as_ref();
     view.background = preview.background.as_ref();
     view.videos = meta
@@ -611,8 +623,36 @@ fn fill<'a>(view: &mut Details<'a>, meta: &'a MetaItem) {
                 episode,
                 released: v.released.map(|d| d.format("%Y-%m-%d").to_string()),
                 watched: false,
+                overview: v.overview.as_deref().filter(|_| chosen.map_or(true, |id| id == v.id)).map(|text| beginning(text, 220)),
+                thumbnail: v.thumbnail.as_deref().filter(|_| chosen.map_or(true, |id| id == v.id)),
             }
         })
         .collect();
     view.videos.sort_by_key(|v| (v.season == 0, v.season, v.episode)); // specials last
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_words() {
+        assert_eq!(beginning("Short", 10), "Short");
+        assert_eq!(beginning("One two three", 9), "One two...");
+        assert_eq!(beginning("\u{645}\u{631}\u{62d}\u{628}\u{627}", 3), "\u{645}\u{631}\u{62d}...");
+    }
+
+    #[test]
+    fn episodes_tell_what_is_shown() {
+        let meta: MetaItem = serde_json::from_value(serde_json::json!({"id": "tt1", "type": "series", "name": "Show", "videos": [
+            {"id": "tt1:1:1", "title": "One", "season": 1, "episode": 1, "overview": "First", "thumbnail": "https://p/1", "released": "2024-01-01T00:00:00Z"},
+            {"id": "tt1:1:2", "title": "Two", "season": 1, "episode": 2, "overview": "Second", "thumbnail": "https://p/2", "released": "2024-01-02T00:00:00Z"}]}))
+        .unwrap();
+        let mut view = Details::default();
+        fill(&mut view, &meta);
+        assert_eq!((view.videos[1].overview.as_deref(), view.videos[1].thumbnail), (Some("Second"), Some("https://p/2")));
+        let mut view = Details { video: Some("tt1:1:1"), ..Default::default() };
+        fill(&mut view, &meta);
+        assert_eq!((view.videos[0].overview.as_deref(), view.videos[1].overview.as_deref()), (Some("First"), None));
+    }
 }

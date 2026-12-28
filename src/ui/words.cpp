@@ -76,7 +76,8 @@ constexpr Entry kWords[] = {
     {"Nothing yet. What you play is listed here.", "لا شيء بعد. ما تشغّله يظهر هنا."},
     {"Empty. Triangle on the page of a film or series puts it here.", "فارغة. زر المثلث في صفحة فيلم أو مسلسل يضيفه هنا."},
     // A title
-    {"Streams", "المصادر"}, {"Season {0}", "الموسم {0}"}, {"season {0} of {1}", "الموسم {0} من {1}"}, {"Specials", "حلقات خاصة"}, {"Videos", "الفيديوهات"},
+    {"Streams", "المصادر"}, {"Sources", "المصادر"}, {"Sources: {0}", "المصادر: {0}"}, {"More like this", "أعمال مشابهة"}, {"With", "بطولة"}, {"Still looking for sources...", "ما زال البحث عن مصادر جارياً..."},
+    {"Season {0}", "الموسم {0}"}, {"season {0} of {1}", "الموسم {0} من {1}"}, {"Specials", "حلقات خاصة"}, {"Videos", "الفيديوهات"},
     {"{0} episodes", "عدد الحلقات: {0}"}, {"{0} episode", "عدد الحلقات: {0}"},
     {"None of these {0} can be played here", "لا يعمل هنا أي مصدر من {0}"},
     {"{0} of {1} can be played here", "يعمل هنا {0} من {1}"},

@@ -24,6 +24,11 @@ struct Item {
 // The wide picture of a title, "" when it has none.
 std::string wide_picture(const Item& item);
 
+struct Details;
+struct Catalogs;
+// Titles of these lists that share the most genres with it, at least two if it has two.
+std::vector<Item> similar_titles(const Details& to, const Catalogs& lists, size_t most);
+
 constexpr char kContinue[] = "continue";  // Row::type of the unfinished titles
 
 struct Row {
@@ -42,6 +47,7 @@ struct Video {
     std::string id, title, released;
     int season = 0, episode = 0;
     bool watched = false;
+    std::string overview = {}, thumbnail = {};
 };
 
 struct Subtitles {
@@ -119,7 +125,7 @@ struct Details {
     bool meta_loading = false, streams_loading = false;
     std::string meta_error;
     std::string name, year, runtime, rating, description, poster, background;
-    std::vector<std::string> genres;
+    std::vector<std::string> genres, cast;
     std::vector<Video> videos;  // specials (season 0) last
     std::vector<Stream> streams;  // the playable ones first
     std::vector<std::string> streams_failed;  // add-ons that did not answer

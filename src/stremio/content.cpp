@@ -259,6 +259,22 @@ std::string wide_picture(const Item& item) {
     return name == std::string::npos ? "" : "https://images.metahub.space/background/medium" + item.poster.substr(name);
 }
 
+std::vector<Item> similar_titles(const Details& to, const Catalogs& lists, size_t most) {
+    std::vector<std::pair<int, const Item*>> found;
+    const int needed = to.genres.size() > 1 ? 2 : 1;
+    for (const Row& row : lists.rows)
+        for (const Item& item : row.items) {
+            if (item.id == to.id || item.type != to.type || item.poster.empty()) continue;
+            const auto common = std::count_if(item.genres.begin(), item.genres.end(), [&](const auto& g) { return std::find(to.genres.begin(), to.genres.end(), g) != to.genres.end(); });
+            if (common < needed || std::any_of(found.begin(), found.end(), [&](const auto& f) { return f.second->id == item.id; })) continue;
+            found.push_back({static_cast<int>(common), &item});
+        }
+    std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<Item> out;
+    for (size_t i = 0; i < std::min(most, found.size()); ++i) out.push_back(*found[i].second);
+    return out;
+}
+
 bool parse(const std::string& source, Catalogs& out) {
     const Json json = Json::parse(source, nullptr, false);
     if (!json.is_object()) return false;
@@ -301,10 +317,11 @@ bool parse(const std::string& source, Details& out) {
     out.poster = text(json, "poster");
     out.background = text(json, "background");
     out.genres = texts(json, "genres");
+    out.cast = texts(json, "cast");
     for (const Json& a : list(json, "streams_failed"))
         if (a.is_string()) out.streams_failed.push_back(a.get<std::string>());
     for (const Json& v : list(json, "videos"))
-        out.videos.push_back({text(v, "id"), text(v, "title"), text(v, "released"), number(v, "season"), number(v, "episode"), flag(v, "watched")});
+        out.videos.push_back({text(v, "id"), text(v, "title"), text(v, "released"), number(v, "season"), number(v, "episode"), flag(v, "watched"), text(v, "overview"), text(v, "thumbnail")});
     for (const Json& s : list(json, "streams")) {
         Stream stream{text(s, "addon"), text(s, "name"), text(s, "description"), text(s, "url"), text(s, "reason"), {}, flag(s, "last"), text(s, "group")};
         for (const Json& t : list(s, "subtitles")) stream.subtitles.push_back({text(t, "language"), text(t, "url"), "", ""});
