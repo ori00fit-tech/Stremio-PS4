@@ -44,7 +44,7 @@ struct KeptSettings {
     const std::string path;  // "" for none
     Settings now;
 
-    // Of the user, for the translation, "": none. In a file of its own that can also be put
+    // Of the user, for the translation, or an email address for MyMemory, "": none. In a file of its own that can also be put
     // there from a computer; never among the settings nor in the log.
     const std::string& translation_key() const { return key_; }
     // False when it cannot be written. "" removes it.

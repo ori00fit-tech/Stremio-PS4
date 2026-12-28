@@ -53,7 +53,7 @@ std::vector<SubtitleChoice> film_subtitles(const std::vector<player::Track>& tra
 
 bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title, uint64_t start_ms,
                         Listener& listener, Sources sources) {
-    stop_ = offered_ = another_ = by_itself_ = stand_in_ = false;
+    stop_ = offered_ = another_ = wrong_ = by_itself_ = stand_in_ = false;
     others_ = sources.others, may_change_ = sources.others && sources.by_itself, again_ = sources.again;
     about_ = std::move(sources.about);
     paused_at_us_ = 0;
@@ -239,13 +239,15 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
                           static_cast<unsigned long>(i.audio.size()), static_cast<unsigned long>(i.subtitles.size()));
                 canvas.rect(0, 0, canvas.width(), canvas.height(), 0);
                 about_.background.reset();  // some megabytes, not needed any more
-                listener.started();
+                wrong_ = !stream.local && far_too_short(player_.duration_ms(), about_.minutes, !about_.episode.empty());
+                if (wrong_) app::logf("play: %lu s long, stated are %d minutes: not the film", player_.duration_ms() / 1000, about_.minutes);
+                else listener.started();
             }
             // At another speed the colours have more time, or less.
             if (player_.speed() != hdr_speed) hdr_speed = player_.speed(), hdr_too_slow = false, hdr_pictures = 0;
             if (jumped) hdr_pictures = 0;
             if (jumped || now - told_at > kSecond) {
-                listener.at(player_.position_ms(), player_.duration_ms(), jumped);
+                if (!wrong_) listener.at(player_.position_ms(), player_.duration_ms(), jumped);
                 told_at = now;
                 jumped = false;
                 ++outcome_.watched_s;
@@ -323,7 +325,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             b.sound = sound_name();
             b.subtitles = subtitles_name();
             b.speed = player_.speed();
-            b.note = line_away_ ? "Waiting for the network..." : verdict_ != SourceWatch::Verdict::Fine ? "This source is too slow for the film. R3: another source" : now < notice_until_us_ ? notice_ : !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : !latest.empty() ? latest : local_ ? "Waiting for the disk..." : "Waiting for the network...";
+            b.note = wrong_ ? (others_ ? "This is much shorter than the film. R3: another source" : "This is much shorter than the film") : line_away_ ? "Waiting for the network..." : verdict_ != SourceWatch::Verdict::Fine ? "This source is too slow for the film. R3: another source" : now < notice_until_us_ ? notice_ : !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : !latest.empty() ? latest : local_ ? "Waiting for the disk..." : "Waiting for the network...";
             draw_player_bar(canvas, font_, b);
             bar_drawn_at = now;
         }
@@ -352,8 +354,12 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     const bool failed = player_.state() == State::Failed;
     const std::string error = player_.error();
     const uint64_t position = player_.position_ms();
-    const bool finished = player_.state() == State::Finished;
-    if (started) {
+    // Going on from the last time can be past the end of such a notice: no picture at all.
+    if (!started && !stream.local && far_too_short(player_.duration_ms(), about_.minutes, !about_.episode.empty())) wrong_ = true;
+    if (wrong_ && may_change_ && player_.state() == State::Finished) another_ = by_itself_ = true;
+    const bool finished = player_.state() == State::Finished && !wrong_;
+    outcome_.wrong = wrong_;
+    if (started && !wrong_) {
         listener.at(finished ? player_.duration_ms() : position, player_.duration_ms(), jumped);
         listener.ended(failed && !stop_);
     }
@@ -361,7 +367,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     const auto s = player_.stats();
     outcome_.started = started;
     outcome_.gave_up = another_ || (!started && failed);
-    outcome_.position_ms = started ? position : start_ms;
+    outcome_.position_ms = started && !wrong_ ? position : start_ms;
     outcome_.speed_mbit = fastest * 8 / 1e6;
     outcome_.mbit_a_second = rates_seen ? rates / rates_seen : 0;
     outcome_.shown = s.video_frames, outcome_.dropped = s.dropped_frames, outcome_.stalls = s.stalls;
@@ -823,6 +829,10 @@ bool PlayerScreen::line_works() {
 }
 
 bool PlayerScreen::judge(const stremio::Stream& stream, bool started, bool waiting, const torrent::Torrent* torrent, uint64_t now) {
+    if (wrong_) {
+        verdict_ = SourceWatch::Verdict::Bad;
+        return may_change_;
+    }
     SourceWatch::Moment m;
     m.now_us = now;
     m.started = started;
@@ -972,8 +982,8 @@ void PlayerScreen::manage_download() {
     if (!note_.empty()) bar_until_us_ = now + kBarTime;
     if (subtitles_.machine && !download_->cues.empty()) {
         auto t = std::make_unique<Translator>(http_, translations_, download_->cues, kept_.translation_key(), subtitles_.url);
-        app::logf("translation: %lu letters, %s", static_cast<unsigned long>(t->work.letters()), kept_.translation_key().empty() ? "without a key" : "with a key");
-        if (kept_.translation_key().empty() && t->work.letters() > Translation::kMostWithoutKey && t->work.translated() == 0) {
+        app::logf("translation: %lu letters, %s", static_cast<unsigned long>(t->work.letters()), kept_.translation_key().empty() ? "without a key" : Translation::is_email(kept_.translation_key()) ? "with an email" : "with a key");
+        if (t->work.too_long() && t->work.translated() == 0) {
             show_english();
             notice_ = "Too long to translate without a key: see Settings. These are in English";
             notice_until_us_ = bar_until_us_ = now + 2 * kBarTime;

@@ -24,6 +24,8 @@ public:
     // The picture, or null while it is not there; asking makes it come. Has to be
     // asked for again with every drawing: what nobody asks for any more is skipped.
     virtual std::shared_ptr<const Image> get(const std::string& url, int width, int height) = 0;
+    // It was asked for and is not to be had, for now at least.
+    virtual bool failed(const std::string&, int, int) { return false; }
 };
 
 class ImageLoader : public Images {
@@ -33,6 +35,7 @@ public:
     ~ImageLoader() override;
 
     std::shared_ptr<const Image> get(const std::string& url, int width, int height) override;
+    bool failed(const std::string& url, int width, int height) override;
     // Call all the time, before drawing if there is something to draw. True when pictures have arrived since the last one.
     bool begin_frame();
 

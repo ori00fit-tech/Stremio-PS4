@@ -14,6 +14,7 @@ namespace app {
 struct Outcome {
     bool started = false;       // it showed a picture
     bool gave_up = false;       // it failed before that, or it was left for another source
+    bool wrong = false;         // it is something much shorter than the film
     uint64_t position_ms = 0;   // where it was left
     double speed_mbit = 0;      // the most that arrived, 0: not measured
     uint64_t watched_s = 0;     // without pauses

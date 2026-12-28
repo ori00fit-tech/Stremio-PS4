@@ -186,6 +186,7 @@ private:
     bool local_ = false;  // the film is a file
     bool others_ = false, offered_ = false, another_ = false;  // sources
     bool may_change_ = false, again_ = false;  // see Sources
+    bool wrong_ = false;                       // not the film, see far_too_short()
     bool by_itself_ = false;                   // another_, without a button
     SourceWatch source_watch_;
     SourceWatch::Verdict verdict_ = SourceWatch::Verdict::Fine;

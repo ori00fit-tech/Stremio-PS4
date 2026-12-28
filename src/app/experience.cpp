@@ -27,14 +27,14 @@ Experience::Experience(std::string path) : path_(std::move(path)) {
 }
 
 void Experience::add(const stremio::Stream& stream, const Outcome& o) {
-    if (stream.local || (!o.started && !o.gave_up)) return;  // the user went back at once
-    Played p{stremio::source_of(stream), o.started && !o.gave_up, 0, false};
+    if (stream.local || (!o.started && !o.gave_up && !o.wrong)) return;  // the user went back at once
+    Played p{stremio::source_of(stream), o.started && !o.gave_up && !o.wrong, 0, false};
     // One stall can be a moment of the line. More than one in five minutes disturbs.
     const uint64_t minutes = o.watched_s / 60;
     const bool dropped = o.dropped * 100 > o.shown;
     const bool rough = o.watched_s >= 60 && o.stalls >= 3 && o.stalls > minutes / 5;
     p.smooth = o.watched_s >= 600 && o.stalls <= minutes / 10 && !dropped;
-    if (o.started && (p.smooth || rough || (dropped && o.watched_s >= 60))) p.kbit = static_cast<int>(std::clamp(o.mbit_a_second, 0.0, 200.0) * 1000);
+    if (o.started && !o.wrong && (p.smooth || rough || (dropped && o.watched_s >= 60))) p.kbit = static_cast<int>(std::clamp(o.mbit_a_second, 0.0, 200.0) * 1000);
     played_.push_back(std::move(p));
     if (played_.size() > kMost) played_.erase(played_.begin());
     if (path_.empty()) return;

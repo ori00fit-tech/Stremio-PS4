@@ -7,6 +7,12 @@
 
 namespace app {
 
+// Some addresses lead to a notice of a minute instead of the film: "removed", "being
+// prepared". Of a series the length of all episodes together is stated at times.
+constexpr bool far_too_short(uint64_t length_ms, int stated_minutes, bool episode) {
+    return length_ms > 0 && stated_minutes >= 10 && length_ms < (episode ? 3 * 60000 : static_cast<uint64_t>(stated_minutes) * 60000 / 4);
+}
+
 class SourceWatch {
 public:
     enum class Verdict {

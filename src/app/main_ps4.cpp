@@ -134,7 +134,7 @@ void App::act(const app::Shell::Action& action) {
         }
         case Kind::AskKey: {
             std::string text, error;
-            const auto result = input::edit_text(ui::tr("Gemini key, from aistudio.google.com"), true, text, error, [this] { draw(); });
+            const auto result = input::edit_text(ui::tr("Gemini key from aistudio.google.com, or an email for MyMemory"), true, text, error, [this] { draw(); });
             if (result == input::KeyboardResult::Done && !text.empty()) shell_->set_translation_key(text);
             if (result == input::KeyboardResult::Failed) shell_->show_message(error);
             break;
@@ -174,7 +174,7 @@ void App::act(const app::Shell::Action& action) {
             } keeper(*service_, action.stream.url);
             const bool seen = player_->play(action.stream, action.title, action.start_ms, keeper, {action.others, action.by_itself, action.again, action.about});
             const app::Outcome& o = player_->outcome();
-            app::logf("play: %s, %lu s watched, %.1f Mbit/s, %u stalls", o.started ? "started" : o.gave_up ? "did not start" : "left", o.watched_s, o.mbit_a_second, o.stalls);
+            app::logf("play: %s, %lu s watched, %.1f Mbit/s, %u stalls", o.wrong ? "not the film" : o.started ? "started" : o.gave_up ? "did not start" : "left", o.watched_s, o.mbit_a_second, o.stalls);
             shell_->played(o);
             if (seen) shell_->finished();
             else if (player_->wants_another()) shell_->play_another(static_cast<int64_t>(o.position_ms), player_->left_by_itself());

@@ -19,8 +19,13 @@ public:
     // MyMemory needs no key but takes about this much from one address in a day.
     static constexpr size_t kMostWithoutKey = 5000;
 
-    // With a key Google's Gemini translates, else MyMemory.
+    static constexpr size_t kMostWithEmail = 50000;
+
+    // With a key Google's Gemini translates, else MyMemory. An email address in place of the
+    // key goes to MyMemory, which takes more then.
     Translation(std::vector<player::Cue> cues, std::string key);
+    static bool is_email(const std::string& key) { return key.find('@') != std::string::npos; }
+    bool too_long() const { return key_.empty() && letters_ > (email_.empty() ? kMostWithoutKey : kMostWithEmail); }
 
     struct Request {
         std::string method, url, body;
@@ -56,7 +61,7 @@ private:
 
     std::vector<player::Cue> cues_;
     std::vector<Line> lines_;  // one for each cue
-    std::string key_, problem_;
+    std::string key_, email_, problem_;
     size_t open_ = 0, translated_ = 0, letters_ = 0;
     size_t batch_;
     int failures_ = 0;    // in a row

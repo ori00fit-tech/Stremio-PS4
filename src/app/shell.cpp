@@ -1,5 +1,7 @@
 #include "app/shell.h"
 
+#include "app/translation.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -569,7 +571,7 @@ void Shell::play(bool from_start) {
     action_.others = suggestion(*details_, left) >= 0;
     action_.title = details_->name.empty() ? title_.name : details_->name;
     action_.about = {details_->name.empty() ? title_.name : details_->name, episode_.empty() ? "" : episode_name_, title_facts(), details_->description,
-                     images_.get(!details_->poster.empty() ? details_->poster : title_.poster, kPosterW, kPosterH), images_.get(details_->background, kScreenW, kScreenH)};
+                     images_.get(!details_->poster.empty() ? details_->poster : title_.poster, kPosterW, kPosterH), backdrop(), stremio::stated_minutes(details_->runtime)};
     if (!action_.about.poster) action_.about.poster = images_.get(title_.poster, kPosterW, kPosterH);
     if (!episode_.empty()) action_.title += "  \u00b7  " + episode_name_;
 }
@@ -578,13 +580,13 @@ int Shell::suggestion(const stremio::Details& of, const std::vector<std::string>
     // Nor what was given up here since the application began.
     auto tried = before;
     for (const auto& [url, outcome] : tested_)
-        if (outcome.gave_up) tried.push_back(url);
+        if (outcome.gave_up || outcome.wrong) tried.push_back(url);
     return stremio::suggested(of.streams, stremio::stated_minutes(of.runtime), settings_.now.line_kb * 1000.0, tried, experience_ ? experience_->lessons() : stremio::Lessons{});
 }
 
 void Shell::played(const Outcome& outcome) {
     if (experience_) experience_->add(played_, outcome);
-    if ((outcome.started || outcome.gave_up) && !played_.local) tested_[played_.url] = outcome;
+    if ((outcome.started || outcome.gave_up || outcome.wrong) && !played_.local) tested_[played_.url] = outcome;
 }
 
 void Shell::play_another(int64_t at_ms, bool by_itself) {
@@ -1039,10 +1041,18 @@ std::string Shell::title_facts() const {
     return joined(facts, dot());
 }
 
+// The poster stands in when there is no wide picture.
+std::shared_ptr<const Image> Shell::backdrop() {
+    if (!title_ready()) return nullptr;
+    const std::string& wide = details_->background;
+    if (const auto image = images_.get(wide, kScreenW, kScreenH)) return image;
+    if (!wide.empty() && !images_.failed(wide, kScreenW, kScreenH)) return nullptr;
+    return images_.get(!details_->poster.empty() ? details_->poster : title_.poster, kScreenW, kScreenH);
+}
+
 void Shell::draw_title(Canvas& c) {
     const bool ready = title_ready();
-    const std::string background = ready ? details_->background : "";
-    if (const auto image = images_.get(background, c.width(), c.height())) {
+    if (const auto image = backdrop()) {
         c.image(0, 0, *image);
         c.shade(0, 0, c.width(), c.height(), kBackground, 130, 225);  // the lists are below
     } else {
@@ -1092,6 +1102,7 @@ namespace {
 // Only what the add-on says.
 // What was seen of a source here, "" for nothing worth telling.
 std::string tested_text(const Outcome& o) {
+    if (o.wrong) return tr("Not this film");
     const std::string how = !o.started ? "Did not start here" : o.gave_up || (o.stalls >= 3 && o.stalls > o.watched_s / 300) ? "Too slow here" : o.watched_s >= 60 ? "Played well here" : "";
     if (how.empty() || o.speed_mbit <= 0) return tr(how);
     char speed[32];
@@ -1170,7 +1181,7 @@ void Shell::draw_streams(Canvas& c, int y) {
         if (const auto at = tested_.find(s.url); playable && at != tested_.end())
             if (const std::string text = tested_text(at->second); !text.empty()) {
                 const int x = facts_x - 32 - Canvas::measure(font_, 22, text);
-                c.text(font_, x, y + 68, 22, at->second.started && !at->second.gave_up ? kGood : kBad, text);
+                c.text(font_, x, y + 68, 22, at->second.started && !at->second.gave_up && !at->second.wrong ? kGood : kBad, text);
                 facts_x = x;
             }
         c.text(font_, kMargin + 32, y + 68, 22, playable ? kMuted : faint, one_line(font_, s.description), facts_x - 24);
@@ -1345,7 +1356,7 @@ void Shell::draw_settings(Canvas& c) {
     using State = stremio::Server::State;
     const std::string about = server->state == State::None || server->error.empty() ? "Stremio on your computer, in the same network: it plays torrents" : server->error;
     const std::string state = s.server.empty() ? "None" : joined({s.server, tr(server->state == State::Ready ? "ready" : server->state == State::Checking ? "asking..." : server->state == State::Failed ? "not ready" : "")}, comma());
-    const bool has_key = !settings_.translation_key().empty();
+    const bool has_key = !settings_.translation_key().empty(), has_email = Translation::is_email(settings_.translation_key());
     const std::string lines[kSettingCount][3] = {
         {arabic() ? "اللغة / Language" : "Language / اللغة", "Language of the screens",
          s.language == "ar" ? "العربية" : s.language == "en" ? "English" : arabic() ? "As the console: Arabic" : "As the console: English"},
@@ -1356,8 +1367,8 @@ void Shell::draw_settings(Canvas& c) {
         {"Order of the streams", "By what the add-ons say about them",
          s.streams == stremio::StreamOrder::Best ? "Best picture first" : s.streams == stremio::StreamOrder::Smallest ? "Smallest file first" : "As the add-ons list them"},
         {"Changing the source", "When the recommended one is too slow or stops, at the same place", s.change_source ? "By itself" : "Asks first"},
-        {"Machine translation", has_key ? "Only without Arabic subtitles. Google sees the English lines and your internet address" : "Only without Arabic subtitles. MyMemory sees the English lines and your internet address",
-         !s.translate ? "Off" : has_key ? "On, with your key" : "On, short episodes only"},
+        {"Machine translation", has_email ? "Only without Arabic subtitles. MyMemory sees the English lines, your email and your internet address" : has_key ? "Only without Arabic subtitles. Google sees the English lines and your internet address" : "Only without Arabic subtitles. MyMemory sees the English lines and your internet address",
+         !s.translate ? "Off" : has_email ? "On, with your email" : has_key ? "On, with your key" : "On, short episodes only"},
         {"Torrents on this console",
          s.server.empty() ? "Without a computer. Those who share a film see your internet address" : "Not used while there is a streaming server", s.torrents ? "On" : "Off"},
         {"Streaming server", about, state}};
@@ -1373,8 +1384,8 @@ void Shell::draw_settings(Canvas& c) {
     }
     if (setting_at_ == kServerSetting && !s.server.empty()) draw_hints(c, {{"Cross", "Address"}, {"Square", "Remove"}, {"Circle", "Back"}});
     else if (setting_at_ == kServerSetting) draw_hints(c, {{"Cross", "Address"}, {"Circle", "Back"}});
-    else if (setting_at_ == kTranslate && has_key) draw_hints(c, {{"Left/Right", "Change"}, {"Cross", "Key"}, {"Square", "Remove the key"}, {"Circle", "Back"}});
-    else if (setting_at_ == kTranslate) draw_hints(c, {{"Left/Right", "Change"}, {"Cross", "Key"}, {"Circle", "Back"}});
+    else if (setting_at_ == kTranslate && has_key) draw_hints(c, {{"Left/Right", "Change"}, {"Cross", "Key or email"}, {"Square", has_email ? "Remove the email" : "Remove the key"}, {"Circle", "Back"}});
+    else if (setting_at_ == kTranslate) draw_hints(c, {{"Left/Right", "Change"}, {"Cross", "Key or email"}, {"Circle", "Back"}});
     else draw_hints(c, {{"Left/Right", "Change"}, {"Circle", "Back"}});
 }
 

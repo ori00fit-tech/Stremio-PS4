@@ -134,6 +134,7 @@ private:
     void draw_rows(ui::Canvas& c, Rows& rows, int top);
     void draw_row(ui::Canvas& c, const stremio::Row& row, int y, int column, double shift, bool focused);
     void draw_title(ui::Canvas& c);
+    std::shared_ptr<const ui::Image> backdrop();
     std::string title_facts() const;  // year, length, rating, genres
     void draw_streams(ui::Canvas& c, int y);
     void draw_episodes(ui::Canvas& c, int y);

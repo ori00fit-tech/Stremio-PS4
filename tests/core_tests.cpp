@@ -1055,6 +1055,17 @@ void test_experience() {
         app::Experience e(file);
         CHECK(e.lessons().smooth == 0 && e.lessons().rough == 0 && e.lessons().poor.empty());
         e.add(good, app::Outcome{});  // the user went back
+        {
+            // Something else than the film: no praise, and three times is a bad source.
+            app::Experience other("");
+            app::Outcome wrong = smooth;
+            wrong.wrong = true;
+            for (int i = 0; i < 3; ++i) {
+                CHECK(other.lessons().poor.empty());
+                other.add(bad, wrong);
+            }
+            CHECK(other.lessons().poor.size() == 1 && other.lessons().smooth == 0);
+        }
         e.add(good, smooth);
         e.add(good, rough);
         CHECK(e.lessons().smooth == 14.5 && e.lessons().rough == 0);  // one is not enough
@@ -1944,6 +1955,17 @@ void test_translation() {
         t.take(r, failed(429, R"({"responseData":{"translatedText":"MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY."}})"));
         CHECK(t.finished() && t.translated() == 1 && t.cues()[1].text.find("Where") == 0);
     }
+    {   // An email address: the same service, more of it.
+        Translation t = make(200, "a+b@example.org"), without = make(200, "");
+        CHECK(without.too_long() && !t.too_long() && t.next(0, r) && r.lines.size() == 1);
+        CHECK(r.url.find("mymemory") != std::string::npos && r.url.find("&de=a%2Bb%40example.org") != std::string::npos);
+        CHECK(make(3000, "a@b.c").too_long() && !make(3000, "K").too_long());
+    }
+    {   // Not the film.
+        CHECK(app::far_too_short(60000, 120, false) && app::far_too_short(29 * 60000, 120, false) && !app::far_too_short(31 * 60000, 120, false));
+        CHECK(app::far_too_short(60000, 330, true) && !app::far_too_short(22 * 60000, 330, true));
+        CHECK(!app::far_too_short(0, 120, false) && !app::far_too_short(60000, 0, false) && !app::far_too_short(60000, 5, true));
+    }
     {   // The key stays out of the settings.
         app::KeptSettings kept("key-settings.json", "key-file.txt");
         kept.now.translate = false;
@@ -2204,11 +2226,13 @@ public:
     // More of them have come.
     void answer(std::vector<stremio::Stream> streams, std::vector<std::string> failed = {}) {
         auto d = std::make_shared<stremio::Details>(*details_);
+        d->poster = poster_, d->background = background_;
         d->streams = std::move(streams);
         d->streams_failed = std::move(failed);
         details_ = d;
         ++version_;
     }
+    std::string poster_, background_;
     uint64_t resume = 0;
     std::shared_ptr<const stremio::Catalogs> board() const override { return board_; }
     std::shared_ptr<const stremio::Catalogs> search_results() const override { return found_; }
@@ -2342,6 +2366,7 @@ private:
 class FakeImages : public ui::Images {
 public:
     std::shared_ptr<const ui::Image> get(const std::string& url, int w, int h) override {
+        if (w > 1000) wide_ = url;
         if (url.empty() || w > 1000) return nullptr;
         auto i = std::make_shared<ui::Image>();
         i->width = w;
@@ -2349,6 +2374,8 @@ public:
         i->pixels.assign(static_cast<size_t>(w) * h, 0xFF808080u);
         return i;
     }
+    bool failed(const std::string& url, int, int) override { return !url.empty() && url == broken_; }
+    std::string wide_, broken_;  // the last one wanted for the whole screen; one that cannot be had
 };
 
 void test_subtitle_menu(const ui::Font& font) {
@@ -2775,6 +2802,22 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
             other.press(Button::Cross);
             library.answer(streams);
             settle(other);
+            {
+                // The film behind its page, or its poster.
+                library.poster_ = "https://i/poster", library.background_ = "https://i/wide";
+                std::vector<uint32_t> page(1920 * 1080);
+                ui::Canvas c(page.data(), 1920, 1080, 1920);
+                const auto wide = [&] { return library.answer(streams), settle(other), images.wide_.clear(), other.draw(c), images.wide_; };
+                CHECK(wide() == "https://i/wide");
+                images.broken_ = "https://i/wide";
+                CHECK(wide() == "https://i/poster");
+                library.background_.clear();
+                CHECK(wide() == "https://i/poster");
+                images.broken_.clear();
+                library.poster_.clear();
+                library.answer(streams);
+                settle(other);
+            }
             other.press(Button::Cross);
             CHECK(other.take_action().stream.url == "https://a/1080");
             app::Outcome slow;

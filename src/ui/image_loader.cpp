@@ -40,6 +40,12 @@ std::shared_ptr<const Image> ImageLoader::get(const std::string& url, int width,
     return at->second.image;
 }
 
+bool ImageLoader::failed(const std::string& url, int width, int height) {
+    const platform::Lock lock(mutex_);
+    const auto at = entries_.find(Key{url, width, height});
+    return at != entries_.end() && (at->second.state == State::Failed || (at->second.tries > 0 && at->second.state != State::Ready));
+}
+
 bool ImageLoader::begin_frame() {
     const platform::Lock lock(mutex_);
     // Only drawings count: nothing has gone off a screen that stands still.

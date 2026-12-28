@@ -68,7 +68,9 @@ uint64_t sum(uint64_t h, const std::string& s) {  // FNV-1a
 }  // namespace
 
 Translation::Translation(std::vector<player::Cue> cues, std::string key)
-    : cues_(std::move(cues)), lines_(cues_.size()), key_(std::move(key)), batch_(key_.empty() ? 1 : kBatch) {
+    : cues_(std::move(cues)), lines_(cues_.size()), key_(std::move(key)) {
+    if (is_email(key_)) email_.swap(key_);
+    batch_ = key_.empty() ? 1 : kBatch;
     for (size_t i = 0; i < cues_.size(); ++i) {
         Line& l = lines_[i];
         l.english = cues_[i].text;
@@ -91,7 +93,7 @@ bool Translation::next(int64_t position_us, Request& out) const {
     if (out.lines.empty()) return false;
     if (key_.empty()) {
         out.method = "GET";
-        out.url = "https://api.mymemory.translated.net/get?langpair=en%7Car&mt=1&q=" + encoded(lines_[out.lines[0]].english);
+        out.url = "https://api.mymemory.translated.net/get?langpair=en%7Car&mt=1&q=" + encoded(lines_[out.lines[0]].english) + (email_.empty() ? "" : "&de=" + encoded(email_));
         return true;
     }
     Json lines = Json::array();

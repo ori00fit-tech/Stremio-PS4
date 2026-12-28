@@ -25,6 +25,7 @@ constexpr int kPlayerBar = 190;
 struct FilmAbout {
     std::string name, episode, facts, description;
     std::shared_ptr<const ui::Image> poster, background;  // null: none
+    int minutes = 0;  // as its page says, 0: unknown
 };
 // Over a film that is paused: all but the lowest kPlayerBar rows.
 void draw_paused(ui::Canvas& c, const ui::Font& font, const FilmAbout& about, const PlayerBar& bar);
