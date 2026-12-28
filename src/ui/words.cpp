@@ -157,6 +157,7 @@ constexpr Entry kWords[] = {
     {"Stremio says: {0}", RLM "رد Stremio: {0}"}, {"Signed out here, but Stremio could not be told.", "تم الخروج هنا، لكن تعذّر إبلاغ Stremio."},
     {"Stremio has ended this session. Sign out, then in again.", "أنهى Stremio هذه الجلسة. سجّل الخروج ثم الدخول من جديد."},
     {"Not signed in: the history of this console could not be put aside.", "لم يتم الدخول: تعذّر حفظ سجل هذا الجهاز جانباً."},
+    {"Plays now", "يعمل الآن"}, {"6 lines", "6 أسطر"}, {"Go on with this one", "المتابعة بهذا"}, {"This source is not there any more.", "هذا المصدر لم يعد موجوداً."},
     // Settings
     {"Preferred quality", "الجودة المفضلة"}, {"The best that works", "أفضل ما يعمل"},
     {"Another one is taken when a title does not have it, or when it is too heavy for your line. This console shows at most 1080p",

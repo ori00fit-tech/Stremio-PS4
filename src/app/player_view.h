@@ -19,6 +19,7 @@ struct PlayerBar {
     std::string note;                      // "Buffering..."
     std::string sound, subtitles;          // names of what is chosen
     int speed = 100;                       // percent
+    bool sources = false;                  // there may be others
 };
 constexpr int kPlayerBar = 190;
 

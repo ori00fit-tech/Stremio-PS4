@@ -9,6 +9,7 @@
 #include "app/player_view.h"
 #include "app/settings.h"
 #include "app/sound_menu.h"
+#include "app/source_menu.h"
 #include "app/source_watch.h"
 #include "app/translation.h"
 #include "player/timing.h"
@@ -46,6 +47,8 @@ public:
         virtual void ended(bool failed) = 0;
         // Of the add-ons, never null. They come some time after started().
         virtual std::shared_ptr<const stremio::AddonSubtitles> subtitles() = 0;
+        // Those the film can go on with, as many as are known by now.
+        virtual std::vector<SourceChoice> sources() { return {}; }
     };
 
     // Where translated subtitles stay for the next time.
@@ -65,6 +68,8 @@ public:
     // The user left the last one for another source.
     bool wants_another() const { return another_; }
     bool left_by_itself() const { return by_itself_; }
+    // The address of the one that was picked to go on with, "" for none.
+    const std::string& picked() const { return picked_; }
 
 private:
     // A subtitle file of the add-on, fetched on a thread of its own.
@@ -150,7 +155,8 @@ private:
     void press_menu(uint32_t pressed);
     void jump(int64_t ms);
     void open_sounds();
-    bool menu_open() const { return menu_.is_open() || sounds_.is_open(); }
+    void open_sources();
+    bool menu_open() const { return menu_.is_open() || sounds_.is_open() || sources_.is_open(); }
     void collect_subtitles(const stremio::Stream& stream, Listener& listener);
     void show_subtitles(const SubtitleChoice& choice);
     void decide_subtitles(uint64_t now);
@@ -208,7 +214,10 @@ private:
     KeptSettings& kept_;
     Settings& settings_;  // in there
     SubtitleMenu menu_;
-    SoundMenu sounds_;  // never both
+    SoundMenu sounds_;  // never two of them
+    SourceMenu sources_;
+    std::string playing_, picked_;  // addresses
+    Listener* listener_ = nullptr;  // while something plays
     SubtitleChoice subtitles_;       // what is shown
     bool subtitles_decided_ = false; // by the user, or found in the language of last time
     bool more_subtitles_ = false;    // add-ons that have not answered

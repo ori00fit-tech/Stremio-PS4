@@ -17,6 +17,7 @@
 #include "app/m0_screen.h"
 #include "app/log_text.h"
 #include "app/sound_menu.h"
+#include "app/source_menu.h"
 #include "player/stretch.h"
 #include "player/vobsub.h"
 #include "app/player_view.h"
@@ -3230,6 +3231,30 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
             shell.play_another(725000, true);
             play = shell.take_action();
             CHECK(play.stream.url == "https://a/720" && !play.others && play.start_ms == 725000 && play.again);
+            {   // Picked by the user in the middle of the film, from what came meanwhile as well.
+                auto more = streams;
+                more.push_back(stream("Late", "https://a/late", 1080, 0));
+                more.push_back(stream("Odd", "https://a/odd", 1080, 0));
+                more.back().codec = "AV1";
+                library.answer(more);
+                auto all = shell.sources();
+                CHECK(all.size() == 4);  // no 4K, no AV1, nothing without an address
+                const auto place = [&](const char* url) { return std::find_if(all.begin(), all.end(), [&](const auto& s) { return s.url == url; }); };
+                CHECK(place("https://a/late") != all.end() && place("https://a/late")->suggested && !place("https://a/720")->suggested && !place("https://a/w")->facts.empty());
+                CHECK(std::count_if(all.begin(), all.end(), [](const auto& s) { return s.suggested; }) == 1);
+                shell.play_source("https://a/late", 1234567);
+                play = shell.take_action();
+                CHECK(play.kind == app::Shell::Action::Kind::Play && play.stream.url == "https://a/late" && play.start_ms == 1234567 && !play.by_itself && !play.again);
+                shell.play_source("https://a/1080", 99);  // back to one that was left before
+                play = shell.take_action();
+                CHECK(play.stream.url == "https://a/1080" && play.start_ms == 99);
+                shell.play_source("https://a/gone", 5);
+                CHECK(shell.take_action().kind == app::Shell::Action::Kind::None);
+                shell.play_source("https://a/720", 7);
+                CHECK(shell.take_action().start_ms == 7);
+                library.answer(streams);
+                settle(shell);
+            }
             shell.play_another();
             CHECK(shell.take_action().kind == app::Shell::Action::Kind::None);
             shell.press(Button::Circle);
@@ -3838,6 +3863,48 @@ void test_sound_menu(const ui::Font& font, const char* preview_dir) {
     CHECK(menu.chosen() == -1);
 }
 
+void test_source_menu(const ui::Font& font, const char* preview_dir) {
+    using app::Button;
+    app::SourceMenu menu;
+    CHECK(!menu.press(Button::Cross) && !menu.is_open());
+    std::vector<app::SourceChoice> all;
+    for (int i = 0; i < 20; ++i) {
+        const std::string n = std::to_string(i);
+        all.push_back({"u" + n, "Film.2020.1080p.WEB.x264-GROUP " + n, "Add-on, torrent", "1080p, H.264, about 5.1 Mbit/s, 4.2 GB", i % 4 ? "" : "Too slow here, 3.1 Mbit/s", false, i == 4});
+    }
+    menu.open(all, "u2", false);
+    CHECK(menu.is_open() && menu.chosen() == "u2");
+    CHECK(!menu.press(Button::Cross) && !menu.is_open());  // it goes on
+    menu.open(all, "u2", true);  // it does badly
+    CHECK(menu.chosen() == "u4" && menu.press(Button::Cross) && !menu.is_open() && menu.chosen() == "u4");
+    menu.open(all, "u2", false);
+    menu.press(Button::Up), menu.press(Button::Up), menu.press(Button::Up);
+    CHECK(menu.chosen() == "u19");
+    menu.press(Button::Down), menu.press(Button::R1);
+    CHECK(menu.chosen() == "u6");
+    menu.press(Button::L1), menu.press(Button::L1);
+    CHECK(menu.chosen() == "u0");
+    for (int n = 0; n < 9; ++n) menu.press(Button::R1);
+    CHECK(menu.chosen() == "u19" && !menu.press(Button::Circle) && !menu.is_open());
+    std::vector<uint32_t> pixels(1920 * 1080, 7u);
+    ui::Canvas c(pixels.data(), 1920, 1080, 1920);
+    for (const char* language : {"en", "ar"}) {
+        ui::set_language(language);
+        menu.open(all, "u2", true);
+        menu.draw(c, font);
+        if (preview_dir) write_ppm(std::string(preview_dir) + "/sources-" + language + ".ppm", c);
+    }
+    ui::set_language("");
+    using Place = app::SubtitleMenu;
+    for (int y = 0; y < 1080; ++y)
+        for (int x = 0; x < 1920; ++x)
+            CHECK(c.row(y)[x] == 7u || (x >= Place::kX && x < Place::kX + Place::kWidth && y >= Place::kY && y < Place::kY + Place::kHeight));
+    menu.open({}, "u2", true);
+    menu.press(Button::Up), menu.press(Button::Down), menu.press(Button::L1), menu.press(Button::R1);
+    CHECK(!menu.press(Button::Cross) && menu.is_open());
+    menu.draw(c, font);
+}
+
 void test_screens(const char* preview_dir) {
     ui::Font font;
     CHECK(!font.load({}));
@@ -3920,13 +3987,18 @@ void test_screens(const char* preview_dir) {
         // The longest hints.
         app::PlayerBar bar;
         bar.title = "Film", bar.position_ms = 65000, bar.duration_ms = 7200000;
-        bar.sound = "Japanese, [Group-name]_AAC (1/3) and more", bar.subtitles = "Chinese (traditional)", bar.speed = 125;
-        app::draw_player_bar(c, font, bar);
-        if (preview_dir) write_ppm(std::string(preview_dir) + "/bar.ppm", c);
+        bar.sound = "Japanese, [Group-name]_AAC (1/3) and more", bar.subtitles = "Chinese (traditional)", bar.speed = 125, bar.sources = true;
+        for (const char* language : {"en", "ar"}) {
+            ui::set_language(language);
+            app::draw_player_bar(c, both, bar);
+            if (preview_dir) write_ppm(std::string(preview_dir) + "/bar-" + language + ".ppm", c);
+        }
+        ui::set_language("");
     }
 
     test_stretch();
     test_sound_menu(font, preview_dir);
+    test_source_menu(both, preview_dir);
 
     // The numbers of the player: what is not known is not made up.
     {

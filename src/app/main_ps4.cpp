@@ -177,12 +177,14 @@ void App::act(const app::Shell::Action& action) {
                 }
                 void ended(bool failed) override { library.play_ended(failed); }
                 std::shared_ptr<const stremio::AddonSubtitles> subtitles() override { return library.subtitles(); }
+                std::vector<app::SourceChoice> sources() override { return shell.sources(); }
             } keeper(*service_, *shell_, action.stream.url);
             const bool seen = player_->play(action.stream, action.title, action.start_ms, keeper, {action.others, action.by_itself, action.again, action.about});
             const app::Outcome& o = player_->outcome();
             app::logf("play: %s, %lu s watched, %.1f Mbit/s, %u stalls", o.wrong ? "not the film" : o.started ? "started" : o.gave_up ? "did not start" : "left", o.watched_s, o.mbit_a_second, o.stalls);
             shell_->played(o);
             if (seen) shell_->finished();
+            else if (!player_->picked().empty()) shell_->play_source(player_->picked(), o.position_ms);
             else if (player_->wants_another()) shell_->play_another(static_cast<int64_t>(o.position_ms), player_->left_by_itself());
             break;
         }

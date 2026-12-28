@@ -13,6 +13,7 @@
 #include "app/experience.h"
 #include "app/player_view.h"
 #include "app/films.h"
+#include "app/source_menu.h"
 #include "app/settings.h"
 #include "app/stage.h"
 #include "app/taste.h"
@@ -53,6 +54,10 @@ public:
     // After play() said that it wants another source. `at_ms`: where the film goes on, below 0:
     // where it would begin. `by_itself`: nobody asked for it.
     void play_another(int64_t at_ms = -1, bool by_itself = false);
+    // Those the title that plays can go on with. More may have come since it began.
+    std::vector<SourceChoice> sources() const;
+    // Goes on with one of them.
+    void play_source(const std::string& url, uint64_t at_ms);
     // What became of the last Play: for the next suggestion.
     void played(const Outcome& outcome);
     void set_experience(std::unique_ptr<Experience> experience) { experience_ = std::move(experience); }

@@ -113,14 +113,15 @@ void draw_player_bar(Canvas& c, const Font& font, const PlayerBar& bar) {
     int x = kMargin;
     const auto hint = [&](const char* button, const std::string& meaning, int most) {
         x = c.text(font, x, top + 128, 24, kText, tr(button));
-        x = c.text(font, x + 10, top + 128, 24, kMuted, tr(meaning), x + 10 + most) + 40;
+        x = c.text(font, x + 10, top + 128, 24, kMuted, tr(meaning), x + 10 + most) + 32;
     };
     hint("Cross", bar.paused ? "Resume" : "Pause", 200);
     hint("Left/Right", "10 s", 100);
     hint("L1/R1", "1 min", 100);
-    hint("Square", "Sound: " + bar.sound, 225);
-    hint("Triangle", "Subtitles: " + bar.subtitles, 225);
+    hint("Square", "Sound: " + bar.sound, 175);
+    hint("Triangle", "Subtitles: " + bar.subtitles, 175);
     hint("L2/R2", "Speed " + speed_text(bar.speed), 160);
+    if (bar.sources) hint("R3", "Sources", 100);
     hint("Options", "Details", 100);
     hint("Circle", "Stop", 100);
     if (!bar.note.empty()) c.text(font, kMargin, top + 164, 24, kBusy, tr(bar.note), right);

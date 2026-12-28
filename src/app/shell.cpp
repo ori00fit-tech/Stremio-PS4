@@ -1749,6 +1749,49 @@ std::string stream_facts(const stremio::Stream& s, double rate) {
 }
 }  // namespace
 
+std::vector<SourceChoice> Shell::sources() const {
+    if (screen_ != Screen::Title || !title_ready()) return {};
+    auto of = *details_;
+    if (const auto fresh = library_.details(); fresh->id == of.id && fresh->type == of.type && fresh->video == of.video && !fresh->streams.empty()) {
+        of = *fresh;
+        stremio::order_streams(of.streams, settings_.now.streams, settings_.now.quality);
+    }
+    auto left = tried_;
+    left.push_back(played_.url);
+    const int best = suggestion(of, left);
+    std::vector<SourceChoice> all;
+    for (size_t i = 0; i < of.streams.size(); ++i) {
+        const auto& s = of.streams[i];
+        // What this console cannot show is no choice in the middle of a film.
+        if (s.url.empty() || !s.codec.empty() || s.height > stremio::kMostHeight) continue;
+        SourceChoice c;
+        c.url = s.url, c.name = one_line(font_, s.name.empty() ? s.addon : s.name);
+        c.addon = joined({s.addon, tr(s.server ? "through your server" : s.torrent ? "torrent" : "")}, comma());
+        c.facts = line_start() + stream_facts(s, stremio::needed_rate(s, stremio::stated_minutes(of.runtime)));
+        if (const auto at = tested_.find(s.url); at != tested_.end()) {
+            c.tested = tested_text(at->second);
+            c.did_well = at->second.started && !at->second.gave_up && !at->second.wrong;
+        }
+        c.suggested = static_cast<int>(i) == best;
+        all.push_back(std::move(c));
+    }
+    return all;
+}
+
+void Shell::play_source(const std::string& url, uint64_t at_ms) {
+    if (screen_ != Screen::Title) return;
+    stream_chosen_ = true;
+    take_content();  // it may have come during the film
+    if (!title_ready()) return;
+    const auto& all = details_->streams;
+    const auto at = std::find_if(all.begin(), all.end(), [&](const auto& s) { return s.url == url; });
+    if (at == all.end()) return show_message("This source is not there any more.");
+    stream_at_ = static_cast<int>(at - all.begin());
+    play(false);
+    if (action_.kind == Action::Kind::Play) action_.start_ms = at_ms;
+    dirty_ = true;
+}
+
 // Beside a list that is longer than the screen: which part of it is seen.
 void Shell::draw_front(Canvas& c) {
     constexpr int kHigh = 68;

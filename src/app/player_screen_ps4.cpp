@@ -78,6 +78,10 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
     addon_subtitles_.reset();
     menu_ = {};
     sounds_ = {};
+    sources_ = {};
+    playing_ = stream.url;
+    picked_.clear();
+    listener_ = &listener;
     translation_name_ = title;
     player_.set_subtitles({});
     player_.show_track(false);  // until it is decided
@@ -85,6 +89,7 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
     app::logf("play: '%s' from %s, %lu subtitle files, from %lu ms on", title.c_str(),
               stream.local ? "a file" : stream.torrent ? "others who share it" : network::server_of(stream.url).c_str(), static_cast<unsigned long>(stream.subtitles.size()), start_ms);
     const bool finished = loop(stream, title, start_ms, listener);
+    listener_ = nullptr;
     drop_download();
     drop_translator();
     drop_check();
@@ -334,6 +339,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
             b.sound = sound_name();
             b.subtitles = subtitles_name();
             b.speed = player_.speed();
+            b.sources = !local_;
             b.note = wrong_ ? (others_ ? "This is much shorter than the film. R3: another source" : "This is much shorter than the film") : line_away_ ? "Waiting for the network..." : verdict_ != SourceWatch::Verdict::Fine ? "This source is too slow for the film. R3: another source" : now < notice_until_us_ ? notice_ : !waiting ? note_ : io.server_busy() ? "The server is busy, trying again..." : !latest.empty() ? latest : local_ ? "Waiting for the disk..." : "Waiting for the network...";
             draw_player_bar(canvas, font_, b);
             bar_drawn_at = now;
@@ -375,7 +381,8 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     player_.close();
     const auto s = player_.stats();
     outcome_.started = started;
-    outcome_.gave_up = another_ || (!started && failed);
+    // Who picks another one while this one does well has other reasons.
+    outcome_.gave_up = another_ || (!picked_.empty() && verdict_ != SourceWatch::Verdict::Fine) || (!started && failed);
     outcome_.position_ms = started && !wrong_ ? position : start_ms;
     outcome_.speed_mbit = fastest * 8 / 1e6;
     outcome_.mbit_a_second = rates_seen ? rates / rates_seen : 0;
@@ -458,7 +465,6 @@ void PlayerScreen::press(uint32_t pressed) {
     if (pressed & ORBIS_PAD_BUTTON_CIRCLE) stop_ = true;
     if (player_.state() == State::Opening && offered_ && (pressed & ORBIS_PAD_BUTTON_TRIANGLE)) stop_ = another_ = true;
     if (player_.state() != State::Playing) return;
-    if (others_ && verdict_ != SourceWatch::Verdict::Fine && (pressed & ORBIS_PAD_BUTTON_R3)) stop_ = another_ = true;
     bar_until_us_ = platform::now_us() + kBarTime;
     if (pressed & ORBIS_PAD_BUTTON_CROSS) player_.set_paused(!player_.paused());
     if (pressed & ORBIS_PAD_BUTTON_LEFT) jump(-10000);
@@ -471,6 +477,7 @@ void PlayerScreen::press(uint32_t pressed) {
     }
     if (pressed & ORBIS_PAD_BUTTON_SQUARE) open_sounds();
     if (pressed & ORBIS_PAD_BUTTON_TRIANGLE && !sounds_.is_open()) menu_.open(subtitles_);
+    if (pressed & ORBIS_PAD_BUTTON_R3 && !menu_open() && !local_) open_sources();
     if (pressed & ORBIS_PAD_BUTTON_OPTIONS) facts_open_ = !facts_open_;
 }
 
@@ -493,7 +500,15 @@ void PlayerScreen::open_sounds() {
     sounds_.open(std::move(tracks), player_.audio_track());
 }
 
+void PlayerScreen::open_sources() {
+    sources_.open(listener_->sources(), playing_, verdict_ != SourceWatch::Verdict::Fine);
+}
+
 void PlayerScreen::press_menu(uint32_t pressed) {
+    if (sources_.is_open() && pressed & ORBIS_PAD_BUTTON_R3) {
+        sources_.close();
+        return;
+    }
     constexpr struct { uint32_t bit; Button button; } kButtons[] = {
         {ORBIS_PAD_BUTTON_UP, Button::Up},         {ORBIS_PAD_BUTTON_DOWN, Button::Down},
         {ORBIS_PAD_BUTTON_LEFT, Button::Left},     {ORBIS_PAD_BUTTON_RIGHT, Button::Right},
@@ -503,6 +518,13 @@ void PlayerScreen::press_menu(uint32_t pressed) {
     for (const auto& b : kButtons) {
         if (!(pressed & b.bit)) continue;
         menu_dirty_ = true;
+        if (sources_.is_open()) {
+            if (!sources_.press(b.button)) continue;
+            picked_ = sources_.chosen();
+            stop_ = true;
+            app::logf("play: another source, picked by the user");
+            return;
+        }
         if (sounds_.is_open()) {
             const auto wish = sounds_.press(b.button, settings_.sound_delay);
             if (wish == SoundMenu::Result::Chosen) player_.select_tracks(sounds_.chosen(), player_.subtitle_track());
@@ -632,7 +654,8 @@ void PlayerScreen::draw_menu(ui::Canvas& canvas, bool fresh) {
         return;
     }
     for (int y = 0; y < kH && (fresh || !menu_drawn_); ++y) std::memcpy(under(y), canvas.row(kY + y) + kX, kRow);
-    if (sounds_.is_open()) sounds_.draw(canvas, font_, settings_.sound_delay);
+    if (sources_.is_open()) sources_.draw(canvas, font_);
+    else if (sounds_.is_open()) sounds_.draw(canvas, font_, settings_.sound_delay);
     else menu_.draw(canvas, font_, settings_, subtitle_delay_ms_);
     menu_drawn_ = true;
     menu_dirty_ = false;
