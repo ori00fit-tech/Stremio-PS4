@@ -3847,6 +3847,14 @@ void test_sound_menu(const ui::Font& font, const char* preview_dir) {
     CHECK(menu.press(Button::Right, delay) == Result::Delay && delay == 20 && menu.press(Button::L1, delay) == Result::Delay && delay == -180);
     for (int n = 0; n < 20; ++n) menu.press(Button::L1, delay);
     CHECK(delay == -2000 && menu.press(Button::Left, delay) == Result::None);
+    {   // The one to begin with.
+        const auto track = [](const char* language, bool supported = true) { player::Track t; t.language = language; t.supported = supported; return t; };
+        const std::vector<player::Track> tracks{track("jpn"), track("fre", false), track("eng"), track("fra"), track("eng")};
+        CHECK(app::sound_in(tracks, "", 0) == 0 && app::sound_in(tracks, "English", 0) == 2 && app::sound_in(tracks, "English", 4) == 4);
+        CHECK(app::sound_in(tracks, "French", 0) == 3 && app::sound_in(tracks, "German", 0) == 0 && app::sound_in(tracks, "German", -1) == -1);
+        CHECK(app::sound_in({}, "English", -1) == -1 && app::sound_in(tracks, "English", 9) == 2);
+        CHECK(app::sound_in(tracks, "German", app::sound_in(tracks, "French", 0)) == 3);  // a wish it cannot fulfil, then the setting
+    }
     CHECK(app::delay_text(-180) == "-0.18 s" && app::delay_text(1020) == "+1.02 s" && app::delay_text(0) == "0 s");
     std::vector<uint32_t> pixels(1920 * 1080, 7u);
     ui::Canvas c(pixels.data(), 1920, 1080, 1920);

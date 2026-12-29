@@ -4,12 +4,21 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "app/player_view.h"
 #include "app/subtitle_menu.h"
 #include "ui/theme.h"
 #include "ui/words.h"
 
 namespace app {
 using namespace ui;
+
+int sound_in(const std::vector<player::Track>& tracks, const std::string& language, int usual) {
+    const auto fits = [&](size_t n) { return tracks[n].supported && language_name(tracks[n].language) == language; };
+    if (language.empty() || (usual >= 0 && static_cast<size_t>(usual) < tracks.size() && fits(static_cast<size_t>(usual)))) return usual;
+    for (size_t n = 0; n < tracks.size(); ++n)
+        if (fits(n)) return static_cast<int>(n);
+    return usual;
+}
 
 std::string delay_text(int ms) {
     if (ms == 0) return "0 s";

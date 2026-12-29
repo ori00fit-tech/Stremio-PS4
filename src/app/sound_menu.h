@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "app/button.h"
+#include "player/demuxer.h"
 #include "ui/canvas.h"
 
 namespace app {
@@ -35,6 +36,10 @@ private:
     bool open_ = false;
     int at_ = 0, chosen_ = -1;
 };
+
+// The track to begin with: `usual`, unless only another one is in this language, a name as
+// language_name() gives it.
+int sound_in(const std::vector<player::Track>& tracks, const std::string& language, int usual);
 
 // "+0.20 s"; "0 s" for none.
 std::string delay_text(int ms);

@@ -219,6 +219,14 @@ private:
     SoundMenu sounds_;  // never two of them
     SourceMenu sources_;
     std::string playing_, picked_;  // addresses
+    // What the user chose for this film, for the next source it goes on with.
+    struct Wishes {
+        std::string title;  // of the film, "" for none
+        int speed = player::kNormalSpeed;
+        std::string sound;  // language
+    };
+    Wishes wishes_;
+    std::string sound_wish_;  // "" when none was picked
     Chapters chapters_;
     Listener* listener_ = nullptr;  // while something plays
     SubtitleChoice subtitles_;       // what is shown

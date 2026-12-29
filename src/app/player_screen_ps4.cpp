@@ -81,6 +81,8 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
     sounds_ = {};
     sources_ = {};
     playing_ = stream.url;
+    if (wishes_.title != title) wishes_ = {};
+    sound_wish_ = wishes_.sound;
     chapters_ = {};
     picked_.clear();
     listener_ = &listener;
@@ -167,15 +169,8 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     source.io = file_io ? static_cast<player::MediaIo*>(file_io.get()) : torrent ? static_cast<player::MediaIo*>(torrent_io.get()) : &io;
     source.open_timeout_ms = stream.server || torrent ? 300000 : 120000;  // the network code gives up earlier
     source.start_ms = start_ms;
-    source.choose_sound = [wanted = settings_.sound](const std::vector<player::Track>& tracks, int usual) {
-        const auto fits = [&](int n) {
-            const auto& t = tracks[static_cast<size_t>(n)];
-            return t.supported && language_name(t.language) == wanted;
-        };
-        if (wanted.empty() || (usual >= 0 && fits(usual))) return usual;
-        for (int n = 0; n < static_cast<int>(tracks.size()); ++n)
-            if (fits(n)) return n;
-        return usual;
+    source.choose_sound = [wanted = settings_.sound, picked = sound_wish_](const std::vector<player::Track>& tracks, int usual) {
+        return sound_in(tracks, picked, sound_in(tracks, wanted, usual));
     };
     source.choose_subtitles = [wanted = settings_.subtitles](const std::vector<player::Track>& tracks) {
         const auto all = film_subtitles(tracks);
@@ -192,6 +187,8 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     first_picture_ms_ = 0;
     player_.set_sound_delay(settings_.sound_delay);
     player_.open(source);
+    if (wishes_.speed != player::kNormalSpeed) player_.set_speed(wishes_.speed);
+    wishes_ = {};
 
     player::Rect rect{};
     // Time spent on the colours of HDR, and how long those pictures were to be seen.
@@ -377,7 +374,9 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
 
     const bool failed = player_.state() == State::Failed;
     const std::string error = player_.error();
-    const uint64_t position = player_.position_ms();
+    // A jump may still wait for its moment.
+    const uint64_t position = target_ms_ >= 0 && !failed ? static_cast<uint64_t>(target_ms_) : player_.position_ms();
+    if (another_ || !picked_.empty()) wishes_ = {title, player_.speed(), sound_wish_};
     // Going on from the last time can be past the end of such a notice: no picture at all.
     if (!started && !stream.local && far_too_short(player_.duration_ms(), about_.minutes, !about_.episode.empty())) wrong_ = true;
     if (wrong_ && may_change_ && player_.state() == State::Finished) another_ = by_itself_ = true;
@@ -545,7 +544,10 @@ void PlayerScreen::press_menu(uint32_t pressed) {
         }
         if (sounds_.is_open()) {
             const auto wish = sounds_.press(b.button, settings_.sound_delay);
-            if (wish == SoundMenu::Result::Chosen) player_.select_tracks(sounds_.chosen(), player_.subtitle_track());
+            if (wish == SoundMenu::Result::Chosen) {
+                player_.select_tracks(sounds_.chosen(), player_.subtitle_track());
+                sound_wish_ = language_name(player_.info().audio[static_cast<size_t>(sounds_.chosen())].language);
+            }
             if (wish == SoundMenu::Result::Delay) player_.set_sound_delay(settings_.sound_delay);
             if (!sounds_.is_open() && !kept_.save()) app::logf("settings: cannot be written");
             continue;
