@@ -27,6 +27,24 @@ struct Source {
     std::vector<std::string> trackers;
 };
 
+// What helps to begin with a torrent again: what is in it, and who gave something. Stays
+// in the memory of this device.
+class Memory {
+public:
+    struct Start {
+        std::string description;     // "" when unknown. Checked before it is used
+        std::vector<Address> peers;  // the best first
+    };
+    Start find(const Hash& hash) const;
+    // Empty parts leave what is known.
+    void keep(const Hash& hash, Start start);
+
+private:
+    static constexpr size_t kMost = 8, kLongest = 1024 * 1024;
+    mutable platform::Mutex mutex_{"torrents"};
+    std::list<std::pair<Hash, Start>> all_;  // the last one used first
+};
+
 struct Options {
     uint64_t memory = 64 * 1024 * 1024;  // for the film
     uint64_t most_memory = 0;            // when its pieces are so large that `memory` holds only a few
@@ -34,6 +52,7 @@ struct Options {
     uint32_t give_up_ms = 90 * 1000;     // when nobody has described the torrent until then
     bool allow_local = false;            // peers in the own network and on this device
     FetcherFactory fetchers;             // for trackers on the web; none: only UDP
+    Memory* starts = nullptr;            // has to outlive the torrent
 };
 
 enum class State { Idle, Searching, Ready, Failed };
@@ -48,6 +67,8 @@ struct Stats {
     uint32_t spoiled = 0;                           // pieces with a wrong checksum
     uint32_t piece_length = 0;
     uint32_t longest_loop_ms = 0;                   // of the thread
+    // When each first happened, 0: not yet. How a slow beginning is made up.
+    uint32_t found_ms = 0, reached_ms = 0, described_ms = 0, block_ms = 0, piece_ms = 0;
     server::PieceBuffer::Stats pieces;
 };
 
@@ -95,11 +116,13 @@ private:
         double busy_us = 0, busy_bytes = 0, rate = 0;
         bool liar = false, lost = false;  // lost: has not said a word for long
         bool slow = false;  // let requests wait too long
+        bool hurried = false;  // had less time to answer, because others were waiting
     };
     struct Known {
         int failures = 0;
         uint64_t next_us = 0;
         bool connected = false, banned = false;
+        uint64_t gave = 0;  // bytes
     };
     // A piece on its way.
     struct Active {
@@ -117,6 +140,9 @@ private:
 
     void run();
     void admit(uint64_t now);
+    bool beginning() const;  // the film does not run yet
+    void happened(uint32_t Stats::*first);
+    void remember();
     bool pump(Peer& peer, uint64_t now, bool& busy);  // false: it has to go
     bool flush(Peer& peer, uint64_t now);
     bool understand(Peer& peer, uint64_t now);        // false: it makes no sense
@@ -170,6 +196,7 @@ private:
     std::vector<uint64_t> metadata_givers_;
     uint64_t started_us_ = 0, managed_us_ = 0, received_ = 0, counted_ = 0;
     double all_rate_ = 0;
+    bool untried_ = false;  // addresses wait for their turn
     Info info_;
 
     mutable platform::Mutex mutex_{"torrent"};  // guards what follows

@@ -35,6 +35,10 @@ public:
     // Nothing from this position on is fetched in advance. Before anything else.
     void end_at(uint64_t position) { end_ = (position + piece_size_ - 1) / piece_size_; }
 
+    // Will soon be read, though nobody has asked yet: it comes after what is read on, but
+    // before anybody waits for it. Forgotten if that turns out wrong.
+    void expect(uint64_t position, uint64_t size);
+
     // Readers, on any thread.
     uint64_t size() const override { return size_; }
     int32_t read(uint64_t position, uint8_t* out, uint32_t size) override { return read_soon(position, out, size, 0); }
@@ -95,6 +99,7 @@ private:
     uint64_t tick_ = 0;
     Head heads_[kHeads];
     std::vector<uint64_t> awaited_;  // pieces, one for each reader that waits
+    std::vector<uint64_t> expected_; // pieces
     std::vector<Place> places_;
     const std::unique_ptr<uint8_t[]> data_;  // null: there was not enough memory
     Stats stats_;

@@ -8,6 +8,7 @@ namespace server {
 namespace {
 constexpr uint32_t kLookUs = 100 * 1000;     // nobody sleeps longer without looking around
 constexpr uint64_t kSameTime = 24;           // reads: heads that are used in turns
+constexpr uint32_t kExpected = 12;           // pieces that come before a wrong guess is forgotten
 constexpr uint32_t kLarge = 1024 * 1024;     // a piece that takes a while: the next one is begun with it
 }  // namespace
 
@@ -19,6 +20,13 @@ PieceBuffer::PieceBuffer(uint64_t size, uint32_t piece_size, uint32_t places)
       places_(std::max(places, 4u)),
       data_(new (std::nothrow) uint8_t[places_.size() * piece_size]) {
     stats_.places = static_cast<uint32_t>(places_.size());
+}
+
+void PieceBuffer::expect(uint64_t position, uint64_t size) {
+    const platform::Lock lock(mutex_);
+    if (size == 0 || places_.size() < 8) return;  // too few to give one away
+    for (uint64_t p = position / piece_size_; p < end_ && p * piece_size_ < position + size && expected_.size() < places_.size() / 4; ++p) expected_.push_back(p);
+    needed_.wake_all();
 }
 
 uint32_t PieceBuffer::length(uint64_t piece) const {
@@ -53,6 +61,7 @@ void PieceBuffer::move_head(uint64_t position, uint32_t size) {
 
 // The heads that are used at the same time share the memory.
 bool PieceBuffer::in_reach(uint64_t piece) const {
+    if (std::find(expected_.begin(), expected_.end(), piece) != expected_.end()) return true;
     uint32_t together = 0;
     for (const Head& h : heads_) together += h.used && h.used + kSameTime >= tick_;
     const uint32_t most = (static_cast<uint32_t>(places_.size()) - 2) / std::max(together, 1u);
@@ -113,6 +122,11 @@ bool PieceBuffer::choose(uint64_t& piece, int& place, bool only_awaited) const {
                 piece = p;
                 return true;
             }
+    for (const uint64_t p : expected_)
+        if (find(p) < 0) {
+            piece = p;
+            return true;
+        }
     return false;
 }
 
@@ -132,6 +146,7 @@ int32_t PieceBuffer::read_soon(uint64_t position, uint8_t* out, uint32_t size, u
             const uint32_t n = std::min(size - done, length(piece) - offset);
             std::memcpy(out + done, &data_[static_cast<size_t>(i) * piece_size_ + offset], n);
             places_[static_cast<size_t>(i)].used = ++tick_;
+            expected_.erase(std::remove(expected_.begin(), expected_.end(), piece), expected_.end());
             done += n;
             since_last = 0;
             continue;
@@ -244,9 +259,13 @@ void PieceBuffer::finish(const Job& job, bool good) {
     if (i < 0) return;
     places_[static_cast<size_t>(i)].state = good ? State::Ready : State::Empty;
     if (!good) index_.erase(job.piece);
-    if (good) ++stats_.fetched;
-    else if (awaited(job.piece) || in_reach(job.piece)) ++stats_.spoiled;
-    else ++stats_.unwanted;
+    if (good) {
+        if (++stats_.fetched >= kExpected) expected_.clear();
+    } else if (awaited(job.piece) || in_reach(job.piece)) {
+        ++stats_.spoiled;
+    } else {
+        ++stats_.unwanted;
+    }
     arrived_.wake_all();
     needed_.wake_all();
 }

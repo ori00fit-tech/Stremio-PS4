@@ -581,6 +581,37 @@ void test_local_server() {
     CHECK(c.connections == 100 && c.answered == 100 && c.no_waiting && c.datagrams && c.stopped_by.empty());
 }
 
+void test_expected_pieces() {
+    using server::PieceBuffer;
+    const Bytes film(100 * 1000);
+    uint8_t out[10];
+    PieceBuffer::Job job;
+    const auto next = [&](PieceBuffer& b, bool good = true) -> int {
+        if (!b.take(job, 0)) return -1;
+        b.finish(job, good);
+        return static_cast<int>(job.piece);
+    };
+    PieceBuffer b(film.size(), 1000, 8);
+    b.expect(98500, 1500);
+    CHECK(next(b) == -1);  // nobody reads yet
+    b.read_soon(0, out, 10, 1);
+    CHECK(next(b) == 0 && next(b) == 1 && next(b, false) == 98 && next(b) == 98 && next(b) == 99 && next(b) == -1);  // after what is read on
+    CHECK(b.read_soon(98500, out, 10, 1) == 10 && b.stats().waits == 1);  // nobody waited for it
+    // A wrong guess does not hold its place for ever.
+    PieceBuffer wrong(film.size(), 1000, 8);
+    wrong.expect(99000, 1000);
+    for (int i = 0; i < 40; ++i) {
+        while (next(wrong) >= 0) {}
+        CHECK(i == 0 || wrong.read_soon(static_cast<uint64_t>(i) * 1000, out, 10, 50) == 10);
+        if (i == 0) wrong.read_soon(0, out, 10, 1);
+    }
+    CHECK(wrong.read_soon(99000, out, 10, 1) == -1);
+    PieceBuffer few(film.size(), 1000, 6);
+    few.expect(99000, 1000);
+    few.read_soon(0, out, 10, 1);
+    CHECK(next(few) == 0 && next(few) == 1 && next(few) == -1);
+}
+
 void test_piece_buffer() {
     using namespace server;
     using Job = PieceBuffer::Job;
@@ -886,6 +917,45 @@ void test_torrent() {
         options.memory = 3 * kPiece;
         PretendSeeder one(film, info, kPiece, {});
         CHECK(one.start());
+        // The second time it is known what is in it and who has it: no tracker, no address.
+        Hash back;
+        CHECK(parse_hash(text_of(source.hash), back) && back == source.hash);
+        Memory memory;
+        CHECK(memory.find(source.hash).description.empty() && memory.find(source.hash).peers.empty());
+        Options again = options;
+        again.memory = 16 * kPiece;
+        again.give_up_ms = 20000;
+        again.starts = &memory;
+        Source alone = source;
+        alone.trackers = {};
+        for (const bool first : {true, false}) {
+            Torrent t(again);
+            CHECK(t.start(alone));
+            CHECK(first == (t.state() == State::Searching));
+            if (first) t.add_peers({{server::kLoopback, one.port()}});
+            const auto f = TorrentIo(t).open("");
+            CHECK(f && right(*f, 0) && right(*f, film->size() - 1000));
+            const auto s = t.stats();
+            CHECK(s.described_ms > 0 && s.found_ms > 0 && s.reached_ms > 0 && s.block_ms >= s.reached_ms && s.piece_ms >= s.block_ms);
+            t.stop();
+            CHECK(memory.find(source.hash).description == info && memory.find(source.hash).peers.size() == 1 && memory.find(source.hash).peers[0].port == one.port());
+        }
+        {   // A wrong description, from a broken disk perhaps, is found out and asked for again.
+            Memory broken;
+            std::string other = info;
+            other[other.size() / 2] = static_cast<char>(~other[other.size() / 2]);
+            broken.keep(source.hash, {other, {{server::kLoopback, one.port()}}});
+            Options careful = again;
+            careful.starts = &broken;
+            Torrent t(careful);
+            CHECK(t.start(alone) && t.state() == State::Searching);
+            const auto f = TorrentIo(t).open("");
+            CHECK(f && right(*f, 0));
+            t.stop();
+            CHECK(broken.find(source.hash).description == info);
+        }
+        for (int i = 0; i < 20; ++i) memory.keep({static_cast<uint8_t>(i), 1}, {"x", {}});
+        CHECK(memory.find(source.hash).description.empty() && memory.find({19, 1}).description == "x" && memory.find({12, 1}).description == "x" && memory.find({11, 1}).description.empty());
         Torrent small(options);
         CHECK(small.start(source));
         small.add_peers({{server::kLoopback, one.port()}});
@@ -4141,6 +4211,7 @@ int main(int argc, char** argv) {
     test_vobsub();
     test_local_server();
     test_piece_buffer();
+    test_expected_pieces();
     test_torrent_parts();
     test_torrent();
     test_server();

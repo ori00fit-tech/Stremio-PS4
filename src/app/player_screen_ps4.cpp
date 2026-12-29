@@ -110,8 +110,17 @@ std::unique_ptr<torrent::Torrent> PlayerScreen::start_torrent(const std::string&
     options.memory = std::min<uint64_t>(options.memory, most);
     options.most_memory = std::min<uint64_t>(128 * 1024 * 1024, most);
     options.fetchers = [this] { return std::make_unique<network::TrackerWeb>(http_); };
+    options.starts = &starts_;
+    torrent_hash_ = source.hash;
+    torrent_name_ = "torrent:" + torrent::text_of(source.hash);
+    auto known = starts_.find(source.hash);
+    if (int64_t when = 0; known.description.empty() && torrents_.load(torrent_name_, known.description, when)) {
+        torrent_name_.clear();
+        starts_.keep(source.hash, {known.description, {}});
+    }
     auto torrent = std::make_unique<torrent::Torrent>(options);
-    app::logf("torrent: %lu trackers, up to %lu MB of %lu MB", static_cast<unsigned long>(source.trackers.size()), options.memory >> 20, free >> 20);
+    app::logf("torrent: %lu trackers, up to %lu MB of %lu MB, %s, %lu peers from last time", static_cast<unsigned long>(source.trackers.size()), options.memory >> 20, free >> 20,
+              known.description.empty() ? "new" : "known", static_cast<unsigned long>(known.peers.size()));
     torrent->start(source);  // when it fails, its state says so
     return torrent;
 }
@@ -410,8 +419,11 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         app::logf("torrent: %d of %d trackers answered, %d addresses, %d connected, %d give, %.1f MB, %.1f wasted, %u broken pieces, %u places of %u KB, longest wait %u ms, loop %u ms",
                   t.answered, t.trackers, t.known, t.connected, t.giving, static_cast<double>(t.received) / 1e6, static_cast<double>(t.wasted) / 1e6,
                   t.spoiled, t.pieces.places, t.piece_length >> 10, t.pieces.longest_wait_ms, t.longest_loop_ms);
+        app::logf("torrent: first address after %u ms, connection %u, description %u, block %u, piece %u, picture %lu", t.found_ms, t.reached_ms, t.described_ms, t.block_ms, t.piece_ms, first_picture_ms_);
         const uint64_t leaving = platform::now_us();
         torrent->leave();
+        if (const auto start = starts_.find(torrent_hash_); !torrent_name_.empty() && !start.description.empty() && !torrents_.store(torrent_name_, start.description, 0))
+            app::logf("torrent: the description cannot be kept");
         app::logf("torrent: left after %lu ms, %lu MB are free", (platform::now_us() - leaving) / 1000, platform::free_memory().application >> 20);
         left_.push_back(std::move(torrent));
         if (!failed || stop_) return started && finished;

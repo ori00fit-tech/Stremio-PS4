@@ -128,6 +128,12 @@ int choose_file(const Info& info, int index) {
     return best;
 }
 
+std::string text_of(const Hash& hash) {
+    std::string out;
+    for (const uint8_t b : hash) out += "0123456789abcdef"[b >> 4], out += "0123456789abcdef"[b & 15];
+    return out;
+}
+
 bool parse_hash(const std::string& hex, Hash& out) {
     if (hex.size() != 40) return false;
     for (size_t i = 0; i < 40; ++i) {

@@ -55,6 +55,9 @@ public:
     // Where translated subtitles stay for the next time.
     void keep_translations(const std::string& folder) { translations_ = network::DiskCache(folder, 64); }
 
+    // Where it stays what is in the torrents that were played.
+    void keep_torrents(const std::string& folder) { torrents_ = network::DiskCache(folder, 64); }
+
     // Returns when the user stops it or it ends; true when it was seen to its end.
     struct Sources {
         bool others = false;     // there are more to offer when this one does not carry the film
@@ -196,6 +199,10 @@ private:
     network::DiskCache translations_{"", 1};
     std::unique_ptr<ServerWatch> watch_;
     std::vector<std::unique_ptr<ServerWatch>> watched_;
+    torrent::Memory starts_;  // outlives the torrents
+    network::DiskCache torrents_{"", 1};
+    std::string torrent_name_;  // of the one that plays, there; "" when it is kept already
+    torrent::Hash torrent_hash_ = {};
     std::vector<std::unique_ptr<torrent::Torrent>> left_;  // still ending
 
     bool stop_ = false;

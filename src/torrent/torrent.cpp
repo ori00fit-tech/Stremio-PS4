@@ -14,6 +14,11 @@ constexpr uint64_t kSecond = 1000 * 1000;
 constexpr size_t kLongestMessage = 1024 * 1024;  // a list of 8 million pieces
 constexpr uint32_t kMostMetadata = 8 * 1024 * 1024;
 constexpr int kConnectingAtOnce = 20;
+// Most addresses are dead and take a place until their time is over. As long as somebody
+// waits for the film more are tried at a time, and each for less time.
+constexpr int kConnectingAtFirst = 40, kMoreAtFirst = 10;
+constexpr uint64_t kBeginning = 6 * 1024 * 1024;  // bytes, or three pieces
+constexpr uint64_t kTailRead = 256 * 1024;        // MKV has tags and its index there, MP4 may have everything
 constexpr size_t kMostKnown = 2000, kMostActive = 64;
 constexpr uint8_t kOurMetadata = 1, kOurPeers = 2;  // numbers we gave to extensions
 constexpr char kGreeting[] = "\x13" "BitTorrent protocol";
@@ -66,6 +71,43 @@ private:
 
 }  // namespace
 
+Memory::Start Memory::find(const Hash& hash) const {
+    const platform::Lock lock(mutex_);
+    for (const auto& [h, start] : all_)
+        if (h == hash) return start;
+    return {};
+}
+
+void Memory::keep(const Hash& hash, Start start) {
+    const platform::Lock lock(mutex_);
+    auto at = std::find_if(all_.begin(), all_.end(), [&](const auto& a) { return a.first == hash; });
+    if (at == all_.end()) at = all_.emplace(all_.begin(), hash, Start());
+    all_.splice(all_.begin(), all_, at);
+    if (!start.description.empty() && start.description.size() <= kLongest) at->second.description = std::move(start.description);
+    if (!start.peers.empty()) at->second.peers = std::move(start.peers);
+    if (all_.size() > kMost) all_.pop_back();
+}
+
+bool Torrent::beginning() const { return state_ != State::Ready || received_ < std::max<uint64_t>(kBeginning, 3 * uint64_t{info_.piece_length}); }
+
+void Torrent::happened(uint32_t Stats::*first) {
+    const platform::Lock lock(mutex_);
+    if (stats_.*first == 0) stats_.*first = static_cast<uint32_t>(std::max<uint64_t>((platform::now_us() - started_us_) / 1000, 1));
+}
+
+// Who gave something, for the next time.
+void Torrent::remember() {
+    if (!options_.starts) return;
+    std::vector<std::pair<uint64_t, uint64_t>> gave;
+    for (const auto& [key, k] : known_)
+        if (k.gave > 0 && !k.banned) gave.emplace_back(k.gave, key);
+    std::sort(gave.rbegin(), gave.rend());
+    if (gave.size() > 20) gave.resize(20);
+    Memory::Start start;
+    for (const auto& [bytes, key] : gave) start.peers.push_back({static_cast<uint32_t>(key >> 16), static_cast<uint16_t>(key)});
+    options_.starts->keep(source_.hash, std::move(start));
+}
+
 bool Torrent::start(const Source& source) {
     stop();
     source_ = source;
@@ -83,6 +125,7 @@ bool Torrent::start(const Source& source) {
     started_us_ = platform::now_us();
     managed_us_ = received_ = counted_ = 0;
     all_rate_ = 0;
+    untried_ = false;
     {
         const platform::Lock lock(mutex_);
         stats_ = {};
@@ -90,6 +133,12 @@ bool Torrent::start(const Source& source) {
         film_ = nullptr;
         error_.clear();
         file_name_.clear();
+    }
+    if (options_.starts) {
+        auto known = options_.starts->find(source_.hash);
+        for (const Address& a : known.peers) known_[key_of(a)].failures = -1;  // before all others
+        metadata_ = std::move(known.description);
+        if (!metadata_.empty()) metadata_arrived();
     }
     if (!thread_.start("torrent", 256 * 1024, [this] { run(); })) {
         fail("No thread for the torrent");
@@ -183,6 +232,7 @@ void Torrent::run() {
     }
     for (Peer& p : peers_) close(p, false, 0);
     peers_.clear();
+    remember();
     for (Active& a : active_) buffer_->finish(a.job, false);
     active_.clear();
 }
@@ -259,6 +309,10 @@ void Torrent::admit(uint64_t now) {
     }
     for (const Address& a : fresh)
         if (known_.size() < kMostKnown) known_.emplace(key_of(a), Known{});
+    if (!known_.empty()) happened(&Stats::found_ms);
+    const bool early = beginning();
+    const size_t most = static_cast<size_t>(options_.connections + (early ? kMoreAtFirst : 0));
+    const int at_once = early ? kConnectingAtFirst : kConnectingAtOnce;
 
     int connecting = 0;
     for (const Peer& p : peers_) connecting += p.phase != Peer::Phase::Open;
@@ -266,7 +320,9 @@ void Torrent::admit(uint64_t now) {
     if (connecting == static_cast<int>(peers_.size()))
         for (auto& k : known_) k.second.next_us = std::min(k.second.next_us, now + 10 * kSecond);
     // Full of peers who give nothing: the one who has done so the longest makes room.
-    if (peers_.size() >= static_cast<size_t>(options_.connections)) {
+    untried_ = false;
+    if (peers_.size() >= most) {
+        untried_ = std::any_of(known_.begin(), known_.end(), [](const auto& k) { return !k.second.connected && !k.second.banned && k.second.failures == 0; });
         Peer* idle = nullptr;
         for (Peer& p : peers_)
             if (p.phase == Peer::Phase::Open && now - std::max(p.since_us, p.gave_us) > 30 * kSecond &&
@@ -277,12 +333,13 @@ void Torrent::admit(uint64_t now) {
         close(*idle, true, now);
         peers_.remove_if([&](const Peer& p) { return &p == idle; });
     }
-    while (connecting < kConnectingAtOnce && peers_.size() < static_cast<size_t>(options_.connections)) {
+    for (;;) {
         // Those not tried yet first.
         std::pair<const uint64_t, Known>* next = nullptr;
         for (auto& k : known_)
             if (!k.second.connected && !k.second.banned && k.second.next_us <= now && (!next || k.second.failures < next->second.failures)) next = &k;
-        if (!next) return;
+        untried_ = next && next->second.failures <= 0;
+        if (!next || connecting >= at_once || peers_.size() >= most) return;
         const int socket = server::open_socket(true);
         if (socket < 0) return;  // too many are open; later
         next->second.connected = true;
@@ -311,8 +368,10 @@ void Torrent::close(Peer& peer, bool failed, uint64_t now) {
     const auto k = known_.find(peer.key);
     if (k == known_.end()) return;
     k->second.connected = false;
-    k->second.failures = failed ? k->second.failures + 1 : 0;
-    k->second.next_us = now + (failed ? 20 * kSecond << std::min(k->second.failures, 5) : 5 * kSecond);
+    k->second.failures = failed ? std::max(k->second.failures, 0) + 1 : 0;
+    // Who had too little time gets more soon.
+    k->second.next_us = now + (failed && !peer.hurried ? 20 * kSecond << std::min(k->second.failures, 5) : 5 * kSecond);
+    k->second.gave += peer.received;
     if (peer.liar) k->second.banned = true;
 }
 
@@ -329,7 +388,11 @@ bool Torrent::flush(Peer& peer, uint64_t now) {
 
 bool Torrent::pump(Peer& peer, uint64_t now, bool& busy) {
     if (peer.liar || peer.lost || !flush(peer, now)) return false;
-    if (peer.phase == Peer::Phase::Connecting) return now - peer.since_us < 6 * kSecond;
+    if (peer.phase == Peer::Phase::Connecting) {
+        const uint64_t tried = now - peer.since_us;
+        peer.hurried = tried < 6 * kSecond && tried > 5 * kSecond / 2 && untried_ && beginning();
+        return tried < 6 * kSecond && !peer.hurried;
+    }
     if (peer.phase == Peer::Phase::Greeting && now - peer.since_us > 12 * kSecond) return false;
     if (now - peer.heard_us > 150 * kSecond) return false;
     for (int i = 0; i < 8; ++i) {  // then it is the turn of the others
@@ -359,6 +422,7 @@ bool Torrent::understand(Peer& peer, uint64_t now) {
             return false;
         }
         peer.phase = Peer::Phase::Open;
+        happened(&Stats::reached_ms);
         if (peer.in[25] & 0x10)
             put_message(peer.out, 20, std::string("\0", 1) + "d1:md11:ut_metadatai1e6:ut_pexi2ee4:reqqi250e1:v11:Stremio PS4e");
         put_message(peer.out, 2, "");  // interested
@@ -488,7 +552,10 @@ void Torrent::metadata_arrived() {
     auto buffer = std::make_shared<server::PieceBuffer>(info_.size, info_.piece_length, places);
     if (!buffer->good()) return fail("There is not enough memory for this torrent");
     buffer->end_at(f.offset + f.length);
+    if (f.length > 8 * uint64_t{info_.piece_length}) buffer->expect(f.offset + f.length - std::min(kTailRead, f.length), std::min(kTailRead, f.length));
+    if (options_.starts) options_.starts->keep(source_.hash, {std::move(metadata_), {}});
     metadata_ = {};
+    happened(&Stats::described_ms);
     const platform::Lock lock(mutex_);
     buffer_ = buffer;
     film_ = std::make_shared<FileView>(buffer, f.offset, f.length);
@@ -670,6 +737,7 @@ bool Torrent::block(Peer& peer, uint64_t piece, uint32_t begin, const char* data
         stats_.received += size;
         if (!useful) stats_.wasted += size;
     }
+    happened(&Stats::block_ms);
     if (!useful) return true;  // too late, or not wanted any more
     std::memcpy(a->job.place + begin, data, size);
     a->done[b] = 1;
@@ -729,6 +797,7 @@ void Torrent::complete(Active& a) {
         }
     }
     buffer_->finish(a.job, good);
+    if (good) happened(&Stats::piece_ms);
     active_.remove_if([&](const Active& other) { return &other == &a; });
 }
 

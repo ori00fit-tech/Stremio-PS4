@@ -226,7 +226,7 @@ int App::run() {
     guard_ = std::make_unique<app::StartGuard>(in("/starting"));
     if (guard_->before() > 0) app::logf("start: %d before this one did not last", guard_->before());
     if (guard_->careful()) {
-        const size_t gone = app::empty_folder(in("/web")) + app::empty_folder(in("/images"));
+        const size_t gone = app::empty_folder(in("/web")) + app::empty_folder(in("/images")) + app::empty_folder(in("/torrents"));
         app::logf("start: careful, %lu kept lists and pictures removed", static_cast<unsigned long>(gone));
     }
     settings_ = std::make_unique<app::KeptSettings>(in("/settings.json"), in("/gemini-key.txt"));
@@ -237,6 +237,7 @@ int App::run() {
     ui::set_language(settings_->now.language);
     player_ = std::make_unique<app::PlayerScreen>(display_, font_, pad_, http_, *settings_);
     if (!folder.empty() && platform::make_folder(folder + "/translated")) player_->keep_translations(folder + "/translated");
+    if (!folder.empty() && platform::make_folder(folder + "/torrents")) player_->keep_torrents(folder + "/torrents");
     images_ = std::make_unique<ui::ImageLoader>(web, in("/images"), log);
     service_ = std::make_unique<stremio::Service>(stremio::Service::Options{web, in("/core"), in("/web"), log});
     shell_ = std::make_unique<app::Shell>(*service_, *images_, font_, *settings_, APP_VERSION);

@@ -42,6 +42,7 @@ bool parse_info(std::string_view text, Info& out, std::string& error);
 // The file meant by `index`, or the largest film when that is no file. -1: there is none.
 int choose_file(const Info& info, int index);
 
+std::string text_of(const Hash& hash);  // 40 digits
 bool parse_hash(const std::string& hex, Hash& out);  // 40 digits
 
 }  // namespace torrent
