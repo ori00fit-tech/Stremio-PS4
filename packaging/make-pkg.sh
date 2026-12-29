@@ -5,8 +5,8 @@ set -euo pipefail
 TITLE="Stremio PS4" TITLE_ID="STRM00001"
 CONTENT_ID="IV0000-${TITLE_ID}_00-STREMIOPS4000000"
 # Increases with every release. The console still says "Package already installed" over an
-# older one: that has to be deleted first. 1.20.0 is 04.00, 1.21.0 would be 04.10: up to 0.5.3 VERSION was always 01.00.
-APP_VER="04.00"
+# older one: that has to be deleted first. 1.20.1 is 04.01, 1.21.0 would be 04.10: up to 0.5.3 VERSION was always 01.00.
+APP_VER="04.01"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="$1" ELF="$2" OUT="$3"
@@ -50,7 +50,9 @@ cd "$STAGE"
 pkgtool sfo_new sce_sys/param.sfo
 sfo APP_TYPE Integer 4 1
 sfo APP_VER Utf8 8 "$APP_VER"
-sfo ATTRIBUTE Integer 4 0
+# 2: Cross confirms in the dialogs of the console, such as its keyboard, as it does in the
+# app. With 0 it is Circle, and Cross closes them.
+sfo ATTRIBUTE Integer 4 2
 sfo CATEGORY Utf8 4 gd
 sfo CONTENT_ID Utf8 48 "$CONTENT_ID"
 sfo DOWNLOAD_DATA_SIZE Integer 4 0
