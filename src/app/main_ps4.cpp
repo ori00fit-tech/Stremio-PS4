@@ -265,6 +265,7 @@ int App::run() {
         pad_.poll();
         const uint64_t now = platform::now_us();
         uint32_t pressed = pad_.pressed();
+        const bool fresh = pressed != 0;
         // A held direction goes on after a moment.
         if (pressed) {
             repeating = pressed;
@@ -277,7 +278,7 @@ int App::run() {
             repeating = 0;
         }
         for (const auto& b : kButtons)
-            if (pressed & b.bit) shell_->press(b.button);
+            if (pressed & b.bit) shell_->press(b.button, !fresh);
 
         guard_->update(now - began);
         const uint64_t start = platform::now_us();

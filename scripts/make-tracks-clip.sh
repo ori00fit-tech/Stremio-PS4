@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: make-tracks-clip.sh <out.mkv> <out.srt> [size]
+# Usage: make-tracks-clip.sh <out.mkv> <out.srt> [size] [out with a font of 8 MB]
 # 20 s of 30 fps HEVC Main 10 with two sound tracks (high beeps, "eng"; low beeps,
 # "fra"), a flash with every beep, and two subtitle tracks. Every two seconds a
 # subtitle shows its own number for 1.5 s. The separate file is a third set. Three
@@ -33,3 +33,7 @@ ffmpeg -hide_banner -loglevel error -y \
   -c:a aac -b:a 96k -c:s srt \
   -metadata:s:a:0 language=eng -metadata:s:a:0 title="High beeps" -metadata:s:a:1 language=fra -metadata:s:a:1 title="Low beeps" \
   -metadata:s:s:0 language=eng -metadata:s:s:1 language=fra "$1"
+if [ -n "${4:-}" ]; then
+  head -c 8388608 /dev/zero > "$TMP/font.ttf"
+  ffmpeg -hide_banner -loglevel error -y -i "$1" -map 0 -c copy -attach "$TMP/font.ttf" -metadata:s:t mimetype=font/ttf "$4"
+fi

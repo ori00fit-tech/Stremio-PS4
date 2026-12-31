@@ -46,7 +46,8 @@ public:
         if (!settings_.now.server.empty()) library_.set_server(settings_.now.server);
         library_.load_board();
     }
-    void press(Button button);
+    // `held`: it is still down since the last time.
+    void press(Button button, bool held = false);
     Action take_action();
     // The film of the last Play was seen to its end: goes to the next episode, if any.
     void finished();
@@ -178,7 +179,8 @@ private:
     void open_title(const stremio::Item& item);
     void show_title(const stremio::Item& item, const std::string& video);
     void close_title();
-    void load_title_again();  // what did not come
+    void load_title_again();
+    bool still_down_ = false;  // the button that is handled now  // what did not come
     bool title_failed() const;
     // Rows of the home screen the network did not bring are asked for again by themselves.
     void follow_failures(uint64_t now_us);

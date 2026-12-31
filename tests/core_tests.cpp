@@ -612,6 +612,28 @@ void test_expected_pieces() {
     CHECK(next(few) == 0 && next(few) == 1 && next(few) == -1);
 }
 
+// What a large read wants comes before what follows it.
+void test_large_read() {
+    using server::PieceBuffer;
+    const Bytes film(100 * 1000);
+    PieceBuffer b(film.size(), 1000, 16);
+    std::vector<uint8_t> out(40 * 1000);
+    std::atomic<bool> good{false};
+    platform::Thread reader;
+    CHECK(reader.start("reader", 65536, [&] { good = b.read(500, out.data(), 40 * 1000) == 40 * 1000 && std::memcmp(out.data(), &film.data[500], out.size()) == 0; }));
+    PieceBuffer::Job job;
+    uint64_t largest = 0;
+    for (int i = 0; i < 41; ++i) {
+        CHECK(b.take(job, 2000));
+        largest = std::max(largest, job.piece);
+        CHECK(job.piece == static_cast<uint64_t>(i));
+        std::memcpy(job.place, &film.data[job.piece * 1000], job.size);
+        b.finish(job, true);
+    }
+    reader.join();
+    CHECK(good && largest == 40);
+}
+
 void test_piece_buffer() {
     using namespace server;
     using Job = PieceBuffer::Job;
@@ -3062,6 +3084,8 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         const int before = library.opened;
         shell.press(Button::R1);
         CHECK(library.opened == before + 1 && library.closed == 1 && library.asked_all == 1);
+        for (int i = 0; i < 5; ++i) shell.press(Button::R1, true);  // still down
+        CHECK(library.opened == before + 1 && library.asked_all == 1);
         settle(shell);
         CHECK(library.details()->video == "v11");
         shell.press(Button::Cross);
@@ -4211,6 +4235,7 @@ int main(int argc, char** argv) {
     test_vobsub();
     test_local_server();
     test_piece_buffer();
+    test_large_read();
     test_expected_pieces();
     test_torrent_parts();
     test_torrent();

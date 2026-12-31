@@ -79,7 +79,7 @@ private:
 
     // All of these with the lock.
     int find(uint64_t piece) const;
-    void move_head(uint64_t position, uint32_t size);
+    void move_head(uint64_t position, uint32_t size, uint32_t rest);
     const Head& main_head() const;
     bool in_reach(uint64_t piece) const;
     uint64_t order_of(uint64_t piece) const;

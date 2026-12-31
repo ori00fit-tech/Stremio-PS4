@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stremio-ps4 VERSION 1.21.0 LANGUAGES C CXX)
+project(stremio-ps4 VERSION 1.21.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -123,8 +123,8 @@ else()
     target_link_libraries(demuxer_tests PRIVATE "${HOST_FFMPEG}/lib/libavformat.a" "${HOST_FFMPEG}/lib/libavcodec.a"
       "${HOST_FFMPEG}/lib/libswresample.a" "${HOST_FFMPEG}/lib/libavutil.a" m)
     set(TRACKS "${CMAKE_BINARY_DIR}/tracks.mkv")
-    add_custom_command(OUTPUT "${TRACKS}"
-      COMMAND "${CMAKE_SOURCE_DIR}/scripts/make-tracks-clip.sh" "${TRACKS}" "${CMAKE_BINARY_DIR}/tracks.srt" 320x180
+    add_custom_command(OUTPUT "${TRACKS}" "${CMAKE_BINARY_DIR}/font.mkv"
+      COMMAND "${CMAKE_SOURCE_DIR}/scripts/make-tracks-clip.sh" "${TRACKS}" "${CMAKE_BINARY_DIR}/tracks.srt" 320x180 "${CMAKE_BINARY_DIR}/font.mkv"
       DEPENDS "${CMAKE_SOURCE_DIR}/scripts/make-tracks-clip.sh" VERBATIM)
     add_custom_target(tracks_clip ALL DEPENDS "${TRACKS}")
     add_test(NAME demuxer_tests COMMAND demuxer_tests "${CMAKE_SOURCE_DIR}/testdata" "${CMAKE_BINARY_DIR}")

@@ -16,6 +16,7 @@
 
 namespace {
 int g_failures = 0;
+uint64_t g_read = 0;  // bytes
 void check(bool ok, const std::string& what) {
     if (!ok) {
         std::printf("FAIL %s\n", what.c_str());
@@ -30,6 +31,7 @@ struct FileSource : player::ByteSource {
         if (position >= data.size()) return 0;
         n = static_cast<uint32_t>(std::min<uint64_t>(n, data.size() - position));
         std::memcpy(out, data.data() + position, n);
+        g_read += n;
         return static_cast<int32_t>(n);
     }
     void cancel() override {}
@@ -395,6 +397,16 @@ void test_broken_files(FileIo& io, uint32_t first_seed, uint32_t seeds) {
 }
 }  // namespace
 
+// Eight megabytes of a font stand before the film; nobody waits for them.
+void test_font(FileIo& io) {
+    player::Demuxer demuxer;
+    g_read = 0;
+    check(demuxer.open(io, "https://test/font.mkv"), "font: " + demuxer.error());
+    check(g_read < 4 * 1024 * 1024, "font: it is read, " + std::to_string(g_read));
+    const auto& info = demuxer.info();
+    check(info.audio.size() == 2 && info.subtitles.size() == 2 && info.chapters.size() == 3, "font: the film");
+}
+
 int main(int argc, char** argv) {
     FileIo io;
     io.folder = argv[1];
@@ -412,6 +424,7 @@ int main(int argc, char** argv) {
     test_broken_files(io, 1, 60);
     io.folder = argv[2];
     test_tracks(io);
+    test_font(io);
     player::Demuxer missing;
     check(!missing.open(io, "https://test/none.mp4") && !missing.error().empty(), "missing file");
     io.folder = argv[1];

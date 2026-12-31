@@ -175,7 +175,8 @@ void Shell::search(const std::string& query) {
 
 // --- Buttons
 
-void Shell::press(Button button) {
+void Shell::press(Button button, bool still_down) {
+    still_down_ = still_down;
     // What comes next is on the left then.
     if (arabic()) {
         const bool sideways = shows_rows() || screen_ == Screen::Title || (screen_ == Screen::Settings && choosing_ < 0);
@@ -822,7 +823,11 @@ void Shell::press_title(Button button) {
         return;
     }
     if (!title_ready()) return;
-    if (!shows_episodes() && title_failed() && (button == Button::R1 || button == Button::L1) && !on_similar_) return load_title_again();
+    if (!shows_episodes() && title_failed() && (button == Button::R1 || button == Button::L1) && !on_similar_) {
+        // Or a controller that lies on this button asks all add-ons again for hours.
+        if (!still_down_) load_title_again();
+        return;
+    }
     if (button == Button::Triangle) return keep_title();
     if (shows_episodes()) {
         const auto list = episodes();

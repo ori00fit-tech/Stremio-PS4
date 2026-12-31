@@ -43,7 +43,8 @@ const PieceBuffer::Head& PieceBuffer::main_head() const {
 }
 
 // The player reads with several connections at a time, so "on" is not exactly the next byte.
-void PieceBuffer::move_head(uint64_t position, uint32_t size) {
+// `rest`: what the same read wants after that. It is certain to be needed.
+void PieceBuffer::move_head(uint64_t position, uint32_t size, uint32_t rest) {
     const uint64_t near = uint64_t{piece_size_} * places_.size() / 2;
     Head* head = nullptr;
     for (Head& h : heads_)
@@ -57,6 +58,7 @@ void PieceBuffer::move_head(uint64_t position, uint32_t size) {
     }
     head->next = position + size;
     head->used = ++tick_;
+    if (rest > 0) head->ahead = std::max<uint32_t>(head->ahead, static_cast<uint32_t>(std::min<uint64_t>(most, (head->next + rest - 1) / piece_size_ - head->next / piece_size_)));
 }
 
 // The heads that are used at the same time share the memory.
@@ -136,10 +138,16 @@ int32_t PieceBuffer::read_soon(uint64_t position, uint8_t* out, uint32_t size, u
     uint32_t done = 0;
     uint64_t since = 0, since_last = 0;  // when it began to wait, at all and for this piece
     const platform::Lock lock(mutex_);
-    move_head(position, size);
-    needed_.wake_all();
+    uint64_t moved_to = UINT64_MAX;
     while (done < size && !cancelled_) {
         const uint64_t at = position + done, piece = at / piece_size_;
+        // Piece by piece: what comes after a large read is not wanted before the read itself.
+        if (piece != moved_to) {
+            moved_to = piece;
+            const auto now = static_cast<uint32_t>(std::min<uint64_t>(size - done, (piece + 1) * piece_size_ - at));
+            move_head(at, now, size - done - now);
+            needed_.wake_all();
+        }
         const int i = find(piece);
         if (i >= 0 && places_[static_cast<size_t>(i)].state == State::Ready) {
             const auto offset = static_cast<uint32_t>(at % piece_size_);

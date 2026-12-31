@@ -10,8 +10,8 @@ VERSION=7.1.1
 SHA256=733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="$1" OUT="$(realpath -m "$2")" SDK="$(realpath -m "${3:-.}")"
-PATCH="$ROOT/third_party/ffmpeg/hls-custom-io.patch"
-STAMP="$(cat "$0" "$PATCH" | sha256sum | cut -d' ' -f1)"
+PATCHES=("$ROOT"/third_party/ffmpeg/*.patch)
+STAMP="$(cat "$0" "${PATCHES[@]}" | sha256sum | cut -d' ' -f1)"
 if [ "$(cat "$OUT/.complete" 2>/dev/null || true)" = "$STAMP" ]; then exit 0; fi
 
 mkdir -p "$OUT/work"
@@ -23,7 +23,7 @@ fi
 rm -rf source build
 mkdir source build
 tar xf ffmpeg.tar.xz -C source --strip-components=1
-patch -s -d source -p1 < "$PATCH"
+for p in "${PATCHES[@]}"; do patch -s -d source -p1 < "$p"; done
 cd build
 
 options=(
