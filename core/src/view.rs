@@ -104,6 +104,7 @@ pub struct Details<'a> {
     runtime: Option<&'a str>,
     rating: Option<&'a str>,
     genres: Vec<&'a str>,
+    countries: Vec<String>,
     cast: Vec<&'a str>,
     description: Option<&'a str>,
     poster: Option<&'a Url>,
@@ -610,6 +611,7 @@ fn fill<'a>(view: &mut Details<'a>, meta: &'a MetaItem) {
     view.runtime = preview.runtime.as_deref();
     view.rating = links(preview, IMDB_LINK_CATEGORY).next();
     view.genres = links(preview, GENRES_LINK_CATEGORY).collect();
+    view.countries = crate::env::countries(&preview.id);
     view.cast = links(preview, "Cast").take(4).collect();
     view.description = preview.description.as_deref();
     let chosen = view.video;

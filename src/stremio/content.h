@@ -172,7 +172,7 @@ struct Details {
     bool meta_loading = false, streams_loading = false;
     std::string meta_error;
     std::string name, year, runtime, rating, description, poster, background, logo;
-    std::vector<std::string> genres, cast;
+    std::vector<std::string> genres, cast, countries;
     std::vector<Video> videos;  // specials (season 0) last
     std::vector<Stream> streams;  // the playable ones first
     std::vector<std::string> streams_failed;  // add-ons that did not answer

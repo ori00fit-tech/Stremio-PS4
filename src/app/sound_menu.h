@@ -41,6 +41,9 @@ private:
 // language_name() gives it.
 int sound_in(const std::vector<player::Track>& tracks, const std::string& language, int usual);
 
+// The language of films from there, "" when that is not sure.
+std::string made_in(const std::vector<std::string>& countries);
+
 // "+0.20 s"; "0 s" for none.
 std::string delay_text(int ms);
 

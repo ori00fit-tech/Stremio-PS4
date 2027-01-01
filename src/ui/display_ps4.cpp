@@ -2,7 +2,11 @@
 
 #include <orbis/VideoOut.h>
 
+#include <emmintrin.h>
+
 #include <cstring>
+
+#include "platform/crew.h"
 
 namespace ui {
 namespace {
@@ -54,10 +58,16 @@ int Display::init() {
     return 0;
 }
 
-void Display::present() {
+void Display::present(bool shared) {
     wait_for_flip();
     const uint64_t from = sceKernelGetProcessTime();
-    std::memcpy(buffers_[index_], back_.data(), kFrameBytes);
+    const auto copy = [&](int top, int end) {
+        const size_t at = size_t{kWidth} * static_cast<size_t>(top);
+        std::memcpy(static_cast<uint32_t*>(buffers_[index_]) + at, back_.data() + at, size_t{kWidth} * 4 * static_cast<size_t>(end - top));
+        _mm_sfence();  // what this core still holds back
+    };
+    if (shared) platform::share(kHeight, copy);
+    else copy(0, kHeight);
     const double ms = static_cast<double>(sceKernelGetProcessTime() - from) / 1000;
     copy_ms_ += (ms - copy_ms_) * (copy_ms_ > 0 ? 0.05 : 1);
     if (sceVideoOutSubmitFlip(handle_, index_, ORBIS_VIDEO_OUT_FLIP_VSYNC, frame_ + 1) < 0) return;

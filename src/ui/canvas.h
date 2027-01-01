@@ -33,6 +33,9 @@ private:
         std::vector<uint8_t> coverage;
     };
     const Glyph& glyph(uint32_t codepoint, int size) const;
+    // visual_order(), which most words need anew with every drawing. Good until the next call.
+    const std::vector<uint32_t>& order(const std::string& line) const;
+    mutable std::unordered_map<std::string, std::vector<uint32_t>> orders_;
     void* info_ = nullptr;  // stbtt_fontinfo
     const Font* fallback_ = nullptr;
     mutable std::unordered_map<uint64_t, Glyph> cache_;

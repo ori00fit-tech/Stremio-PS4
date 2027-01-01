@@ -1068,7 +1068,7 @@ mod tests {
             return (200, r#"{"metas":[{"id":"tt3","type":"movie","name":"Three"}]}"#);
         }
         if url.ends_with("/meta/movie/tt2285752.json") {
-            return (200, r#"{"meta":{"id":"tt2285752","type":"movie","name":"A film","description":"Text","runtime":"90 min",
+            return (200, r#"{"meta":{"id":"tt2285752","type":"movie","name":"A film","description":"Text","runtime":"90 min","country":"Egypt, USA",
                 "links":[{"name":"7.5","category":"imdb","url":"https://imdb.com/"},{"name":"Drama","category":"Genres","url":"stremio:///x"},{"name":"An actor","category":"Cast","url":"stremio:///y"}]}}"#);
         }
         if url.contains("cdn.jsdelivr.net") && url.ends_with("/stream/movie/tt2285752.json") {
@@ -1393,6 +1393,7 @@ mod tests {
         assert_eq!(details["resume_ms"], 0);
         assert_eq!((&details["rating"], &details["genres"][0]), (&"7.5".into(), &"Drama".into()));
         assert_eq!(details["cast"], serde_json::json!(["An actor"]));
+        assert_eq!(details["countries"], serde_json::json!(["Egypt", "United States"]));
         let streams = details["streams"].as_array().unwrap();
         assert_eq!(streams.len(), 4);
         // The playable ones come first. The torrent comes from the server at home.

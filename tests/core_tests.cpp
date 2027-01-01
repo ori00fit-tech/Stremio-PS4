@@ -39,6 +39,7 @@
 #include "app/subtitle_menu.h"
 #include "network/patience.h"
 #include "network/web.h"
+#include "platform/crew.h"
 #include "platform/files.h"
 #include "server/capacity.h"
 #include "server/local_server.h"
@@ -4180,6 +4181,21 @@ void test_sound_menu(const ui::Font& font, const char* preview_dir) {
     CHECK(menu.press(Button::Right, delay) == Result::Delay && delay == 20 && menu.press(Button::L1, delay) == Result::Delay && delay == -180);
     for (int n = 0; n < 20; ++n) menu.press(Button::L1, delay);
     CHECK(delay == -2000 && menu.press(Button::Left, delay) == Result::None);
+    using Places = std::vector<std::string>;
+    CHECK(app::made_in({}) == "" && app::made_in({"Nowhere"}) == "" && app::made_in({"Canada", "United States"}) == "English" && app::made_in({"France", "Belgium"}) == "French");
+    CHECK(app::made_in({"United States", "Japan"}) == "English" && app::made_in(Places{"Japan", "United States"}) == "" && app::made_in(Places{"Austria", "Germany"}) == "German");
+    {
+        // Every row once, whoever does it, and as often as it is asked for.
+        platform::Crew crew;
+        for (int round = 0; round < 2000; ++round) {
+            const int rows = round % 1100;
+            std::vector<uint8_t> done(static_cast<size_t>(rows));
+            crew.share(rows, [&](int from, int to) {
+                for (int y = from; y < to; ++y) ++done[static_cast<size_t>(y)];
+            });
+            CHECK(std::all_of(done.begin(), done.end(), [](uint8_t n) { return n == 1; }));
+        }
+    }
     {   // The one to begin with.
         const auto track = [](const char* language, bool supported = true) { player::Track t; t.language = language; t.supported = supported; return t; };
         const std::vector<player::Track> tracks{track("jpn"), track("fre", false), track("eng"), track("fra"), track("eng")};

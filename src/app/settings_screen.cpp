@@ -110,7 +110,7 @@ Shell::SettingLine Shell::setting_line(int which) const {
             l.color = l.idle ? kBusy : kGood;
             break;
         }
-        case kSound: choice("Language of the sound", "Used when the film has it; Square changes it while playing", languages("As in the film"), place_of(s.sound)); break;
+        case kSound: choice("Language of the sound", "Used when the film has it; Square changes it while playing", languages("As it was made"), place_of(s.sound)); break;
         case kSoundDelay:
             slider("Delay of the sound", "When lips and voices do not fit on your television: more if the sound comes too early, less if it comes too late", s.sound_delay, -SoundMenu::kMostDelay,
                    SoundMenu::kMostDelay, (s.sound_delay > 0 ? "+" : "") + std::to_string(s.sound_delay) + " ms");

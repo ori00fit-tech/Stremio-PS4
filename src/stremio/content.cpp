@@ -360,6 +360,7 @@ bool parse(const std::string& source, Details& out) {
     out.logo = text(json, "logo");
     out.genres = texts(json, "genres");
     out.cast = texts(json, "cast");
+    out.countries = texts(json, "countries");
     for (const Json& a : list(json, "streams_failed"))
         if (a.is_string()) out.streams_failed.push_back(a.get<std::string>());
     for (const Json& v : list(json, "videos"))

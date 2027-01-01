@@ -107,6 +107,13 @@ const Font::Glyph& Font::glyph(uint32_t cp, int size) const {
     return g;
 }
 
+const std::vector<uint32_t>& Font::order(const std::string& line) const {
+    constexpr size_t kMost = 1000;
+    if (const auto at = orders_.find(line); at != orders_.end()) return at->second;
+    if (orders_.size() >= kMost) orders_.clear();
+    return orders_[line] = visual_order(line);
+}
+
 void Canvas::clip(int x, int y, int w, int h) {
     x = side(x, w);
     left_ = std::max(x, 0);
@@ -327,9 +334,9 @@ void Canvas::image(int x, int y, int w, int h, const Image& image, int radius) {
 
 namespace {
 template <class Advance>
-float width_of(const std::string& s, const Advance& advance) {
+float width_of(const std::vector<uint32_t>& order, const Advance& advance) {
     float w = 0;
-    for (const uint32_t c : visual_order(s))
+    for (const uint32_t c : order)
         if (!is_over_letter(c)) w += advance(c);
     return w;
 }
@@ -337,7 +344,7 @@ float width_of(const std::string& s, const Advance& advance) {
 
 int Canvas::measure(const Font& font, int size, const std::string& s) {
     if (!font.info_) return 0;
-    return static_cast<int>(std::lround(width_of(s, [&](uint32_t c) { return font.glyph(c, size).advance; })));
+    return static_cast<int>(std::lround(width_of(font.order(s), [&](uint32_t c) { return font.glyph(c, size).advance; })));
 }
 
 int Canvas::text(const Font& font, int x, int y, int size, Color color,
@@ -365,7 +372,7 @@ int Canvas::text(const Font& font, int x, int y, int size, Color color,
             uint32_t* out = row(gy + yy);
             const uint8_t* in = &g.coverage[static_cast<size_t>(yy) * g.width];
             for (int xx = std::max(0, left_ - gx); xx < g.width && gx + xx < right_; ++xx)
-                if (in[xx]) out[gx + xx] = blend(out[gx + xx], color, in[xx]);
+                if (in[xx]) out[gx + xx] = in[xx] == 255 ? 0xFF000000u | color : blend(out[gx + xx], color, in[xx]);
         }
     };
     const int gap = std::max(1, size / 24);
@@ -378,7 +385,7 @@ int Canvas::text(const Font& font, int x, int y, int size, Color color,
         else above = gy;
     };
     constexpr uint32_t kShadda = 0x0651;
-    const auto order = visual_order(shown);
+    const auto& order = font.order(shown);
     for (size_t i = 0; i < order.size(); ++i) {
         const uint32_t cp = order[i];
         if (is_over_letter(cp)) {

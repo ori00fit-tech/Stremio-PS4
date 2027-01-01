@@ -178,7 +178,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     source.io = file_io ? static_cast<player::MediaIo*>(file_io.get()) : torrent ? static_cast<player::MediaIo*>(torrent_io.get()) : &io;
     source.open_timeout_ms = stream.server || torrent ? 300000 : 120000;  // the network code gives up earlier
     source.start_ms = start_ms;
-    source.choose_sound = [wanted = settings_.sound, picked = sound_wish_](const std::vector<player::Track>& tracks, int usual) {
+    source.choose_sound = [wanted = settings_.sound.empty() ? about_.language : settings_.sound, picked = sound_wish_](const std::vector<player::Track>& tracks, int usual) {
         return sound_in(tracks, picked, sound_in(tracks, wanted, usual));
     };
     source.choose_subtitles = [wanted = settings_.subtitles](const std::vector<player::Track>& tracks) {

@@ -180,7 +180,7 @@ constexpr Entry kWords[] = {
     {"Shown by themselves when there are any in this language", "تظهر وحدها إن وُجدت بهذه اللغة"}, {"Off", "إيقاف"}, {"On", "تشغيل"},
     {"Size of the subtitles", "حجم الترجمة"}, {"Also with Square in the menu of the player", "ويتغير أيضاً بالمربع في قائمة المشغّل"},
     {"Sound", "الصوت"}, {"Used when the film has it; Square changes it while playing", "إن وُجد في الفيلم؛ والمربع يغيّره أثناء التشغيل"},
-    {"As in the film", "كما في الفيلم"}, {"Next episode", "الحلقة التالية"},
+    {"As it was made", "لغة الفيلم الأصلية"}, {"Next episode", "الحلقة التالية"},
     {"Ten seconds after the end, when it has the same stream", "بعد النهاية بعشر ثوانٍ، إن كان لها المصدر نفسه"},
     {"Plays by itself", "تعمل وحدها"}, {"Waits for Cross", "تنتظر زر X"}, {"Order of the streams", "ترتيب المصادر"},
     {"By what the add-ons say about them", "حسب ما تذكره الإضافات عنها"}, {"Best picture first", "أفضل صورة أولاً"},

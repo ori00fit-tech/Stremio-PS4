@@ -22,7 +22,8 @@ public:
     Canvas canvas() { return Canvas(back_.data(), kWidth, kHeight, kWidth); }
     // Copies the canvas to the hidden buffer, which is on screen with the next refresh. Waits
     // only for the one before: the time until the refresh is for the next picture.
-    void present();
+    // `shared`: on several cores, for the lists. Films need those for themselves.
+    void present(bool shared = false);
     double copy_ms() const { return copy_ms_; }  // of late
 
 private:

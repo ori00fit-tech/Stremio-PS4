@@ -32,6 +32,7 @@ struct FilmAbout {
     int minutes = 0;  // as its page says, 0: unknown
     std::string id;   // of the title, the same for all episodes; "": none
     std::shared_ptr<const ui::Image> logo;  // its name as a picture, null: none
+    std::string language;  // it was made in, "": unknown
 };
 // Over a film that is paused: all but the lowest kPlayerBar rows.
 void draw_paused(ui::Canvas& c, const ui::Font& font, const FilmAbout& about, const PlayerBar& bar);

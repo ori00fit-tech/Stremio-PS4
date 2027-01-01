@@ -102,7 +102,7 @@ extern "C" fn take(sink: *mut c_void, data: *const u8, size: usize) {
     *out = Some(bytes.to_vec());
 }
 
-/// Where titles were made, by id: add-ons say it in their lists, stremio-core leaves it out.
+/// Where titles were made, by id: add-ons say it in their lists and pages, stremio-core leaves it out.
 static COUNTRIES: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
 const MOST_COUNTRIES: usize = 5000;
 
@@ -116,9 +116,11 @@ fn note_countries(body: &[u8]) {
     }
     #[derive(Deserialize)]
     struct Titles {
+        #[serde(default)]
         metas: Vec<Title>,
+        meta: Option<Title>,
     }
-    let Ok(Titles { metas }) = serde_json::from_slice(body) else {
+    let Ok(Titles { metas, meta }) = serde_json::from_slice(body) else {
         return;
     };
     let mut known = COUNTRIES.lock().unwrap();
@@ -126,7 +128,7 @@ fn note_countries(body: &[u8]) {
     if known.len() > MOST_COUNTRIES {
         known.clear();
     }
-    for title in metas {
+    for title in metas.into_iter().chain(meta) {
         let names: Vec<&str> = match &title.country {
             serde_json::Value::String(text) => text.split(',').collect(),
             serde_json::Value::Array(all) => all.iter().filter_map(|c| c.as_str()).collect(),
@@ -182,7 +184,7 @@ impl Env for Console {
             let (status, body) = receiver.await.map_err(|_| EnvError::Fetch("dropped".to_owned()))?;
             match status {
                 200 => {
-                    if url.contains("/catalog/") {
+                    if url.contains("/catalog/") || url.contains("/meta/") {
                         note_countries(&body);
                     }
                     let mut json = serde_json::Deserializer::from_slice(&body);

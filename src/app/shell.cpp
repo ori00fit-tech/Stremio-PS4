@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "app/player_view.h"
+#include "app/sound_menu.h"
 #include "ui/icons.h"
 #include "ui/theme.h"
 #include "ui/utf8.h"
@@ -722,6 +723,7 @@ void Shell::play(bool from_start) {
     action_.about = {details_->name.empty() ? title_.name : details_->name, episode_.empty() ? "" : episode_name_, title_facts(), details_->description,
                      images_.get(!details_->poster.empty() ? details_->poster : title_.poster, kPosterW, kPosterH), backdrop(), stremio::stated_minutes(details_->runtime)};
     action_.about.id = title_.id;
+    action_.about.language = made_in(details_->countries);
     action_.about.logo = images_.logo(!details_->logo.empty() ? details_->logo : stremio::logo_picture(title_), kLogoW, kLogoH, false);
     if (action_.about.logo && action_.about.logo->width == 0) action_.about.logo.reset();
     if (!action_.about.poster) action_.about.poster = images_.get(title_.poster, kPosterW, kPosterH);

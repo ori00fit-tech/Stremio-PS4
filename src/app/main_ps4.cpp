@@ -87,7 +87,7 @@ void App::draw() {
     auto canvas = display_.canvas();
     shell_->draw(canvas);
     const uint64_t took = platform::now_us() - start;
-    display_.present();
+    display_.present(true);
     ++draws_;
     draw_us_ += took;
     slowest_us_ = std::max(slowest_us_, took);
@@ -98,9 +98,9 @@ void App::act(const app::Shell::Action& action) {
     using Kind = app::Shell::Action::Kind;
     if (action.kind == Kind::None) return;
     const auto s = images_->stats();
-    app::logf("screens: %lu drawings, %.1f ms each, slowest %.1f, %lu late, slowest update %.1f; %u pictures, %u from the folder, %u failed, %.1f ms to decode",
+    app::logf("screens: %lu drawings, %.1f ms each, slowest %.1f, copying %.1f, %lu late, slowest update %.1f; %u pictures, %u from the folder, %u failed, %.1f ms to decode",
               draws_, static_cast<double>(draw_us_) / 1000 / static_cast<double>(std::max<uint64_t>(1, draws_)),
-              static_cast<double>(slowest_us_) / 1000, late_, static_cast<double>(slowest_update_us_) / 1000, s.loaded, s.kept, s.failed,
+              static_cast<double>(slowest_us_) / 1000, display_.copy_ms(), late_, static_cast<double>(slowest_update_us_) / 1000, s.loaded, s.kept, s.failed,
               s.loaded ? static_cast<double>(s.decode_us) / 1000 / s.loaded : 0.0);
     const auto memory = platform::free_memory();
     app::logf("memory: %lu MB for the application and %lu MB for the video are free", memory.application >> 20, memory.video >> 20);

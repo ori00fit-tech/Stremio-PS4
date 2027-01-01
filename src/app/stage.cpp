@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "platform/crew.h"
 #include "ui/theme.h"
 
 namespace app {
@@ -9,7 +10,7 @@ namespace {
 constexpr uint64_t kRestUs = 350 * 1000;   // no pictures are fetched for what is only passed
 constexpr uint64_t kLateUs = 1200 * 1000;  // then the one of another film goes
 constexpr uint64_t kFadeUs = 260 * 1000;
-constexpr int kRowsAtOnce = 60;  // more would come late on the console
+constexpr int kRowsAtOnce = 120;  // more would come late on the console
 }  // namespace
 
 bool Stage::update(const std::string& url, bool from_right, uint64_t now) {
@@ -47,14 +48,16 @@ void Stage::release() {
 
 // Dark where the words are, once for all drawings.
 void Stage::prepare(int width, int height) {
-    ui::Canvas c(made_.pixels.get(), width, height, width);
-    c.clip(0, made_rows_, width, kRowsAtOnce);
+    platform::share(kRowsAtOnce, [&](int from, int to) {
+        ui::Canvas c(made_.pixels.get(), width, height, width);
+        c.clip(0, made_rows_ + from, width, to - from);
+        if (from_right_) c.mirror(0, width);
+        c.image(0, 0, *made_from_);
+        c.shade(0, 0, width * 9 / 10, height, ui::kBackground, 235, 0, true);
+        c.shade(0, 0, width, height / 2, ui::kBackground, 70, 90);
+        c.shade(0, height / 2, width, height - height / 2, ui::kBackground, 90, 245);
+    });
     made_rows_ += kRowsAtOnce;
-    if (from_right_) c.mirror(0, width);
-    c.image(0, 0, *made_from_);
-    c.shade(0, 0, width * 9 / 10, height, ui::kBackground, 235, 0, true);
-    c.shade(0, 0, width, height / 2, ui::kBackground, 70, 90);
-    c.shade(0, height / 2, width, height - height / 2, ui::kBackground, 90, 245);
     changed_ = true;
     if (made_rows_ < height) return;
     made_from_.reset();
@@ -91,14 +94,17 @@ void Stage::draw(ui::Canvas& c, ui::Images& images) {
     const size_t w = static_cast<size_t>(c.width());
     if (part >= 256 || (!before_.there && !now_.there)) {
         if (!now_.there) return c.rect(0, 0, c.width(), c.height(), ui::kBackground);
-        for (int y = 0; y < c.height(); ++y) std::copy_n(&now_.pixels[static_cast<size_t>(y) * w], w, c.row(y));
-        return;
+        return platform::share(c.height(), [&](int from, int to) {
+            for (int y = from; y < to; ++y) std::copy_n(&now_.pixels[static_cast<size_t>(y) * w], w, c.row(y));
+        });
     }
     const std::vector<uint32_t> plain(w, ui::kBackground);
-    for (int y = 0; y < c.height(); ++y) {
-        const size_t at = static_cast<size_t>(y) * w;
-        ui::mix_row(c.row(y), before_.there ? &before_.pixels[at] : plain.data(), now_.there ? &now_.pixels[at] : plain.data(), c.width(), part);
-    }
+    platform::share(c.height(), [&](int from, int to) {
+        for (int y = from; y < to; ++y) {
+            const size_t at = static_cast<size_t>(y) * w;
+            ui::mix_row(c.row(y), before_.there ? &before_.pixels[at] : plain.data(), now_.there ? &now_.pixels[at] : plain.data(), c.width(), part);
+        }
+    });
 }
 
 }  // namespace app

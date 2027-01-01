@@ -20,6 +20,24 @@ int sound_in(const std::vector<player::Track>& tracks, const std::string& langua
     return usual;
 }
 
+std::string made_in(const std::vector<std::string>& countries) {
+    static constexpr const char* kSpoken[][2] = {
+        {"United States", "English"}, {"United Kingdom", "English"}, {"Australia", "English"}, {"New Zealand", "English"}, {"Ireland", "English"},
+        {"France", "French"}, {"Germany", "German"}, {"Austria", "German"}, {"Italy", "Italian"}, {"Spain", "Spanish"}, {"Mexico", "Spanish"}, {"Argentina", "Spanish"}, {"Colombia", "Spanish"}, {"Chile", "Spanish"},
+        {"Portugal", "Portuguese"}, {"Brazil", "Portuguese"}, {"Netherlands", "Dutch"}, {"Japan", "Japanese"}, {"South Korea", "Korean"}, {"China", "Chinese"}, {"Taiwan", "Chinese"},
+        {"Turkey", "Turkish"}, {"Russia", "Russian"}, {"Poland", "Polish"}, {"Sweden", "Swedish"}, {"Denmark", "Danish"}, {"Norway", "Norwegian"}, {"Finland", "Finnish"}, {"Iran", "Persian"}, {"Thailand", "Thai"},
+        {"Egypt", "Arabic"}, {"Morocco", "Arabic"}, {"Algeria", "Arabic"}, {"Tunisia", "Arabic"}, {"Syria", "Arabic"}, {"Lebanon", "Arabic"}, {"Saudi Arabia", "Arabic"}};
+    std::string found;
+    for (const auto& country : countries)
+        for (const auto& [name, language] : kSpoken) {
+            if (country != name) continue;
+            if (found.empty()) found = language;
+            // American films are made in many places; with others first it may be either.
+            else if (found != language) return found == "English" ? found : "";
+        }
+    return found;
+}
+
 std::string delay_text(int ms) {
     if (ms == 0) return "0 s";
     char text[32];

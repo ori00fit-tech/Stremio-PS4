@@ -17,7 +17,7 @@ int next_subtitle_size(int now, int step);
 struct Settings {
     std::string subtitles;     // name of the language, "": none
     int subtitle_size = 100;   // percent
-    std::string sound;         // name of the language, "": as in the film
+    std::string sound;         // name of the language, "": the one the film was made in
     bool next_episode = true;  // plays by itself
     bool change_source = true;  // when the suggested one does not carry the film, without asking
     bool translate = true;     // English subtitles by machine, only when there are no Arabic ones
