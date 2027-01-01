@@ -606,6 +606,7 @@ void Shell::play(bool from_start) {
     action_.title = details_->name.empty() ? title_.name : details_->name;
     action_.about = {details_->name.empty() ? title_.name : details_->name, episode_.empty() ? "" : episode_name_, title_facts(), details_->description,
                      images_.get(!details_->poster.empty() ? details_->poster : title_.poster, kPosterW, kPosterH), backdrop(), stremio::stated_minutes(details_->runtime)};
+    action_.about.id = title_.id;
     if (!action_.about.poster) action_.about.poster = images_.get(title_.poster, kPosterW, kPosterH);
     if (!episode_.empty()) action_.title += "  \u00b7  " + episode_name_;
 }
@@ -1045,6 +1046,8 @@ void Shell::take_content() {
     if (was_in && account_->user.empty()) {
         asked_from_ = asked_to_ = -1;  // other rows come
         if (taste_) taste_->clear();   // it was that of the account
+        settings_.now.sounds.clear();
+        write_settings();
     }
     if (screen_ == Screen::Account && !was_in && !account_->user.empty() && version_known_) show_message("Signed in.");
     version_known_ = true;

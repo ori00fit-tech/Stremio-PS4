@@ -2763,6 +2763,16 @@ void test_subtitle_menu(const ui::Font& font) {
     CHECK(app::save_settings(path, all) && app::load_settings(path).sound_delay == -340 && app::load_settings(path).streams == all.streams);
     CHECK(platform::write_file(path, "{\"sound_delay\":-99999,\"streams\":\"x\"}") && app::load_settings(path).sound_delay == -2000 &&
           app::load_settings(path).streams == stremio::StreamOrder::Best);
+    {
+        app::Settings s;
+        s.keep_sound("tt1", "English"), s.keep_sound("tt2", "Japanese"), s.keep_sound("tt1", "French"), s.keep_sound("", "English"), s.keep_sound("tt3", "");
+        CHECK(s.sounds.size() == 2 && app::save_settings(path, s));
+        const auto back = app::load_settings(path);
+        CHECK(back.sounds == s.sounds && back.sound_of("tt1") == "French" && back.sound_of("tt2") == "Japanese" && back.sound_of("tt3").empty() && back.sound_of("").empty());
+        for (int i = 0; i < 100; ++i) s.keep_sound("x" + std::to_string(i), "English");
+        CHECK(s.sounds.size() == 100 && s.sound_of("tt2").empty() && s.sound_of("x0") == "English");
+        CHECK(platform::write_file(path, "{\"sounds\":[1,[\"a\"],[\"b\",2],[\"c\",\"English\"],{}]}") && app::load_settings(path).sounds.size() == 1);
+    }
     CHECK(app::save_settings(path, {"", 100, "", false}) && !app::load_settings(path).next_episode);
     {
         app::Settings chosen;

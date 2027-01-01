@@ -82,7 +82,7 @@ bool PlayerScreen::play(const stremio::Stream& stream, const std::string& title,
     sources_ = {};
     playing_ = stream.url;
     if (wishes_.title != title) wishes_ = {};
-    sound_wish_ = wishes_.sound;
+    sound_wish_ = wishes_.sound.empty() ? settings_.sound_of(about_.id) : wishes_.sound;
     chapters_ = {};
     picked_.clear();
     listener_ = &listener;
@@ -559,6 +559,7 @@ void PlayerScreen::press_menu(uint32_t pressed) {
             if (wish == SoundMenu::Result::Chosen) {
                 player_.select_tracks(sounds_.chosen(), player_.subtitle_track());
                 sound_wish_ = language_name(player_.info().audio[static_cast<size_t>(sounds_.chosen())].language);
+                settings_.keep_sound(about_.id, sound_wish_);
             }
             if (wish == SoundMenu::Result::Delay) player_.set_sound_delay(settings_.sound_delay);
             if (!sounds_.is_open() && !kept_.save()) app::logf("settings: cannot be written");

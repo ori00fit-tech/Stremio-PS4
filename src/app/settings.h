@@ -2,6 +2,8 @@
 #pragma once
 
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "stremio/content.h"
 
@@ -30,6 +32,12 @@ struct Settings {
     std::string language;  // of the screens: "en", "ar" or "" for that of the console
     bool subtitle_yellow = false, subtitle_box = false;  // else white, with a dark edge
     int quality = 0;     // the height that is preferred, one of stremio::kWishes; 0: the best that works
+    // The language of the sound that was picked while a title played: the next episode begins
+    // with it. Identifier and language, the last one picked at the end.
+    std::vector<std::pair<std::string, std::string>> sounds;
+
+    std::string sound_of(const std::string& title) const;  // "" when none was picked
+    void keep_sound(const std::string& title, const std::string& language);
 };
 
 // After a film: a slow one alone does not say much about the line, several do.

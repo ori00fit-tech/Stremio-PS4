@@ -5,8 +5,8 @@ set -euo pipefail
 TITLE="Stremio PS4" TITLE_ID="STRM00001"
 CONTENT_ID="IV0000-${TITLE_ID}_00-STREMIOPS4000000"
 # Increases with every release. The console still says "Package already installed" over an
-# older one: that has to be deleted first. 1.21.1 is 04.11, 1.22.0 would be 04.20: up to 0.5.3 VERSION was always 01.00.
-APP_VER="04.11"
+# older one: that has to be deleted first. 1.21.2 is 04.12, 1.22.0 would be 04.20: up to 0.5.3 VERSION was always 01.00.
+APP_VER="04.12"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="$1" ELF="$2" OUT="$3"
