@@ -107,6 +107,8 @@ enum Command {
     StandardAddons,
     /// Puts the open title into the library, or takes it out.
     Save { saved: bool },
+    /// The same for a title of one of the lists.
+    Keep { id: String, saved: bool },
     /// An episode of the open series.
     Watched { id: String, watched: bool },
     /// Asks for a code to sign in with.
@@ -248,6 +250,12 @@ fn keep_place(core: &Core, watching: &mut Watching) {
 }
 
 /// The newer one counts: what the library knows already stays.
+/// Every title the add-ons have listed for the screens.
+fn listed(model: &App) -> impl Iterator<Item = &MetaItemPreview> {
+    let rows = model.board.catalogs.iter().chain(&model.search.catalogs).flatten();
+    rows.chain(&model.discover.catalog).filter_map(|page| page.content.as_ref()?.ready()).flatten()
+}
+
 fn add_place(library: &mut LibraryBucket, place: Place) {
     if library.uid == place.uid {
         library.merge_items(vec![place.item]);
@@ -756,6 +764,18 @@ fn execute(core: &Core, command: Command, session: &mut Session, server: &mut Se
                 _ => {}
             }
         }
+        Command::Keep { id, saved: false } => dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::RemoveFromLibrary(id))),
+        Command::Keep { id, saved: true } => {
+            let meta = {
+                let model = core.model().expect("model");
+                let found = listed(&model).find(|meta| meta.id == id).cloned();
+                found
+            };
+            match meta {
+                Some(meta) => dispatch(core, AppField::Ctx, Action::Ctx(ActionCtx::AddToLibrary(meta))),
+                None => env::log("core: this title is in no list any more"),
+            }
+        }
         Command::SignIn => {
             session.account = AccountState::default();
             dispatch(core, AppField::Link, Action::Load(ActionLoad::Link));
@@ -1248,9 +1268,12 @@ mod tests {
                 }
                 12 | 13 => command(r#"{"command":"check_sign_in"}"#),
                 14 => command(r#"{"command":"details","type":"movie","id":"tt2285752"}"#),
-                15 => command(r#"{"command":"save","saved":true}"#),
+                15 => {
+                    command(r#"{"command":"keep","id":"nowhere","saved":true}"#);
+                    command(r#"{"command":"keep","id":"tt2285752","saved":true}"#)
+                }
                 16 => command(r#"{"command":"sync"}"#),
-                17 => command(r#"{"command":"save","saved":false}"#),
+                17 => command(r#"{"command":"keep","id":"tt2285752","saved":false}"#),
                 18 => command(r#"{"command":"sign_out"}"#),
                 _ if console.requests.iter().any(|r| r.0.ends_with("/logout")) => core_stop(),
                 _ => {}

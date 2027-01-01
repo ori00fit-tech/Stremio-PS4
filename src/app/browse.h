@@ -36,6 +36,8 @@ public:
 
     // True when the add-ons have to be asked: for wish(). Then the old titles are gone.
     bool choose(const Filter& filter, int option);
+    // Starts anew with the titles of one kind: for the add-ons.
+    const stremio::Wish& want(const std::string& type, const std::string& genre);
     bool narrowed() const;
     bool clear();  // the same
     const stremio::Wish& wish() const { return wish_; }

@@ -9,7 +9,7 @@
 namespace app {
 using Json = nlohmann::json;
 namespace {
-constexpr size_t kMostSounds = 100;
+constexpr size_t kMostSounds = 100, kMostSearches = 10, kLongestSearch = 200;
 constexpr const char* kOrders[] = {"best", "smallest", "add-ons"};  // as in StreamOrder
 }
 
@@ -24,6 +24,13 @@ void Settings::keep_sound(const std::string& title, const std::string& language)
     sounds.erase(std::remove_if(sounds.begin(), sounds.end(), [&](const auto& s) { return s.first == title; }), sounds.end());
     sounds.emplace_back(title, language);
     if (sounds.size() > kMostSounds) sounds.erase(sounds.begin());
+}
+
+void Settings::keep_search(const std::string& query) {
+    if (query.empty() || query.size() > kLongestSearch) return;
+    searches.erase(std::remove(searches.begin(), searches.end(), query), searches.end());
+    searches.insert(searches.begin(), query);
+    if (searches.size() > kMostSearches) searches.pop_back();
 }
 
 int next_subtitle_size(int now, int step) {
@@ -68,13 +75,16 @@ Settings load_settings(const std::string& path) {
     if (const auto at = json.find("sounds"); at != json.end() && at->is_array())
         for (const auto& one : *at)
             if (one.is_array() && one.size() == 2 && one[0].is_string() && one[1].is_string()) s.keep_sound(one[0].get<std::string>(), one[1].get<std::string>());
+    if (const auto at = json.find("searches"); at != json.end() && at->is_array())
+        for (auto one = at->rbegin(); one != at->rend(); ++one)
+            if (one->is_string()) s.keep_search(one->get<std::string>());
     return s;
 }
 
 bool save_settings(const std::string& path, const Settings& s) {
     if (path.empty()) return false;
     const Json json = {{"language", s.language}, {"subtitles", s.subtitles}, {"subtitle_size", s.subtitle_size}, {"subtitle_yellow", s.subtitle_yellow}, {"subtitle_box", s.subtitle_box}, {"sound", s.sound}, {"next_episode", s.next_episode}, {"change_source", s.change_source}, {"translate", s.translate},
-                       {"sound_delay", s.sound_delay}, {"streams", kOrders[static_cast<int>(s.streams)]}, {"quality", s.quality}, {"torrents", s.torrents}, {"motion", s.motion}, {"line_kb", s.line_kb}, {"server", s.server}, {"sounds", s.sounds}};
+                       {"sound_delay", s.sound_delay}, {"streams", kOrders[static_cast<int>(s.streams)]}, {"quality", s.quality}, {"torrents", s.torrents}, {"motion", s.motion}, {"line_kb", s.line_kb}, {"server", s.server}, {"sounds", s.sounds}, {"searches", s.searches}};
     return platform::replace_file(path, json.dump(-1, ' ', false, Json::error_handler_t::replace));
 }
 

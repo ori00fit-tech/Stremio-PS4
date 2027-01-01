@@ -280,7 +280,7 @@ constexpr Entry kWords[] = {
     {"Sport", "رياضة"}, {"Thriller", "إثارة"}, {"War", "حرب"}, {"Western", "غرب أمريكي"},
     // Looking through the lists
     {"Discover", "اكتشف"}, {"Type", "النوع"}, {"List", "القائمة"}, {"Genre", "التصنيف"}, {"Year", "السنة"}, {"Rating", "التقييم"}, {"Country", "البلد"}, {"Language", "اللغة"}, {"All", "الكل"},
-    {"{0} so far", "حتى الآن: {0}"}, {"{0} title", "العناوين: {0}"}, {"{0} titles", "العناوين: {0}"}, {"Without filters", "دون تصفية"}, {"To the filters", "إلى التصفية"}, {"To the start", "إلى البداية"}, {"To the top", "إلى الأعلى"},
+    {"{0} so far", "حتى الآن: {0}"}, {"{0} title", "العناوين: {0}"}, {"{0} titles", "العناوين: {0}"}, {"Without filters", "دون تصفية"}, {"To the filters", "إلى التصفية"}, {"Something new", "بحث جديد"}, {"Write", "كتابة"}, {"Kinds of films", "تصنيفات"}, {"Square again takes it out of the library, and out of the history.", "المربع مرة أخرى يزيله من المكتبة ومن السجل."}, {"To the start", "إلى البداية"}, {"To the top", "إلى الأعلى"},
     {"Down looks further. Titles so far: {0}", "السهم الأسفل يواصل البحث. العناوين حتى الآن: {0}"},
     {"Reality-TV", "تلفزيون الواقع"}, {"Talk-Show", "برنامج حواري"}, {"Game-Show", "مسابقات"}, {"News", "أخبار"}, {"Film-Noir", "فيلم نوار"}, {"Adult", "للكبار"},
     // Where films are made

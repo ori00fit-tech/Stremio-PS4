@@ -35,6 +35,7 @@ std::vector<Item> similar_titles(const Details& to, const Catalogs& lists, size_
 
 constexpr char kContinue[] = "continue";  // Row::type of the unfinished titles
 constexpr char kForYou[] = "for you";     // and of what is like those played; `addon` has the genres, a line each
+constexpr char kGenres[] = "genres";     // kinds of films; an item has its name, and the type and pictures of a title of that kind
 
 struct Row {
     int index = 0;  // for load_board_rows()

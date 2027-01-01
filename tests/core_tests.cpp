@@ -2554,6 +2554,22 @@ public:
         details_ = d;
         ++version_;
     }
+    // To the titles of the first row, one each.
+    void give_genres(const std::vector<std::string>& genres) {
+        auto c = std::make_shared<stremio::Catalogs>(*board_);
+        for (size_t i = 0; i < genres.size(); ++i) {
+            auto& item = c->rows[0].items[i];
+            item.type = "movie", item.genres = {genres[i]}, item.poster = "https://a/" + std::to_string(i);
+        }
+        board_ = c;
+        ++version_;
+    }
+    void drop_first() {  // of the first screen
+        auto c = std::make_shared<stremio::Catalogs>(*board_);
+        c->rows.erase(c->rows.begin());
+        board_ = c;
+        ++version_;
+    }
     void looking(bool still) {
         auto d = std::make_shared<stremio::Details>(*details_);
         d->streams_loading = still;
@@ -2645,6 +2661,8 @@ public:
         details_ = d;
         ++version_;
     }
+    void keep(const std::string& id, bool saved) override { kept_.push_back({id, saved}); }
+    std::vector<std::pair<std::string, bool>> kept_;
     std::shared_ptr<const stremio::Catalogs> library() const override { return history_; }
     std::shared_ptr<const stremio::Account> account() const override { return account_; }
     void sign_in() override { set_account({"", 0, "AB" + std::to_string(++codes), "link.example", "https://a/", false, false, false, ""}); }
@@ -4011,6 +4029,68 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         settle(shell);
         CHECK(shell.take_action().kind == Kind::None);
     }
+    {
+        // What was searched for: the last one first, without writing it again.
+        FakeLibrary library;
+        platform::remove_file("searches.json");
+        app::KeptSettings settings("searches.json");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        const auto asks = [&] { return shell.take_action().kind == Kind::AskSearch; };
+        const auto press = [&](std::initializer_list<Button> buttons) {
+            for (const Button b : buttons) shell.press(b), settle(shell), shell.draw(c);
+        };
+        press({Button::Triangle});
+        CHECK(asks());  // there is nothing to choose from
+        for (const char* query : {"one", "two", "one"}) shell.search(query), settle(shell);
+        CHECK((settings.now.searches == std::vector<std::string>{"one", "two"}) && app::load_settings("searches.json").searches == settings.now.searches);
+        press({Button::Triangle});
+        CHECK(!asks());
+        press({Button::Cross});
+        CHECK(asks());
+        press({Button::Triangle, Button::Triangle});
+        CHECK(asks());
+        press({Button::Triangle, Button::Down, Button::Down, Button::Down, Button::Cross});
+        CHECK(!asks() && settings.now.searches[0] == "two" && library.search_results()->query == "two");
+        press({Button::Triangle, Button::Square, Button::Down, Button::Square, Button::Circle});
+        CHECK(settings.now.searches == std::vector<std::string>{"one"});
+        press({Button::Triangle, Button::Down, Button::Square, Button::Triangle});
+        CHECK(asks() && settings.now.searches.empty() && app::load_settings("searches.json").searches.empty());
+        for (int i = 0; i < 30; ++i) settings.now.keep_search("n" + std::to_string(i));
+        CHECK(settings.now.searches.size() == 10 && settings.now.searches[0] == "n29");
+        platform::remove_file("searches.json");
+    }
+    {
+        // Square puts a title into the library from any list. Kinds of films lead to Discover.
+        FakeLibrary library;
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.set_taste(std::make_unique<app::Taste>(""));
+        shell.start();
+        settle(shell);
+        const auto press = [&](std::initializer_list<Button> buttons) {
+            for (const Button b : buttons) shell.press(b), settle(shell), shell.draw(c);
+        };
+        library.load_board_rows(0, 0);
+        library.give_genres({"Drama", "Crime", "Horror", "Action", "Unheard of"});
+        settle(shell);
+        press({Button::Right, Button::Square});
+        CHECK(library.kept_.size() == 1 && library.kept_[0].first == "id1" && library.kept_[0].second);
+        stremio::Item item;
+        item.id = "id1", item.type = "movie", item.name = "Kept", item.saved = true;
+        library.watch({item}, "movie");
+        library.drop_first();
+        settle(shell);
+        press({Button::Square});
+        CHECK(library.kept_.size() == 1);  // that has to be sure
+        press({Button::Square});
+        CHECK(library.kept_.size() == 2 && !library.kept_[1].second);
+        // The kinds in their own order: Action, Drama, Crime, Horror.
+        press({Button::Circle, Button::Down, Button::Square, Button::Right, Button::Cross});
+        CHECK(library.kept_.size() == 2 && !library.wishes.empty() && library.wishes.back().genre == "Drama" && library.wishes.back().type == "movie");
+        press({Button::Circle, Button::Circle});
+    }
     // Any buttons in any order, with content changing in between.
     std::mt19937 random(5);
     FakeLibrary library;
@@ -4264,7 +4344,8 @@ void test_screens(const char* preview_dir) {
     paused.title = "A Film With A Name", paused.position_ms = 3600000, paused.duration_ms = 8880000, paused.paused = true;
     for (const char* language : {"en", "ar"}) {
         ui::set_language(language);
-        app::draw_player_page(c, font, about.name, "Opening...", "", false, true, about.background.get());
+        if (ui::arabic()) about.logo = coloured(400, 106);
+        app::draw_player_page(c, font, about.name, "Opening...", "", false, true, &about);
         if (preview_dir) write_ppm(std::string(preview_dir) + "/opening-" + language + ".ppm", c);
         c.image(0, 0, *about.background);
         draw_paused(c, font, about, paused);

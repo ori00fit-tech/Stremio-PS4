@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -135,11 +136,11 @@ private:
     void draw_poster(ui::Canvas& c, const stremio::Item& item, int x, int top, bool here);
     void draw_wide(ui::Canvas& c, const stremio::Item& item, int x, int top, bool here);  // of an unfinished title
     // The picture, which fades in when it was waited for. False while it is not there.
-    bool picture(ui::Canvas& c, const std::string& url, int x, int y, int w, int h);
-    // The one with the focus: it stands out. Fills `place` with where it is now.
     struct Place {
         double x = 0, y = 0, w = 0, h = 0;
     };
+    bool picture(ui::Canvas& c, const std::string& url, int x, int y, int w, int h);
+    // The one with the focus: it stands out. Fills `place` with where it is now.
     bool picture(ui::Canvas& c, const std::string& url, int x, int y, int w, int h, bool here, Place& place);
     bool shown(ui::Canvas& c, const std::string& url, int w, int h, const Place& at);  // `w` x `h`: how it is kept
     static void draw_seen(ui::Canvas& c, const Place& at, int percent);
@@ -164,9 +165,26 @@ private:
     bool shows_rows() const { return screen_ == Screen::Home; }
     // For what cannot be undone: true when the last button asked the same. Else says so.
     bool sure(const std::string& what, const std::string& message);
+    bool focus_genre() const;
     bool focus_unfinished() const;  // on a title of the row "Continue watching"
     uint64_t resume_ms() const;     // of what the title page would play
     void open_menu();
+    // What was searched for before, or the keyboard when that is nothing.
+    void open_search();
+    void press_searches(Button button);
+    void draw_searches(ui::Canvas& c);
+    bool searches_ = false;  // they are shown
+    int search_at_ = 0;      // 0: something new
+    // Puts a title of a list into the library, or takes it out.
+    void keep(const stremio::Item& item);
+    void draw_kept(ui::Canvas& c, const Place& at);
+    void draw_tile(ui::Canvas& c, const stremio::Item& item, int x, int top, bool here);  // of a kind of films
+    void open_genre(const stremio::Item& genre);
+    stremio::Row genres();  // that the lists on the first screen have
+    std::set<std::string> kept_;         // what is in the library
+    std::map<std::string, int> seen_;    // percent
+    std::string keeping_;                // it is on its way into the library
+    std::vector<stremio::Item> genres_;  // with a title each, which stays
     void press_menu(Button button);
     void press_addons(Button button);
     // See settings_screen.cpp.

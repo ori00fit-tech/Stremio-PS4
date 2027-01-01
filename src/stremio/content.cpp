@@ -279,7 +279,7 @@ std::vector<Item> similar_titles(const Details& to, const Catalogs& lists, size_
     const int needed = to.genres.size() > 1 ? 2 : 1;
     for (const Row& row : lists.rows)
         for (const Item& item : row.items) {
-            if (row.type == kContinue || row.type == kForYou) break;
+            if (row.type == kContinue || row.type == kForYou || row.type == kGenres) break;
             if (item.id == to.id || item.type != to.type || item.poster.empty()) continue;
             const auto common = std::count_if(item.genres.begin(), item.genres.end(), [&](const auto& g) { return std::find(to.genres.begin(), to.genres.end(), g) != to.genres.end(); });
             if (common < needed || std::any_of(found.begin(), found.end(), [&](const auto& f) { return f.second->id == item.id; })) continue;

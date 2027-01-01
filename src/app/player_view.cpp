@@ -170,22 +170,28 @@ void draw_paused(Canvas& c, const Font& font, const FilmAbout& about, const Play
     if (!left.empty()) facts += (facts.empty() ? "" : "  \u00b7  ") + left;
     if (!facts.empty()) c.text(font, x, y, 28, kBusy, line_start() + facts, right), y -= 50;
     if (!about.episode.empty()) c.text(font, x, y, 34, kText, about.episode, right), y -= 62;
-    c.text(font, x, y, 60, kText, about.name.empty() ? bar.title : about.name, c.width() - kMargin);
-    c.text(font, x, y - 76, 28, kMuted, tr("Paused"));
+    if (about.logo) c.image(x, y + 12 - about.logo->height, *about.logo);
+    else c.text(font, x, y, 60, kText, about.name.empty() ? bar.title : about.name, c.width() - kMargin);
+    c.text(font, x, about.logo ? y - 12 - about.logo->height : y - 76, 28, kMuted, tr("Paused"));
     c.no_mirror();
 }
 
 void draw_player_page(Canvas& c, const Font& font, const std::string& title, const std::string& text,
-                      const std::string& detail, bool error, bool another, const Image* background) {
+                      const std::string& detail, bool error, bool another, const FilmAbout* about) {
     c.rect(0, 0, c.width(), c.height(), kBackground);
-    if (background) {
-        c.image(0, 0, *background);
+    if (about && about->background) {
+        c.image(0, 0, *about->background);
         c.shade(0, 0, c.width(), c.height(), kBackground, 110, 225);
     }
     if (arabic()) c.mirror(0, c.width());
     const int right = c.width() - kMargin;
     int y = c.height() / 2 - 80;
-    c.text(font, kMargin, y, 48, kText, title, right);
+    if (about && about->logo) {
+        c.image(kMargin, y - (about->episode.empty() ? 0 : 54) - about->logo->height + 8, *about->logo);
+        c.text(font, kMargin, y, 36, kText, about->episode, right);
+    } else {
+        c.text(font, kMargin, y, 48, kText, title, right);
+    }
     c.text(font, kMargin, y += 64, 34, error ? kBad : kMuted, tr(text), right);
     y += 20;
     // The first line is the reason, the others are for those who look for it.

@@ -130,7 +130,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
     outcome_ = {};
     auto canvas = display_.canvas();
     const std::string opening = again_ ? "Trying another source..." : "Opening...";
-    draw_player_page(canvas, font_, title, opening, "", false, false, about_.background.get());
+    draw_player_page(canvas, font_, title, opening, "", false, false, &about_);
     display_.present();
 
     std::unique_ptr<torrent::Torrent> torrent;
@@ -235,7 +235,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
         if (const std::string text = started ? "" : io.server_busy() ? "The server is busy, trying again..." : latest; !started && (text != opening_text || offer != offered_)) {
             opening_text = text;
             offered_ = offer;
-            draw_player_page(canvas, font_, title, opening, text, false, offer, about_.background.get());
+            draw_player_page(canvas, font_, title, opening, text, false, offer, &about_);
             display_.present();
         }
         if (target_ms_ >= 0 && now > target_set_us_ + kSeekDelay) {
@@ -461,7 +461,7 @@ bool PlayerScreen::loop(const stremio::Stream& stream, const std::string& title,
 void PlayerScreen::show_failure(const std::string& title, const std::string& error, const std::string& detail) {
     auto canvas = display_.canvas();
     if (may_change_ && !stop_) {
-        draw_player_page(canvas, font_, title, "Trying another source...", error, false, false, about_.background.get());
+        draw_player_page(canvas, font_, title, "Trying another source...", error, false, false, &about_);
         display_.present();
         if (line_works()) {
             app::logf("play: another source, by itself");

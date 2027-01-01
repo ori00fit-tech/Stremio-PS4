@@ -36,6 +36,10 @@ struct Settings {
     // with it. Identifier and language, the last one picked at the end.
     std::vector<std::pair<std::string, std::string>> sounds;
 
+    // What was searched for, the last one first.
+    std::vector<std::string> searches;
+    void keep_search(const std::string& query);
+
     std::string sound_of(const std::string& title) const;  // "" when none was picked
     void keep_sound(const std::string& title, const std::string& language);
 };

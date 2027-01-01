@@ -175,6 +175,21 @@ bool Browse::choose(const Filter& filter, int option) {
     return false;
 }
 
+const stremio::Wish& Browse::want(const std::string& type, const std::string& genre) {
+    wish_ = {};
+    wish_.type = type;
+    wish_.genre = genre;
+    rating_.clear();
+    country_.clear();
+    type_.clear();
+    all_.clear();
+    items_.clear();
+    filters_.clear();  // they come with the titles
+    progress_ = Progress::Loading;
+    error_.clear();
+    return wish_;
+}
+
 bool Browse::narrowed() const {
     return !type_.empty() || !wish_.genre.empty() || !wish_.year.empty() || !rating_.empty() || !country_.empty();
 }

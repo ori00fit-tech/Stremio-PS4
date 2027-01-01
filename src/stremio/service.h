@@ -55,6 +55,7 @@ public:
     void remove_addon(const std::string& url) override;
     void restore_addons() override;
     void save(bool saved) override;
+    void keep(const std::string& id, bool saved) override;
     void set_watched(const std::string& video, bool watched) override;
     void sign_in() override;
     void check_sign_in() override;

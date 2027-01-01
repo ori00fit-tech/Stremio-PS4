@@ -52,6 +52,7 @@ public:
 
     // Puts the open title into the library, or takes it out.
     virtual void save(bool saved) = 0;
+    virtual void keep(const std::string& id, bool saved) = 0;  // a title of one of the lists
     // Marks an episode of the open series.
     virtual void set_watched(const std::string& video, bool watched) = 0;
     // Signing in: account() has a code that the user confirms on a phone, and changes once

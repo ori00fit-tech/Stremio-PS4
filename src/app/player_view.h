@@ -31,6 +31,7 @@ struct FilmAbout {
     std::shared_ptr<const ui::Image> poster, background;  // null: none
     int minutes = 0;  // as its page says, 0: unknown
     std::string id;   // of the title, the same for all episodes; "": none
+    std::shared_ptr<const ui::Image> logo;  // its name as a picture, null: none
 };
 // Over a film that is paused: all but the lowest kPlayerBar rows.
 void draw_paused(ui::Canvas& c, const ui::Font& font, const FilmAbout& about, const PlayerBar& bar);
@@ -71,7 +72,7 @@ void draw_player_bar(ui::Canvas& c, const ui::Font& font, const PlayerBar& bar);
 // A page without a picture: while opening, and after an error. `another`: Triangle leads
 // to another source.
 void draw_player_page(ui::Canvas& c, const ui::Font& font, const std::string& title, const std::string& text,
-                      const std::string& detail, bool error, bool another = false, const ui::Image* background = nullptr);
+                      const std::string& detail, bool error, bool another = false, const FilmAbout* about = nullptr);
 
 // `percent`: of the usual size.
 // Draws lines of text at the bottom or `top` of the area, wrapped to its width.

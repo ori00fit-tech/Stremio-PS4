@@ -307,6 +307,7 @@ void Service::install_addon() { send({{"command", "install_addon"}}); }
 void Service::remove_addon(const std::string& url) { send({{"command", "remove_addon"}, {"url", url}}); }
 void Service::set_watched(const std::string& video, bool watched) { send({{"command", "watched"}, {"id", video}, {"watched", watched}}); }
 void Service::save(bool saved) { send({{"command", "save"}, {"saved", saved}}); }
+void Service::keep(const std::string& id, bool saved) { send({{"command", "keep"}, {"id", id}, {"saved", saved}}); }
 void Service::sign_in() { send({{"command", "sign_in"}}); }
 void Service::check_sign_in() { send({{"command", "check_sign_in"}}); }
 void Service::cancel_sign_in() { send({{"command", "cancel_sign_in"}}); }
