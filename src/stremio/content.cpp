@@ -263,14 +263,16 @@ static std::vector<std::string> texts(const Json& json, const char* key) {
     return out;
 }
 
-// The library only knows the poster. Stremio's own server has both under one name.
-std::string wide_picture(const Item& item) {
-    if (!item.background.empty()) return item.background;
-    static const std::string kPosters = "https://images.metahub.space/poster/";
+// The library only knows the poster. Stremio's own server has all of them under one name.
+static std::string beside_poster(const Item& item, const char* kind) {
+    static const std::string kServer = "https://images.metahub.space/", kPosters = kServer + "poster/";
     if (item.poster.compare(0, kPosters.size(), kPosters) != 0) return "";
     const size_t name = item.poster.find('/', kPosters.size());
-    return name == std::string::npos ? "" : "https://images.metahub.space/background/medium" + item.poster.substr(name);
+    return name == std::string::npos ? "" : kServer + kind + "/medium" + item.poster.substr(name);
 }
+
+std::string wide_picture(const Item& item) { return item.background.empty() ? beside_poster(item, "background") : item.background; }
+std::string logo_picture(const Item& item) { return item.logo.empty() ? beside_poster(item, "logo") : item.logo; }
 
 std::vector<Item> similar_titles(const Details& to, const Catalogs& lists, size_t most) {
     std::vector<std::pair<int, const Item*>> found;
@@ -292,7 +294,7 @@ std::vector<Item> similar_titles(const Details& to, const Catalogs& lists, size_
 static Item item_of(const Json& i) {
     return {text(i, "id"), text(i, "type"), text(i, "name"), text(i, "year"), text(i, "poster"),
             text(i, "note"), text(i, "video"), number(i, "progress"), flag(i, "saved"),
-            text(i, "background"), text(i, "runtime"), text(i, "rating"), text(i, "description"), texts(i, "genres"), texts(i, "countries")};
+            text(i, "background"), text(i, "runtime"), text(i, "rating"), text(i, "description"), texts(i, "genres"), texts(i, "countries"), text(i, "logo")};
 }
 
 bool parse(const std::string& source, Discover& out) {
@@ -355,6 +357,7 @@ bool parse(const std::string& source, Details& out) {
     out.description = text(json, "description");
     out.poster = text(json, "poster");
     out.background = text(json, "background");
+    out.logo = text(json, "logo");
     out.genres = texts(json, "genres");
     out.cast = texts(json, "cast");
     for (const Json& a : list(json, "streams_failed"))

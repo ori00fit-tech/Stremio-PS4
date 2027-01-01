@@ -29,8 +29,9 @@ pub fn reason(error: &impl ToString) -> String {
 }
 
 const ITEMS_PER_ROW: usize = 60;
-/// Of the library, by type.
-const SAVED_PER_ROW: usize = 300;
+/// Of the library and of the history. Somebody has 831 titles there.
+const KEPT_IN_LIST: usize = 1000;
+const SEEN_IN_LIST: usize = 300;
 /// Films left earlier than this start again.
 const WORTH_RESUMING_MS: u64 = 10_000;
 /// Stremio's server on the same machine: there is none.
@@ -79,6 +80,8 @@ pub struct Item<'a> {
     /// The user put it into the library.
     saved: bool,
     background: Option<&'a Url>,
+    /// Its name as a picture.
+    logo: Option<&'a Url>,
     runtime: Option<&'a str>,
     rating: Option<&'a str>,
     /// Its beginning: there are thousands of these.
@@ -105,6 +108,8 @@ pub struct Details<'a> {
     description: Option<&'a str>,
     poster: Option<&'a Url>,
     background: Option<&'a Url>,
+    /// Its name as a picture.
+    logo: Option<&'a Url>,
     videos: Vec<Video<'a>>,
     streams_loading: bool,
     /// Add-ons that did not answer.
@@ -306,6 +311,7 @@ impl<'a> Item<'a> {
             year: meta.release_info.as_deref(),
             poster: meta.poster.as_ref(),
             background: meta.background.as_ref(),
+            logo: meta.logo.as_ref(),
             runtime: meta.runtime.as_deref(),
             rating: links(meta, IMDB_LINK_CATEGORY).next(),
             description: meta.description.as_deref().map(|text| beginning(text, 280)),
@@ -364,7 +370,7 @@ pub fn continue_watching(model: &ContinueWatchingPreview) -> Row<'_> {
     }
 }
 
-/// Everything that was played, the last first, films and series apart.
+/// Everything that was played, the last first.
 pub fn history(ctx: &Ctx) -> Catalogs<'_> {
     let mut seen: Vec<_> = ctx
         .library
@@ -375,7 +381,7 @@ pub fn history(ctx: &Ctx) -> Catalogs<'_> {
         .collect();
     seen.sort_by(|a, b| b.0.cmp(&a.0));
     let items = seen.into_iter().map(|(at, item)| (item, at.format("%-d %b %Y").to_string()));
-    Catalogs { query: None, rows: by_type("Watched", items, ITEMS_PER_ROW) }
+    Catalogs { query: None, rows: one_list("Watched", items.take(SEEN_IN_LIST)) }
 }
 
 fn is_saved(item: &LibraryItem) -> bool {
@@ -387,32 +393,23 @@ pub fn library(ctx: &Ctx) -> Catalogs<'_> {
     let mut saved: Vec<_> = ctx.library.items.values().filter(|item| is_saved(item)).collect();
     saved.sort_by_key(|item| (std::cmp::Reverse(item.state.last_watched.max(item.ctime)), &item.id));
     let items = saved.into_iter().map(|item| (item, String::new()));
-    Catalogs { query: None, rows: by_type("Library", items, SAVED_PER_ROW) }
+    Catalogs { query: None, rows: one_list("Library", items.take(KEPT_IN_LIST)) }
 }
 
-fn by_type<'a>(title: &str, items: impl Iterator<Item = (&'a LibraryItem, String)>, most: usize) -> Vec<Row<'a>> {
-    let mut rows: Vec<Row> = vec![];
-    for (item, note) in items {
-        let row = match rows.iter().position(|r| r.r#type == item.r#type) {
-            Some(row) => row,
-            None => {
-                rows.push(Row {
-                    index: rows.len(),
-                    title: title.to_owned(),
-                    r#type: &item.r#type,
-                    addon: "",
-                    progress: Progress::Ready,
-                    error: None,
-                    items: vec![],
-                });
-                rows.len() - 1
-            }
-        };
-        if rows[row].items.len() < most {
-            rows[row].items.push(Item::kept(item, note));
-        }
+fn one_list<'a>(title: &str, items: impl Iterator<Item = (&'a LibraryItem, String)>) -> Vec<Row<'a>> {
+    let items: Vec<_> = items.map(|(item, note)| Item::kept(item, note)).collect();
+    if items.is_empty() {
+        return vec![];
     }
-    rows
+    vec![Row {
+        index: 0,
+        title: title.to_owned(),
+        r#type: "",
+        addon: "",
+        progress: Progress::Ready,
+        error: None,
+        items,
+    }]
 }
 
 #[derive(Serialize)]
@@ -618,6 +615,7 @@ fn fill<'a>(view: &mut Details<'a>, meta: &'a MetaItem) {
     let chosen = view.video;
     view.poster = preview.poster.as_ref();
     view.background = preview.background.as_ref();
+    view.logo = preview.logo.as_ref();
     view.videos = meta
         .videos
         .iter()

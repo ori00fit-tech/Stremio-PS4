@@ -68,6 +68,10 @@ public:
     void shade(int x, int y, int w, int h, Color color, int alpha, int end, bool sideways = false);
     void shade(int x, int y, int w, int h, Color color, int alpha) { shade(x, y, w, h, color, alpha, alpha); }
     void image(int x, int y, const Image& image);
+    // With round corners, and as large as `w` x `h`.
+    void image(int x, int y, int w, int h, const Image& image, int radius);
+    // A rectangle with round corners, or only its edge. `alpha`: 256 covers all.
+    void round(int x, int y, int w, int h, int radius, Color color, int alpha = 256, int edge = 0);
     // Draws w x h numbers of colours (0xAARRGGBB) over what is there, as large as to_w x to_h.
     void indexed(int x, int y, int to_w, int to_h, const uint8_t* pixels, int w, int h, const uint32_t* colors);
     // `color` where 255, what is there where 0.
@@ -86,6 +90,7 @@ private:
     uint32_t* pixels_;
     int width_, height_, stride_;
     int side(int x, int w) const { return mirror_ < 0 ? x : mirror_ - x - w; }
+    void span(int y, float from, float to, Color color, uint32_t alpha);
     int left_ = 0, top_ = 0, right_, bottom_;
     int mirror_ = -1;  // left and right edge together
 };

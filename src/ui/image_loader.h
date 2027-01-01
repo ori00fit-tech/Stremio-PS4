@@ -24,6 +24,8 @@ public:
     // The picture, or null while it is not there; asking makes it come. Has to be
     // asked for again with every drawing: what nobody asks for any more is skipped.
     virtual std::shared_ptr<const Image> get(const std::string& url, int width, int height) = 0;
+    // The same for the name of a film, see decode_logo(). `ask`: make it come.
+    virtual std::shared_ptr<const Image> logo(const std::string&, int, int, bool) { return nullptr; }
     // It was asked for and is not to be had, for now at least.
     virtual bool failed(const std::string&, int, int) { return false; }
 };
@@ -35,6 +37,7 @@ public:
     ~ImageLoader() override;
 
     std::shared_ptr<const Image> get(const std::string& url, int width, int height) override;
+    std::shared_ptr<const Image> logo(const std::string& url, int width, int height, bool ask) override;
     bool failed(const std::string& url, int width, int height) override;
     // Call all the time, before drawing if there is something to draw. True when pictures have arrived since the last one.
     bool begin_frame();
@@ -46,7 +49,7 @@ public:
     Stats stats() const;
 
 private:
-    using Key = std::tuple<std::string, int, int>;
+    using Key = std::tuple<std::string, int, int, bool>;  // the last: a logo
     enum class State { Queued, Working, Ready, Failed };
     struct Entry {
         State state = State::Queued;
@@ -58,6 +61,7 @@ private:
     static constexpr int kWorkers = 3;
     static constexpr size_t kMaxBytes = 96u << 20;
 
+    std::shared_ptr<const Image> find(const Key& key, bool ask);
     void work();
     bool next(Key& key);
     void tidy();

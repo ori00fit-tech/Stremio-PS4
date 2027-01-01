@@ -21,10 +21,12 @@ struct Item {
     std::string background = {}, runtime = {}, rating = {}, description = {};
     std::vector<std::string> genres = {};
     std::vector<std::string> countries = {};  // only in Discover
+    std::string logo = {};  // its name as a picture
 };
 
 // The wide picture of a title, "" when it has none.
 std::string wide_picture(const Item& item);
+std::string logo_picture(const Item& item);  // the same for its name as a picture
 
 struct Details;
 struct Catalogs;
@@ -168,7 +170,7 @@ struct Details {
     std::string id, type, video;  // `video`: whose streams are listed
     bool meta_loading = false, streams_loading = false;
     std::string meta_error;
-    std::string name, year, runtime, rating, description, poster, background;
+    std::string name, year, runtime, rating, description, poster, background, logo;
     std::vector<std::string> genres, cast;
     std::vector<Video> videos;  // specials (season 0) last
     std::vector<Stream> streams;  // the playable ones first

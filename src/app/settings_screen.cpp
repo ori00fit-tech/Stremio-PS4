@@ -283,15 +283,15 @@ void Shell::draw_settings(Canvas& c) {
         const bool here = i == setting_at_, live = here && choosing_ < 0;
         const SettingLine l = setting_line(lines[static_cast<size_t>(i)]);
         const int y = kTop + i * (kHigh + kLineGap) + up, middle = y + kHigh / 2, end = kMargin + kListWide - 28;
-        c.rect(kMargin, y, kListWide, kHigh, here ? kCardFocus : kCard);
-        if (live) focus_frame(c, kMargin, y, kListWide, kHigh, 4);
+        c.round(kMargin, y, kListWide, kHigh, kRound, here ? kCardFocus : kCard);
+        if (live) place_focus(kMargin, y, kListWide, kHigh), focus_frame(c, kRound, 4);
         const Color bright = l.idle ? kFaint : here ? kText : kMuted;
         const int name_end = c.text(font_, kMargin + 28, middle + 10, 30, kText, tr(l.name), kMargin + 500);
         if (l.kind == Kind::Switch) {
             const bool on = l.at != 0;
-            c.rect(end - 84, middle - 20, 84, 40, on ? l.idle ? ui::kLine : kAccent : kBackground);
-            c.frame(end - 84, middle - 20, 84, 40, 2, on && !l.idle ? kAccent : ui::kLine);
-            c.rect(on ? end - 42 : end - 78, middle - 14, 36, 28, on ? kText : kFaint);
+            c.round(end - 84, middle - 20, 84, 40, 20, on ? l.idle ? ui::kLine : kAccent : kBackground);
+            c.round(end - 84, middle - 20, 84, 40, 20, on && !l.idle ? kAccent : ui::kLine, 256, 2);
+            c.round(on ? end - 34 : end - 78, middle - 14, 28, 28, 14, on ? kText : kFaint);
             const std::string text = tr(on ? "On" : "Off");
             c.text(font_, end - 104 - Canvas::measure(font_, 26, text), middle + 9, 26, bright, text);
         } else if (l.kind == Kind::Slider) {
@@ -300,10 +300,10 @@ void Shell::draw_settings(Canvas& c) {
             // From the middle, when that means nothing.
             const auto place = [&](int value) { return from + kWide * (value - l.least) / span; };
             const int knob = place(l.at), zero = l.least < 0 ? place(0) : from;
-            c.rect(from, middle - 3, kWide, 6, kBackground);
+            c.round(from, middle - 3, kWide, 6, 3, kBackground);
             c.rect(std::min(knob, zero), middle - 3, std::abs(knob - zero), 6, kAccent);
             if (l.least < 0) c.rect(zero - 1, middle - 10, 2, 20, kFaint);
-            c.rect(knob - 6, middle - 15, 12, 30, here ? kText : kMuted);
+            c.round(knob - 6, middle - 15, 12, 30, 6, here ? kText : kMuted);
             if (live) arrow(c, from - 34, middle, false, l.at > l.least ? kText : kFaint), arrow(c, from + kWide + 23, middle, true, l.at < l.most ? kText : kFaint);
             c.text(font_, end - Canvas::measure(font_, 26, isolated(l.value)), middle + 9, 26, bright, isolated(l.value));
         } else {
@@ -326,8 +326,7 @@ void Shell::draw_settings(Canvas& c) {
     const int which = setting();
     const SettingLine l = setting_line(which);
     const int bottom = c.height() - 96, inner = kPanelX + kPanelPad, inner_end = right - kPanelPad;
-    c.rect(kPanelX, kTop, right - kPanelX, bottom - kTop, kCard);
-    c.rect(kPanelX, kTop, right - kPanelX, 4, kAccent);
+    c.round(kPanelX, kTop, right - kPanelX, bottom - kTop, kRound, kCard);
     int y = kTop + 60;
     c.text(font_, inner, y, 34, kText, tr(l.name), inner_end);
     y += 48;
@@ -343,9 +342,9 @@ void Shell::draw_settings(Canvas& c) {
         const int room = std::clamp((bottom - (sample ? 300 : 24) - y) / kChoice, 1, count), first = std::clamp(at - room / 2, 0, std::max(0, count - room));
         for (int n = first; n < first + room; ++n, y += kChoice) {
             const bool here = n == choosing_, now = n == l.at;
-            if (here) c.rect(inner - 16, y, inner_end - inner + 32, kChoice - 4, kCardFocus), focus_frame(c, inner - 16, y, inner_end - inner + 32, kChoice - 4, 3);
-            c.frame(inner, y + 14, 20, 20, 2, now ? kAccent : kFaint);
-            if (now) c.rect(inner + 5, y + 19, 10, 10, kAccent);
+            if (here) c.round(inner - 16, y, inner_end - inner + 32, kChoice - 4, kRound, kCardFocus), place_focus(inner - 16, y, inner_end - inner + 32, kChoice - 4), focus_frame(c, kRound, 3);
+            c.round(inner, y + 14, 20, 20, 10, now ? kAccent : kFaint, 256, 2);
+            if (now) c.round(inner + 5, y + 19, 10, 10, 5, kAccent);
             const auto& name = l.choices[static_cast<size_t>(n)];
             c.text(font_, inner + 40, y + 33, 26, here || now ? kText : kMuted, l.as_written ? name : tr(name), inner_end - 20);
         }

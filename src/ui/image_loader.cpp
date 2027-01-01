@@ -27,9 +27,17 @@ ImageLoader::~ImageLoader() {
 }
 
 std::shared_ptr<const Image> ImageLoader::get(const std::string& url, int width, int height) {
-    if (url.empty()) return nullptr;
+    return find({url, width, height, false}, true);
+}
+
+std::shared_ptr<const Image> ImageLoader::logo(const std::string& url, int width, int height, bool ask) {
+    return find({url, width, height, true}, ask);
+}
+
+std::shared_ptr<const Image> ImageLoader::find(const Key& key, bool ask) {
+    if (std::get<0>(key).empty()) return nullptr;
     const platform::Lock lock(mutex_);
-    const Key key(url, width, height);
+    if (!ask && entries_.count(key) == 0) return nullptr;
     const auto [at, fresh] = entries_.try_emplace(key);
     at->second.asked = frame_;
     asked_ = true;
@@ -42,7 +50,7 @@ std::shared_ptr<const Image> ImageLoader::get(const std::string& url, int width,
 
 bool ImageLoader::failed(const std::string& url, int width, int height) {
     const platform::Lock lock(mutex_);
-    const auto at = entries_.find(Key{url, width, height});
+    const auto at = entries_.find(Key{url, width, height, false});
     return at != entries_.end() && (at->second.state == State::Failed || (at->second.tries > 0 && at->second.state != State::Ready));
 }
 
@@ -141,7 +149,7 @@ void ImageLoader::work() {
         }
         const uint64_t start = platform::now_us();
         auto image = std::make_shared<Image>();
-        const bool ok = !file.empty() && decode_image(file, std::get<1>(key), std::get<2>(key), *image);
+        const bool ok = !file.empty() && (std::get<3>(key) ? decode_logo : decode_image)(file, std::get<1>(key), std::get<2>(key), *image);
         const uint64_t took = platform::now_us() - start;
         if (!ok && !file.empty()) log_("image: " + shown + ": unknown format");
         if (ok && !kept && !secret) cache_.store(url, file, static_cast<int64_t>(std::time(nullptr)));

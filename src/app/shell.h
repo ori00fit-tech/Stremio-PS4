@@ -118,8 +118,10 @@ private:
         size_t asked = 0;  // titles there were when the next page was asked for
         int by_itself = 0;  // pages nobody moved for
     };
-    bool shows_grid() const { return screen_ == Screen::Discover || screen_ == Screen::Search; }
-    Grid& grid() { return screen_ == Screen::Search ? found_ : discover_; }
+    bool shows_grid() const { return screen_ == Screen::Discover || screen_ == Screen::Search || keeps(); }
+    bool keeps() const { return screen_ == Screen::Library || screen_ == Screen::History; }
+    Grid& grid() { return screen_ == Screen::Search ? found_ : screen_ == Screen::Library ? saved_ : screen_ == Screen::History ? history_ : discover_; }
+    static void take_titles(Grid& grid, std::shared_ptr<const stremio::Catalogs> content);  // with the focus on the same one
     void open_discover();
     void press_grid(Button button);
     void narrow(int option);  // of the filter with the focus
@@ -134,8 +136,18 @@ private:
     void draw_wide(ui::Canvas& c, const stremio::Item& item, int x, int top, bool here);  // of an unfinished title
     // The picture, which fades in when it was waited for. False while it is not there.
     bool picture(ui::Canvas& c, const std::string& url, int x, int y, int w, int h);
+    // The one with the focus: it stands out. Fills `place` with where it is now.
+    struct Place {
+        double x = 0, y = 0, w = 0, h = 0;
+    };
+    bool picture(ui::Canvas& c, const std::string& url, int x, int y, int w, int h, bool here, Place& place);
+    bool shown(ui::Canvas& c, const std::string& url, int w, int h, const Place& at);  // `w` x `h`: how it is kept
+    static void draw_seen(ui::Canvas& c, const Place& at, int percent);
+    // The name as a picture, or else written. It stands on `bottom`.
+    void draw_name(ui::Canvas& c, const std::string& name, const std::string& logo, int x, int bottom, int width, int high, int size, int lines);
     // Around what has the focus: glides there from where it was drawn last.
-    void focus_frame(ui::Canvas& c, int x, int y, int w, int h, int thickness);
+    void place_focus(int x, int y, int w, int h);
+    void focus_frame(ui::Canvas& c, int radius = 22, int edge = 5);
     void follow_motion(double step);
 
     void take_content();
@@ -144,19 +156,17 @@ private:
     static void take_rows(Rows& rows, std::shared_ptr<const stremio::Catalogs> content);
     void ask_for_rows();
     void press_rows(Rows& rows, Button button);
-    void forget(const std::string& id);
+    void forget(const stremio::Item& item);  // out of the library or the history, once that is sure
     void press_title(Button button);
     void play(bool from_start);
     int suggestion(const stremio::Details& of, const std::vector<std::string>& tried) const;  // stream, -1: none
     void name_episode();
-    Rows& rows() {
-        return screen_ == Screen::History ? history_ : screen_ == Screen::Library ? saved_ : home_;
-    }
-    bool shows_rows() const;
+    bool shows_rows() const { return screen_ == Screen::Home; }
     // For what cannot be undone: true when the last button asked the same. Else says so.
     bool sure(const std::string& what, const std::string& message);
     bool focus_unfinished() const;  // on a title of the row "Continue watching"
     uint64_t resume_ms() const;     // of what the title page would play
+    void open_menu();
     void press_menu(Button button);
     void press_addons(Button button);
     // See settings_screen.cpp.
@@ -236,8 +246,8 @@ private:
     const std::string version_;
 
     Screen screen_ = Screen::Home, came_from_ = Screen::Home;
-    Rows home_, history_, saved_;
-    Grid discover_, found_;  // `found_`: by a search
+    Rows home_;
+    Grid discover_, found_, history_, saved_;  // `found_`: by a search
     bool discover_wanted_ = false;  // it was opened once
     Stage stage_;
     std::string query_;
@@ -274,6 +284,11 @@ private:
     uint64_t save_at_us_ = 0;      // 0: everything is written
     bool installing_ = false;
 
+    // "Play" came before the sources did: it is done once they are there.
+    enum class Wanted { No, Play, FromStart } wanted_ = Wanted::No;
+    uint64_t wanted_since_us_ = 0;  // a source could be played, 0: not yet
+    void follow_wanted(uint64_t now_us);
+
     int changes_ = 0;            // of the source, without a button
     bool ours_ = false;          // the one that plays was suggested, not picked by the user
     std::map<std::string, Outcome> tested_;  // by address, since the start of the application
@@ -305,10 +320,8 @@ private:
     std::string code_;  // on the screen
     uint64_t code_since_us_ = 0, checked_at_us_ = 0;
 
-    struct Place {
-        double x = 0, y = 0, w = 0, h = 0;
-    };
     Place frame_, frame_off_;  // where it was drawn, and how far that was from where it belongs
+    double grown_ = 1;   // the picture with the focus, 0: as large as the others
     bool frame_there_ = false, frame_drawn_ = false, frame_starts_ = false;
     Screen moved_on_ = Screen::Home, entered_ = Screen::Home;
     double enter_ = 0;      // a new screen comes up from below: pixels to go

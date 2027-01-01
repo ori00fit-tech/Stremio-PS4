@@ -11,5 +11,6 @@ constexpr Color kBackground = 0x0F0D20, kCard = 0x1B1836, kCardFocus = 0x2C2660,
 
 // Keeps content inside the area every TV shows.
 constexpr int kMargin = 96;
+constexpr int kRound = 14;  // corners of pictures and cards
 
 }  // namespace ui

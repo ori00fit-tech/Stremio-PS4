@@ -1427,7 +1427,7 @@ mod tests {
         assert_eq!(json(&console.stored, "streams"), guest["streams"]);
         assert_eq!(json(&console.stored, "profile")["addons"], json(&console.before, "profile")["addons"]);
         let library = console.states.iter().filter(|s| s.0 == "library").map(|s| &s.1);
-        assert!(library.clone().any(|l| l["rows"][0]["items"][0]["id"] == "tt2285752" && l["rows"][1]["items"][0]["name"] == "Kept"));
+        assert!(library.clone().any(|l| l["rows"][0]["items"][0]["id"] == "tt2285752" && l["rows"][0]["items"][1]["name"] == "Kept"));
         assert_eq!(library.last().unwrap()["rows"], serde_json::json!([]));
 
         // The add-on's own subtitles, asked for once per film and gone after it.

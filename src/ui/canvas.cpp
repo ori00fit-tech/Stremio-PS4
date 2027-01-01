@@ -204,9 +204,124 @@ void Canvas::image(int x, int y, const Image& image) {
     const int x0 = std::max(x, left_), x1 = std::min(x + image.width, right_);
     const int y0 = std::max(y, top_), y1 = std::min(y + image.height, bottom_);
     if (x0 >= x1) return;
+    if (image.clear) {
+        for (int yy = y0; yy < y1; ++yy) {
+            const uint32_t* in = &image.pixels[static_cast<size_t>(yy - y) * image.width] - x;
+            uint32_t* out = row(yy);
+            for (int xx = x0; xx < x1; ++xx) {
+                const uint32_t p = in[xx], a = p >> 24, keep = 256 - a - (a >> 7), d = out[xx];
+                if (a == 0) continue;
+                // At most 255 together: rounding only goes down.
+                out[xx] = 0xFF000000u | ((p & 0xFFFFFF) + (((d & 0xFF00FF) * keep >> 8 & 0xFF00FF) | ((d & 0x00FF00) * keep >> 8 & 0x00FF00)));
+            }
+        }
+        return;
+    }
     for (int yy = y0; yy < y1; ++yy) {
         const uint32_t* in = &image.pixels[static_cast<size_t>(yy - y) * image.width];
         std::copy(in + (x0 - x), in + (x1 - x), row(yy) + x0);
+    }
+}
+
+namespace {
+// How far a round corner goes in, `at` rows below the top of `h`.
+float inset(int at, int h, int radius) {
+    const float away = at < radius ? static_cast<float>(radius - at) - 0.5f : at >= h - radius ? static_cast<float>(at - h + radius) + 0.5f : 0;
+    const float r = static_cast<float>(radius);
+    return away <= 0 ? 0 : r - std::sqrt(std::max(0.0f, r * r - away * away));
+}
+uint32_t mixed(uint32_t a, uint32_t b, uint32_t part) {
+    const uint32_t keep = 256 - part;
+    return 0xFF000000u | (((a & 0xFF00FF) * keep + (b & 0xFF00FF) * part) >> 8 & 0xFF00FF) | (((a & 0x00FF00) * keep + (b & 0x00FF00) * part) >> 8 & 0x00FF00);
+}
+}  // namespace
+
+// Edges may be between two pixels.
+void Canvas::span(int y, float from, float to, Color color, uint32_t alpha) {
+    if (y < top_ || y >= bottom_ || to <= from) return;
+    const auto one = [&](int x, float part) {
+        if (x >= left_ && x < right_ && part > 0) shade_row(row(y) + x, 1, color, static_cast<uint32_t>(part * static_cast<float>(alpha)));
+    };
+    const int first = static_cast<int>(std::floor(from)), last = static_cast<int>(std::floor(to));
+    if (first == last) return one(first, to - from);
+    const bool whole = static_cast<float>(first) == from;
+    if (!whole) one(first, static_cast<float>(first + 1) - from);
+    one(last, to - static_cast<float>(last));
+    const int x0 = std::max(whole ? first : first + 1, left_), x1 = std::min(last, right_);
+    if (x0 >= x1) return;
+    if (alpha >= 256) std::fill(row(y) + x0, row(y) + x1, 0xFF000000u | color);
+    else shade_row(row(y) + x0, x1 - x0, color, alpha);
+}
+
+void Canvas::round(int x, int y, int w, int h, int radius, Color color, int alpha, int edge) {
+    if (w <= 0 || h <= 0 || alpha <= 0) return;
+    x = side(x, w);
+    radius = std::min({radius, w / 2, h / 2});
+    const float left = static_cast<float>(x), right = static_cast<float>(x + w);
+    for (int at = std::max(0, top_ - y); at < h && y + at < bottom_; ++at) {
+        const float out = inset(at, h, radius);
+        if (edge <= 0 || at < edge || at >= h - edge) {
+            span(y + at, left + out, right - out, color, static_cast<uint32_t>(alpha));
+            continue;
+        }
+        const float in = static_cast<float>(edge) + inset(at - edge, h - 2 * edge, std::max(0, radius - edge));
+        span(y + at, left + out, left + in, color, static_cast<uint32_t>(alpha));
+        span(y + at, right - in, right - out, color, static_cast<uint32_t>(alpha));
+    }
+}
+
+void Canvas::image(int x, int y, int w, int h, const Image& image, int radius) {
+    if (w <= 0 || h <= 0 || image.width <= 0 || image.height <= 0) return;
+    x = side(x, w);
+    radius = std::min({radius, w / 2, h / 2});
+    const int x0 = std::max(x, left_), x1 = std::min(x + w, right_), y0 = std::max(y, top_), y1 = std::min(y + h, bottom_);
+    if (x0 >= x1 || y0 >= y1) return;
+    const bool same = w == image.width && h == image.height;
+    // Where a pixel is in the picture, in 1/256.
+    const auto place = [](int at, int to, int from) {
+        return static_cast<int>(std::clamp<int64_t>((2 * int64_t{at} + 1) * from * 128 / to - 128, 0, int64_t{from - 1} * 256));
+    };
+    std::vector<int> across;
+    std::vector<uint32_t> lines[2], line;
+    int have[2] = {-1, -1};
+    if (!same) {
+        for (int i = 0; i < w; ++i) across.push_back(place(i, w, image.width));
+        for (auto& l : lines) l.resize(static_cast<size_t>(w));
+        line.resize(static_cast<size_t>(w));
+    }
+    // A row of the picture at its new width. Two are needed at a time.
+    const auto widened = [&](int from) {
+        const int n = from & 1;
+        if (have[n] != from) {
+            have[n] = from;
+            const uint32_t* in = &image.pixels[static_cast<size_t>(from) * image.width];
+            for (int i = 0; i < w; ++i) {
+                const int at = across[static_cast<size_t>(i)] >> 8, part = across[static_cast<size_t>(i)] & 255;
+                lines[n][static_cast<size_t>(i)] = part ? mixed(in[at], in[at + 1], static_cast<uint32_t>(part)) : in[at];
+            }
+        }
+        return lines[n].data();
+    };
+    for (int yy = y0; yy < y1; ++yy) {
+        const uint32_t* in = nullptr;
+        if (same) {
+            in = &image.pixels[static_cast<size_t>(yy - y) * image.width];
+        } else {
+            const int at = place(yy - y, h, image.height), part = at & 255;
+            in = widened(at >> 8);
+            if (part) {
+                mix_row(line.data(), in, widened((at >> 8) + 1), w, static_cast<uint32_t>(part));
+                in = line.data();
+            }
+        }
+        const float away = inset(yy - y, h, radius);
+        const int whole = static_cast<int>(std::ceil(away));
+        uint32_t* out = row(yy);
+        if (const float part = static_cast<float>(whole) - away; part > 0)
+            for (const int edge : {whole - 1, w - whole})
+                if (x + edge >= left_ && x + edge < right_) out[x + edge] = mixed(out[x + edge], in[edge], static_cast<uint32_t>(part * 256));
+        const int from = std::max(x + whole, x0), to = std::min(x + w - whole, x1);
+        if (from < to) std::copy(in + (from - x), in + (to - x), out + from);
     }
 }
 

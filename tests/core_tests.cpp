@@ -1962,6 +1962,64 @@ void test_images() {
     }
     ui::Image image;
     CHECK(!ui::decode_image("", 5, 5, image) && !ui::decode_image("<html>", 5, 5, image));
+
+    // The name of a film: 20x10 in the middle of 40x20, nothing around it.
+    const auto logo = [&](const char* name, int w, int h) {
+        const auto data = read(std::string(SOURCE_DIR) + "/tests/pictures/" + name);
+        return ui::decode_logo(std::string(data.begin(), data.end()), w, h, image);
+    };
+    for (const auto& [w, h] : {std::pair{100, 20}, {40, 200}}) {
+        CHECK(logo("logo.png", w, h) && image.clear && image.width == 40 && image.height == 20 && image.pixels.size() == 800);
+        CHECK((image.pixels[20 * 10 + 20] >> 24) > 250 && (image.pixels[20 * 10 + 20] & 0xFF) > 250);
+    }
+    // Nobody could read it, and a box is no name.
+    CHECK(logo("logo-dark.png", 100, 20) && image.width == 0);
+    CHECK(logo("logo-box.png", 100, 20) && image.width == 0);
+    CHECK(!ui::decode_logo("<html>", 5, 5, image));
+}
+
+// Round corners, pictures of another size and those one can see through.
+void test_round() {
+    constexpr int kW = 64, kH = 48;
+    std::vector<uint32_t> pixels(kW * kH);
+    ui::Canvas c(pixels.data(), kW, kH, kW);
+    const auto at = [&](int x, int y) { return pixels[static_cast<size_t>(y * kW + x)] & 0xFFFFFF; };
+    c.rect(0, 0, kW, kH, 0);
+    c.round(10, 10, 40, 30, 10, 0xFFFFFF);
+    CHECK(at(10, 10) == 0 && at(49, 10) == 0 && at(10, 39) == 0 && at(49, 39) == 0);
+    CHECK(at(30, 10) == 0xFFFFFF && at(10, 25) == 0xFFFFFF && at(49, 25) == 0xFFFFFF && at(30, 39) == 0xFFFFFF && at(9, 25) == 0 && at(50, 25) == 0 && at(30, 40) == 0);
+    for (int y = 10; y < 40; ++y)
+        for (int x = 10; x < 50; ++x) CHECK(at(x, y) == at(59 - x, y) && at(x, y) == at(x, 49 - y));
+    // Only its edge.
+    c.rect(0, 0, kW, kH, 0);
+    c.round(10, 10, 40, 30, 10, 0xFFFFFF, 256, 3);
+    CHECK(at(30, 12) == 0xFFFFFF && at(30, 13) == 0 && at(12, 25) == 0xFFFFFF && at(13, 25) == 0 && at(47, 25) == 0xFFFFFF && at(46, 25) == 0 && at(30, 25) == 0);
+    // A picture, as it is and larger; partly outside, and mirrored.
+    ui::Image image;
+    image.width = 20, image.height = 10;
+    image.pixels.assign(200, 0xFF4080C0u);
+    for (const auto& [w, h] : {std::pair{20, 10}, {33, 21}, {7, 5}}) {
+        for (const bool mirror : {false, true}) {
+            c.rect(0, 0, kW, kH, 0);
+            if (mirror) c.mirror(0, kW);
+            c.image(8, 8, w, h, image, 4);
+            const int x = mirror ? kW - 8 - w : 8;
+            CHECK(at(x, 8) != 0x4080C0 && at(x + w / 2, 8 + h / 2) == 0x4080C0 && at(x + w, 8 + h / 2) == 0 && at(x + w / 2, 8 + h) == 0);
+            c.image(-5, -5, w, h, image, 4);
+            c.image(kW - 3, kH - 3, w, h, image, 4);
+            c.round(-9, kH - 4, 30, 30, 9, 0xFFFFFF, 100, 2);
+            c.no_mirror();
+        }
+    }
+    // Half of it is seen through.
+    image.clear = true;
+    image.pixels.assign(200, 0x80800000u);
+    c.rect(0, 0, kW, kH, 0x0000FF);
+    c.image(0, 0, image);
+    CHECK((at(5, 5) >> 16) == 0x80 && (at(5, 5) & 0xFF) >= 0x7C && (at(5, 5) & 0xFF) <= 0x80);
+    image.pixels.assign(200, 0);
+    c.image(20, 0, image);
+    CHECK(at(25, 5) == 0x0000FF);
 }
 
 void test_timing() {
@@ -2493,6 +2551,12 @@ public:
         d->poster = poster_, d->background = background_;
         d->streams = std::move(streams);
         d->streams_failed = std::move(failed);
+        details_ = d;
+        ++version_;
+    }
+    void looking(bool still) {
+        auto d = std::make_shared<stremio::Details>(*details_);
+        d->streams_loading = still;
         details_ = d;
         ++version_;
     }
@@ -3116,7 +3180,7 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         library.watch({{"film", "movie", "Film", "", "", "39 min left", "", 56}, {"show", "series", "Show", "", "", "2x3, next", "v12", 0}});
         settle(shell);
         shell.draw(c);
-        CHECK((c.row(484 + 58 + 204)[152 + 50] & 0xFFFFFF) == ui::kAccent);
+        CHECK((c.row(490 + 209 - 10)[152 + 50] & 0xFFFFFF) == ui::kAccent);
         shell.press(Button::Cross);
         settle(shell);
         shell.draw(c);
@@ -3512,11 +3576,11 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
             shell.update(now += 16000);
             shell.draw(c);
             // The frame is on its way only when there is motion.
-            const bool there = (c.row(484 + 58 + 100)[152 + 372 + 28 - 5] & 0xFFFFFF) == ui::kAccent;
+            const bool there = (c.row(490 + 100)[152 + 398 + 372 + 12] & 0xFFFFFF) == ui::kAccent;
             CHECK(there == !motion);
             settle(shell);
             shell.draw(c);
-            CHECK((c.row(484 + 58 + 100)[152 + 372 + 28 - 5] & 0xFFFFFF) == ui::kAccent);
+            CHECK((c.row(490 + 100)[152 + 398 + 372 + 12] & 0xFFFFFF) == ui::kAccent);
             // The last setting is on the screen.
             for (const Button b : {Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::R1, Button::R1, Button::R1, Button::Down}) shell.press(b);
             settle(shell);
@@ -3822,12 +3886,12 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         library.watch({kept, seen});
         press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Square});
         CHECK(library.library()->rows[0].items.size() == 2);
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Square, Button::Right, Button::Square});
+        press({Button::Options, Button::Down, Button::Cross, Button::Square, Button::Right, Button::Square});  // the menu opens where one is
         CHECK(library.library()->rows[0].items.size() == 1 && library.library()->rows[0].items[0].id == "k1");
         press({Button::Square, Button::Square});
         CHECK(library.library()->rows[0].items.empty());
 
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross});
+        press({Button::Options, Button::Down, Button::Down, Button::Cross});
         CHECK(library.codes == 0);
         press({Button::Cross});
         CHECK(library.codes == 1);
@@ -3853,14 +3917,99 @@ void test_shell(const ui::Font& font, const char* preview_dir) {
         // Without the list of the account nothing may be changed.
         library.lock_addons();
         settle(shell);
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Down, Button::Down, Button::Down, Button::Square, Button::Square});
+        press({Button::Options, Button::Up, Button::Cross, Button::Down, Button::Down, Button::Down, Button::Square, Button::Square});
         CHECK(library.addons()->installed.size() == 2);
         shell.check_addon("good");
         settle(shell);
         press({Button::Cross});
         CHECK(library.addons()->installed.size() == 2);
-        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Square, Button::Square});
+        press({Button::Options, Button::Down, Button::Cross, Button::Square, Button::Square});
         CHECK(library.account()->user.empty());
+    }
+    {
+        // The library is a page of titles with what narrows them. What was played comes
+        // first there, and the focus stays on its title.
+        FakeLibrary library;
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        const auto press = [&](std::initializer_list<Button> buttons) {
+            for (const Button b : buttons) shell.press(b), settle(shell);
+        };
+        std::vector<stremio::Item> kept(20);
+        for (size_t i = 0; i < kept.size(); ++i) kept[i].id = "k" + std::to_string(i), kept[i].type = i < 12 ? "movie" : "series", kept[i].name = "Kept", kept[i].saved = true;
+        library.watch(kept);
+        press({Button::Options, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Down, Button::Right});
+        std::rotate(kept.begin(), kept.begin() + 15, kept.end());
+        library.watch(kept);
+        settle(shell);
+        press({Button::Cross});
+        CHECK(library.details()->id == "k8");
+        // Only the series; then all of them again.
+        press({Button::Circle, Button::Circle, Button::Cross, Button::Down, Button::Down, Button::Cross, Button::Down, Button::Cross});
+        CHECK(library.details()->type == "series");
+        press({Button::Circle, Button::Up, Button::Square, Button::Down});
+        for (const Button b : {Button::R1, Button::R1}) press({b});
+        press({Button::Cross});
+        CHECK(library.details()->id == "k14");
+
+        // On the first screen Circle goes back to the start, then to the top, then to the menu.
+        press({Button::Circle, Button::Up, Button::Up, Button::Up, Button::Circle, Button::Down, Button::Right, Button::Right, Button::Circle, Button::Cross});
+        const std::string second = library.details()->id;
+        press({Button::Circle, Button::Circle, Button::Cross});
+        CHECK(library.details()->id == "k15" && second != "k15");
+        press({Button::Circle, Button::Circle, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Options, Button::Cross});  // the library, and there once more
+        press({Button::Cross});
+        CHECK(library.details()->id == "k14" || library.details()->id == "k15");
+    }
+    {
+        // "Play" before there are sources: it is done once one has come.
+        FakeLibrary library;
+        app::KeptSettings settings("");
+        app::Shell shell(library, images, font, settings, "test");
+        shell.start();
+        settle(shell);
+        const auto streams = [&] { return library.details()->streams; };
+        const auto looking = [&](bool still, std::vector<stremio::Stream> found) {
+            library.looking(still);
+            library.answer(std::move(found));
+        };
+        shell.press(Button::Cross);
+        settle(shell);
+        const auto found = streams();
+        CHECK(!found.empty());
+        looking(true, {});
+        settle(shell);
+        shell.press(Button::Cross);
+        settle(shell);
+        CHECK(shell.take_action().kind == Kind::None);
+        looking(false, found);
+        settle(shell);
+        CHECK(shell.take_action().kind == Kind::Play);
+        // A better one may still come, for a moment.
+        looking(true, {});
+        settle(shell);
+        shell.press(Button::Cross);
+        looking(true, found);
+        shell.update(now += 16000);
+        CHECK(shell.take_action().kind == Kind::None);
+        shell.update(now += 2600000);
+        CHECK(shell.take_action().kind == Kind::Play);
+        // Any button, or nothing found: then it does not.
+        looking(true, {});
+        settle(shell);
+        for (const Button b : {Button::Cross, Button::Right}) shell.press(b);
+        looking(false, found);
+        settle(shell);
+        CHECK(shell.take_action().kind == Kind::None);
+        looking(true, {});
+        settle(shell);
+        for (const Button b : {Button::Left, Button::Cross}) shell.press(b);
+        looking(false, {});
+        settle(shell);
+        looking(false, found);
+        settle(shell);
+        CHECK(shell.take_action().kind == Kind::None);
     }
     // Any buttons in any order, with content changing in between.
     std::mt19937 random(5);
@@ -4273,6 +4422,7 @@ int main(int argc, char** argv) {
     test_chapters();
     test_files();
     test_images();
+    test_round();
     test_screens(argc > 1 ? argv[1] : nullptr);
     std::puts("all tests passed");
 }

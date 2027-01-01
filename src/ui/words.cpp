@@ -81,7 +81,7 @@ constexpr Entry kWords[] = {
     {"Nothing yet. What you play is listed here.", "لا شيء بعد. ما تشغّله يظهر هنا."},
     {"Empty. Triangle on the page of a film or series puts it here.", "فارغة. زر المثلث في صفحة فيلم أو مسلسل يضيفه هنا."},
     // A title
-    {"Streams", "المصادر"}, {"Sources", "المصادر"}, {"Sources: {0}", "المصادر: {0}"}, {"More like this", "أعمال مشابهة"}, {"With", "بطولة"}, {"Still looking for sources...", "ما زال البحث عن مصادر جارياً..."},
+    {"Streams", "المصادر"}, {"Sources", "المصادر"}, {"Sources: {0}", "المصادر: {0}"}, {"More like this", "أعمال مشابهة"}, {"With", "بطولة"}, {"It plays as soon as a source is found.", "يبدأ التشغيل فور العثور على مصدر."}, {"Still looking for sources...", "ما زال البحث عن مصادر جارياً..."},
     {"Season {0}", "الموسم {0}"}, {"season {0} of {1}", "الموسم {0} من {1}"}, {"Specials", "حلقات خاصة"}, {"Videos", "الفيديوهات"},
     {"{0} episodes", "عدد الحلقات: {0}"}, {"{0} episode", "عدد الحلقات: {0}"},
     {"None of these {0} can be played here", "لا يعمل هنا أي مصدر من {0}"},
@@ -280,7 +280,7 @@ constexpr Entry kWords[] = {
     {"Sport", "رياضة"}, {"Thriller", "إثارة"}, {"War", "حرب"}, {"Western", "غرب أمريكي"},
     // Looking through the lists
     {"Discover", "اكتشف"}, {"Type", "النوع"}, {"List", "القائمة"}, {"Genre", "التصنيف"}, {"Year", "السنة"}, {"Rating", "التقييم"}, {"Country", "البلد"}, {"Language", "اللغة"}, {"All", "الكل"},
-    {"{0} so far", "حتى الآن: {0}"}, {"{0} title", "العناوين: {0}"}, {"{0} titles", "العناوين: {0}"}, {"Without filters", "دون تصفية"}, {"To the filters", "إلى التصفية"},
+    {"{0} so far", "حتى الآن: {0}"}, {"{0} title", "العناوين: {0}"}, {"{0} titles", "العناوين: {0}"}, {"Without filters", "دون تصفية"}, {"To the filters", "إلى التصفية"}, {"To the start", "إلى البداية"}, {"To the top", "إلى الأعلى"},
     {"Down looks further. Titles so far: {0}", "السهم الأسفل يواصل البحث. العناوين حتى الآن: {0}"},
     {"Reality-TV", "تلفزيون الواقع"}, {"Talk-Show", "برنامج حواري"}, {"Game-Show", "مسابقات"}, {"News", "أخبار"}, {"Film-Noir", "فيلم نوار"}, {"Adult", "للكبار"},
     // Where films are made

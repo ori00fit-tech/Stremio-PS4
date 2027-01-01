@@ -18,6 +18,7 @@ public:
     bool update(const std::string& url, bool from_right, uint64_t now_us);
     // Fills the whole canvas.
     void draw(ui::Canvas& canvas, ui::Images& images);
+    bool rests() const { return rests_; }  // what goes with the picture may come too
     // Gives the memory back; the picture comes again by itself.
     void release();
 
